@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   base: '/prototipo-dsa-alfresco/',
   server: {
-    fs: { allow: [searchForWorkspaceRoot(fileURLToPath(new URL('.', import.meta.url))), ...['documentIdentity.js', 'officialEmissionContract.js']
+    fs: { allow: [searchForWorkspaceRoot(fileURLToPath(new URL('.', import.meta.url))), ...['documentIdentity.js', 'officialEmissionContract.js', 'assignmentDeadline.js', 'responseTimesService.js']
       .map(name => fileURLToPath(new URL('../backend/src/' + name, import.meta.url)))] },
     proxy: {
       '/api': {

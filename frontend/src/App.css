@@ -422,3 +422,16 @@
   .notifications-page__section { padding: 16px; }
   .notifications-page__section-heading { flex-direction: column; }
 }
+
+.delivery-deadline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #475569;
+}
+
+.delivery-deadline--en_plazo { color: #166534; }
+.delivery-deadline--ultimo_dia,
+.delivery-deadline--por_vencer { color: #854d0e; }
+.delivery-deadline--vencido { color: #991b1b; }
+.delivery-deadline--atendido { color: #1e40af; }

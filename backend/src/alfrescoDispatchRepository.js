@@ -14,6 +14,9 @@ import { validateProposalJournal } from './responseProposalJournal.js'
 import { assertEnvelopeExtensionsPreserved, validateEnvelopeExtensions } from './envelopeExtensions.js'
 import { assertInterventionMutable } from './closedInterventionPolicy.js'
 
+import { createDeadlineSnapshot, isValidDeadlineSnapshot } from './assignmentDeadline.js'
+import { responseTimesDefaults } from './responseTimesService.js'
+
 export const assignmentProperty = 'gd:asignaciones'
 export const responsibleProperty = 'gd:responsablesActuales'
 export const dependencyProperty = 'gd:dependenciasResponsablesActuales'
@@ -68,6 +71,8 @@ export function parseAssignments(raw, documentId) {
           record.unitId && !unitSnapshotMatches(recipient.unit, record.unitId, record.senderDependency)) {
         fail('DISPATCH_INVALID_ASSIGNMENTS')
       }
+      if (recipient.deadlineSnapshot !== undefined && (!isValidDeadlineSnapshot(recipient.deadlineSnapshot, record.priority) ||
+          recipient.deadlineSnapshot.startedAt !== (recipient.assignedAt ?? recipient.createdAt))) fail('DISPATCH_INVALID_ASSIGNMENTS')
       users.add(recipient.userId)
       assignments.set(recipient.id, recipient)
       if (recipient.responses !== undefined && !Array.isArray(recipient.responses)) fail('DISPATCH_INVALID_ASSIGNMENTS')
@@ -136,7 +141,7 @@ export function projections(envelope) {
   }
 }
 
-export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args) => globalThis.fetch(...args)) {
+export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args) => globalThis.fetch(...args), { readResponseTimes = responseTimesDefaults } = {}) {
   const withDocument = createDocumentQueue()
   const pilot = () => settings.dispatchPilot || {}
   const serviceAuthorization = () => {
@@ -229,8 +234,10 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       return recipients
     }
     const recipients = await getRecipients()
+    const responseTimeSettings = await readResponseTimes(input.senderDependency)
     const id = randomUUID()
     const at = new Date().toISOString()
+    const deadlineSnapshot = createDeadlineSnapshot({ priority: input.priority, startedAt: at, settings: responseTimeSettings })
     const record = {
       id, requestKey: input.requestKey, documentId: input.documentId, senderUserId: input.senderUserId,
       senderDependency: input.senderDependency, senderRole: input.senderRole, originAssignmentId: input.originAssignmentId || null,
@@ -240,6 +247,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         id: randomUUID(), dispatchId: id, documentId: input.documentId, userId: recipient.id,
         displayName: recipient.displayName || recipient.id, functionalRole: recipient.functionalRole, dependency: recipient.dependency,
         unit: recipient.unit || null, status: 'ASIGNADO', createdAt: at, assignedAt: at,
+        deadlineSnapshot,
         ...(input.unitId ? { unitId: input.unitId } : {}),
         senderUserId: input.senderUserId, senderRole: input.senderRole, senderDependency: input.senderDependency,
         instruction: input.instruction, originAssignmentId: input.originAssignmentId || null,

@@ -34,6 +34,9 @@ const record = (key, recipients) => ({ id: key, documentId: id, senderUserId: 'f
     dispatchId: key, status: 'ASIGNADO', createdAt: node.createdAt })) })
 // Same response shape and active recipient observed by GET in DEV; content is synthetic.
 const records = [record('initial-fixture', [people[0]])]
+records[0].recipients[0].deadlineSnapshot = { priority: 'NORMAL', value: 1, unit: 'DIAS',
+  startedAt: node.createdAt, configRevision: null, configSource: 'DEFAULT',
+  method: 'LIMA_BUSINESS_DAYS_V1', dueDate: '2026-11-18', calendar: 'PROVISIONAL' }
 const counters = { assignments: 0, directory: 0, children: 0, closureInbox: 0, mockDispatches: 0, mockAttentions: 0, officialRequests: 0, officialCreated: 0, emitted: 0 }
 let reconciliationMode = 403
 const directAck = process.env.DISPATCH_BROWSER_ACK_MODE === 'direct'
@@ -433,8 +436,16 @@ try {
       dispatchRecipientRoles: role === 'jefe-unidad' ? ['especialista'] : [] })
     await command('Page.reload', { ignoreCache: true })
     await until(() => evaluate("Boolean(document.querySelector('.sidebar__nav'))"), 'assignment user application')
+    if (role === 'jefe-unidad') await evaluate("window.fixtureRealNow = Date.now; Date.now = () => Date.parse('2026-11-19T04:59:55.000Z')")
     await clickText(menu)
     await until(() => evaluate("Boolean(document.querySelector('.received-inbox__subject'))"), 'own assignment')
+    if (role === 'jefe-unidad') {
+      assert.ok(await evaluate("document.body.textContent.includes('Último día de atención')"))
+      assert.ok(await evaluate("document.body.textContent.includes('Calendario laboral provisional')"))
+      await evaluate("Date.now = () => Date.parse('2026-11-19T05:00:00.000Z')")
+      await until(() => evaluate("document.body.textContent.includes('Plazo vencido')"), 'deadline changes at Lima midnight on the open page')
+      await evaluate('Date.now = window.fixtureRealNow')
+    }
     await evaluate("document.querySelector('.received-inbox__subject').click()")
     await until(() => evaluate("Boolean([...document.querySelectorAll('button')].find(x=>x.textContent==='Marcar como atendido'))"), 'attention action')
     assert.equal(await evaluate("[...document.querySelectorAll('button')].some(x=>x.textContent==='Responder con documento')"), true)

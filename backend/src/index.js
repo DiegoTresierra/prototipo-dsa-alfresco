@@ -150,7 +150,9 @@ const responseTimesService = createResponseTimesService({
 })
 const officialEmissionService = createOfficialEmissionService(config)
 process.once('exit', officialEmissionService.release)
-const dispatchRepository = createDispatchRepository(config)
+const dispatchRepository = createDispatchRepository(config, undefined, {
+  readResponseTimes: (dependency) => responseTimesService.read(dependency),
+})
 const releasePilotLease = acquirePilotLease(config)
 process.once('exit', releasePilotLease)
 const { createDispatch, findAttentionAssignment, findDispatch } = dispatchRepository

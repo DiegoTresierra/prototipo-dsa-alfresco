@@ -1,10 +1,13 @@
 /* eslint-disable react/prop-types */
+import { useDeadlineClock } from '../hooks/useDeadlineClock'
+import { DeliveryDeadlineCells } from './DeliveryDeadlineCells'
 import { useState } from 'react'
 import { PanelPage } from './PanelPage'
 import { formatDocumentDate } from '../utils/documentFormat'
 import { dispatchTrackingRows } from '../utils/dispatchTracking'
 
 function AssignmentTable({ rows, openDocument }) {
+  const now = useDeadlineClock()
   return <div className="table-scroll">
     <table className="document-table">
       <thead><tr>
@@ -13,6 +16,8 @@ function AssignmentTable({ rows, openDocument }) {
         <th scope="col">Responsable</th>
         <th scope="col">Estado del encargo</th>
         <th scope="col">Fecha del despacho</th>
+        <th scope="col">Fecha límite</th>
+        <th scope="col">Plazo</th>
       </tr></thead>
       <tbody>{rows.map((row) => <tr key={row.id}>
         {openDocument && <td><button className="document-link" onClick={() => openDocument(row.documentId)} type="button">{row.documentName}</button></td>}
@@ -20,6 +25,7 @@ function AssignmentTable({ rows, openDocument }) {
         <td>{row.responsible}</td>
         <td><span className="status-label">{row.status}</span></td>
         <td>{formatDocumentDate(row.date)}</td>
+        <DeliveryDeadlineCells assignment={row.assignment} now={now} />
       </tr>)}</tbody>
     </table>
   </div>

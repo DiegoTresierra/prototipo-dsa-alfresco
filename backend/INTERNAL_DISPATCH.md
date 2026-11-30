@@ -110,3 +110,11 @@ Tras un timeout, un 502, una respuesta incompleta o un conflicto ambiguo, «Veri
 Una búsqueda sin coincidencia devuelve INDETERMINATE. Un error de autorización mantiene el bloqueo. Únicamente un rechazo explícito de la misma solicitud antes de la escritura permite corregirla y generar otra clave. Si el navegador se interrumpe antes de recibir ese rechazo, se requiere conciliación autorizada. No borrar la reserva para forzar un segundo envío.
 
 La recuperación del intento requiere el mismo origen, perfil y datos de sitio conservados. Si esos datos se pierden o se cambia de dispositivo tras un envío ambiguo, detener el ensayo y conciliar el original en Alfresco antes de iniciar otro despacho.
+
+## Plazos por asignación en el piloto
+
+Los despachos nuevos consultan la configuración de tiempos de la dependencia emisora y fijan por destinatario el valor, unidad, prioridad, fecha de asignación, fuente y revisión. Se aplican los valores predeterminados del servicio solo cuando ese servicio los devuelve. Una configuración de persistencia incompleta o una lectura fallida bloquea la creación del nuevo despacho. La conciliación de un despacho existente reutiliza su snapshot. Las asignaciones antiguas sin snapshot quedan sin plazo verificable.
+
+Para DIAS se cuentan las fechas hábiles siguientes a la fecha de asignación en America/Lima. El último día completo sigue a tiempo y la bandera cambia desde la medianoche del día calendario siguiente, aunque sea fin de semana. La interfaz muestra «Calendario laboral provisional (lunes a viernes)». El piloto carece de calendario de feriados y sus plazos no son normativos. La configuración general por prioridad aplica a nuevos despachos. Ampliar el plazo de un encargo individual requerirá un flujo separado con autorización e historial.
+
+HORAS conserva la duración exacta original, con aviso cuando queda como máximo el 20 % del intervalo y vencimiento al alcanzar el instante límite. Los snapshots anteriores de DIAS que tenían una duración exacta conservan ese instante y se identifican como históricos. Cambiar la configuración no modifica snapshots ya guardados. Este cambio se prueba con Alfresco simulado y no requiere cambiar el modelo CMM.

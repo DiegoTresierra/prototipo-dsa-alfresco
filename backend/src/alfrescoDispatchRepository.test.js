@@ -13,7 +13,7 @@ const input = (key = 'one', recipients = ['head-a']) => ({ documentId, requestKe
   senderDependency: 'dsa', senderRole: 'direccion', originAssignmentId: null, instruction: 'Atender', priority: 'Normal',
   recipients: recipients.map((id) => ({ id, dependency: 'dsa', functionalRole: 'jefe-unidad', unit: null })) })
 
-function fixture() {
+function fixture(options) {
   const settings = { alfrescoTarget: 'https://alfresco.invalid', distributionService: { username: 'fixture_distribution', password: 'test-only' },
     dispatchPilot: { writesEnabled: true, environment: 'dev', environments: {
       dev: { enabled: true, acknowledgement: pilotAcknowledgements.dev, expectedTarget: 'https://alfresco.invalid' },
@@ -52,7 +52,7 @@ function fixture() {
     }
     return Response.json({ entry: structuredClone(state.node) })
   }
-  const repo = createAlfrescoDispatchRepository(settings, fetchImpl)
+  const repo = createAlfrescoDispatchRepository(settings, fetchImpl, options)
   const create = (value = input(), session = director) => repo.withDocument(value.documentId, () => repo.createDispatch(value, session))
   return { settings, state, repo, create, fetchImpl }
 }
@@ -96,6 +96,37 @@ test('idempotent retry survives repository restart and page/list reload without 
     assert.equal(records[0].id, first.id)
   }
   await assert.rejects(restarted.withDocument(documentId, () => restarted.createDispatch({ ...input(), instruction: 'Changed' }, director)), /DISPATCH_REQUEST_CONFLICT/)
+})
+
+test('new deadlines use dependency settings without recalculating replays or backfilling old assignments', async () => {
+  let value = 2
+  let reads = 0
+  const { create, state } = fixture({
+    readResponseTimes: async dependency => {
+      assert.equal(dependency, 'dsa')
+      reads++
+      return { source: 'ALFRESCO', revision: 'r' + value, values: [{ priority: 'NORMAL', value, unit: 'DIAS' }] }
+    },
+  })
+  const historical = await create(input('historical', ['head-old']))
+  const initial = JSON.parse(state.node.properties[assignmentProperty])
+  delete initial.dispatches[0].recipients[0].deadlineSnapshot
+  state.node.properties[assignmentProperty] = JSON.stringify(initial)
+  const first = await create(input('new', ['head-a', 'head-b']))
+  assert.equal(first.recipients[0].deadlineSnapshot.configRevision, 'r2')
+  assert.equal(first.recipients[0].deadlineSnapshot.value, 2)
+  assert.deepEqual(first.recipients[0].deadlineSnapshot, first.recipients[1].deadlineSnapshot)
+  value = 5
+  assert.deepEqual(await create(input('new', ['head-a', 'head-b'])), first)
+  const updated = await create(input('latest', ['head-c']))
+  assert.equal(updated.recipients[0].deadlineSnapshot.value, 5)
+  assert.equal(reads, 3)
+  const stored = parseAssignments(state.node.properties[assignmentProperty], documentId)
+  assert.equal(stored.dispatches[0].id, historical.id)
+  assert.equal(stored.dispatches[0].recipients[0].deadlineSnapshot, undefined)
+  assert.deepEqual(stored.dispatches[1], first)
+  stored.dispatches[1].recipients[0].deadlineSnapshot.dueDate = '2020-01-01'
+  assert.throws(() => parseAssignments(JSON.stringify(stored), documentId), /DISPATCH_INVALID_ASSIGNMENTS/)
 })
 
 test('chained dispatch preserves original obligation, IDs and individual trace', async () => {

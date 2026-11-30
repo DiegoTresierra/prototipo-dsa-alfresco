@@ -6,6 +6,7 @@ import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 import { identityForDisplay } from './documentIdentity.js'
+import { createDeadlineSnapshot } from '../../../backend/src/assignmentDeadline.js'
 import { nodeToDocument } from './documentMapping.js'
 import { assignmentRows, canDeriveAssignment } from './assignmentViews.js'
 
@@ -15,6 +16,7 @@ test('actual attention controls, emission permissions, original DTI identity and
   try {
     const { AttentionActions } = await server.ssrLoadModule('/src/components/AttentionActions.jsx')
     const { DocumentIdentitySummary } = await server.ssrLoadModule('/src/components/DocumentIdentitySummary.jsx')
+    const { DeliveryDeadlineCells } = await server.ssrLoadModule('/src/components/DeliveryDeadlineCells.jsx')
     const render = (component, props) => renderToStaticMarkup(createElement(component, props))
     const active = { id: 'own', userId: 'head', functionalRole: 'jefe-unidad', status: 'ASIGNADO' }
     const head = render(AttentionActions, { documentId: 'original', assignment: active, canAttend: true, canIssue: false })
@@ -59,5 +61,17 @@ test('actual attention controls, emission permissions, original DTI identity and
     assert.ok(incompleteView.includes('Metadatos de emisión pendientes de verificar'))
     assert.ok(!incompleteView.includes('Emisor oficial:'))
     assert.ok(unknown.includes('Ubicación verificada en Emitidos'))
+    const deadlineSnapshot = createDeadlineSnapshot({ priority: 'Normal', startedAt: '2026-11-27T12:00:00.000Z',
+      settings: { source: 'DEFAULT', values: [{ priority: 'NORMAL', value: 1, unit: 'DIAS' }] } })
+    const store = { status: 'ASIGNADO', deadlineSnapshot }
+    const renderDeadline = (assignment, day) => render(DeliveryDeadlineCells, { assignment, now: Date.parse(day) })
+    assert.match(renderDeadline(store, '2026-11-29T20:00:00Z'), /A tiempo/)
+    const lastDay = renderDeadline(store, '2026-11-30T20:00:00Z')
+    assert.match(lastDay, /Último día/)
+    assert.match(lastDay, /Calendario laboral provisional/)
+    assert.match(lastDay, /datetime="2026-11-30"/i)
+    assert.match(renderDeadline(store, '2026-12-01T06:00:00Z'), /Plazo vencido/)
+    assert.match(renderDeadline({ status: 'ASIGNADO' }, '2026-12-01T06:00:00Z'), /Sin plazo verificable/)
+    assert.match(renderDeadline({ ...store, status: 'ATENDIDO' }, '2026-12-01T06:00:00Z'), /Atendido/)
   } finally { await server.close() }
 })
