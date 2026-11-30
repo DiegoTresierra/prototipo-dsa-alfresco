@@ -285,9 +285,24 @@ export async function getDirectorWorkload({ signal } = {}) {
   const response = await apiFetch('/api/documents/workload', { credentials: 'include', cache: 'no-store',
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
     headers: { Accept: 'application/json' } })
+  if (response.status === 401) throw new Error('La sesión no está disponible. Inicia sesión para consultar la carga.')
   if (response.status === 403) throw new Error('Tu identidad o rol vigente no autoriza esta consulta.')
-  if (!response.ok) throw new Error('No se pudieron verificar los datos de Alfresco.')
-  const data = await response.json()
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    const hierarchyErrors = {
+      HIERARCHY_ALFRESCO_CONFIGURATION_REQUIRED: 'Falta configurar la lectura de la jerarquía institucional.',
+      HIERARCHY_ALFRESCO_CONFIGURATION_INVALID: 'La ubicación configurada de la jerarquía no pudo verificarse.',
+      HIERARCHY_ALFRESCO_DATA_INVALID: 'La jerarquía institucional contiene datos que no pudieron validarse.',
+      HIERARCHY_ALFRESCO_ACCESS_DENIED: 'Alfresco denegó la lectura de la jerarquía institucional.',
+    }
+    const messages = {
+      WORKLOAD_HIERARCHY_UNAVAILABLE: hierarchyErrors[data?.reason] || 'No se pudo consultar la jerarquía institucional.',
+      WORKLOAD_DOCUMENTS_ACCESS_DENIED: 'Alfresco denegó la lectura de una fuente documental necesaria.',
+      WORKLOAD_DOCUMENTS_UNAVAILABLE: 'No se pudieron consultar las asignaciones documentales en Alfresco.',
+      WORKLOAD_RESULT_INVALID: 'No se pudo validar el resultado de las fuentes de carga.',
+    }
+    throw new Error(messages[data?.error] || 'No se pudieron verificar los datos de Alfresco.')
+  }
   if (data?.source !== 'alfresco' || !Array.isArray(data.people) || !Array.isArray(data.assignments) ||
       !['COMPLETE', 'PARTIAL', 'INDETERMINATE'].includes(data.coverage?.status)) {
     throw new Error('La respuesta de carga documental no es válida.')

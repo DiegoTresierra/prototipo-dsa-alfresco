@@ -70,6 +70,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
     assignment('other-head-assignment', otherUnitId, 'head-2', 'jefe-unidad'),
   ]
   const disabledPeople = new Set()
+  const administrativePeople = new Set()
   const hierarchyAuthorization = 'Basic ' + Buffer.from('hierarchy-fixture-ticket').toString('base64')
   const list = (entries) => Response.json({ list: {
     entries: entries.map((entry) => ({ entry })), pagination: { hasMoreItems: false },
@@ -129,7 +130,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
     }
     if (p.includes('/people/')) {
       const id = p.split('/').at(-1)
-      return Response.json({ entry: { id, enabled: !disabledPeople.has(id) } })
+      return Response.json({ entry: { id, enabled: !disabledPeople.has(id), capabilities: { isAdmin: administrativePeople.has(id) } } })
     }
     if (p.endsWith('/classes/gd_tramite')) return Response.json({ properties: modelReady ? {
       'gd:asignaciones': { dataType: 'd:text', multiValued: false, indexed: false },
@@ -311,11 +312,16 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   assert.equal((await workload(head)).status, 403)
   assert.equal((await workload(staff)).status, 403)
   assert.equal((await workload(director, '?dependency=DTI')).status, 400)
+  const newReceipt = { ...structuredClone(node), id: 'fixture-incoming-new', name: 'fixture-incoming-new.pdf', properties: {}, aspectNames: [] }
+  readOnlyNodes.push(newReceipt)
   const initialWorkload = await workload(director)
   assert.equal(initialWorkload.status, 200, await initialWorkload.clone().text())
   assert.equal(initialWorkload.headers.get('cache-control'), 'no-store')
   const dsa = await initialWorkload.json()
   assert.equal(dsa.dependency, 'dsa')
+  assert.deepEqual(dsa.receivedDocuments.items.filter(row => row.document.id === newReceipt.id).map(row => row.assignmentStatus), ['UNASSIGNED'])
+  assert.ok(dsa.receivedDocuments.items.some(row => row.document.id === documentId && row.assignmentStatus === 'ACTIVE'))
+  readOnlyNodes.pop()
   assert.equal(dsa.coverage.status, 'INDETERMINATE', 'zero reported errors do not prove complete coverage')
   assert.ok(dsa.people.some(person => person.id === 'unassigned' && person.unit === null))
   assert.ok(dsa.assignments.some(row => row.id === parent.recipients[0].id))
@@ -325,8 +331,43 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   assert.ok(!dsa.assignments.some(row => row.userId === 'staff-dti'))
   const dti = await (await workload(directorDti)).json()
   assert.equal(dti.dependency, 'dti')
+  assert.equal(dti.receivedDocuments.available, false, 'Emitidos is not a receipt tray')
   assert.ok(dti.assignments.length > 0)
   assert.ok(dti.assignments.every(row => row.userId === 'staff-dti'))
+  administrativePeople.add('staff')
+  try {
+    const strict = await fetch(base + '/api/hierarchy', { headers: director })
+    assert.equal(strict.status, 409)
+    assert.equal((await strict.json()).error, 'HIERARCHY_ALFRESCO_DATA_INVALID')
+    const workloadWithAdminRelation = await workload(director)
+    assert.equal(workloadWithAdminRelation.status, 200)
+    const partial = await workloadWithAdminRelation.json()
+    assert.equal(partial.coverage.status, 'PARTIAL')
+    assert.equal(partial.coverage.unverifiedHierarchyAssignments, 1)
+    assert.ok(!partial.people.some(person => person.id === 'staff'))
+    assert.ok(partial.assignments.some(row => row.userId === 'staff' && row.responsibleStatus === 'NOT_CURRENT'))
+    assert.ok(partial.assignments.some(row => row.userId === 'head' && row.responsibleStatus === 'CURRENT'))
+  } finally { administrativePeople.delete('staff') }
+  modelReady = false
+  try {
+    const failedDocuments = await workload(director)
+    assert.equal(failedDocuments.status, 503)
+    assert.deepEqual(await failedDocuments.json(), { error: 'WORKLOAD_DOCUMENTS_UNAVAILABLE' })
+  } finally { modelReady = true }
+  config.dispatchPilot.writesEnabled = false
+  try {
+    for (const headers of [head, staff]) {
+      const flags = await (await fetch(base + '/api/auth/me', { headers })).json()
+      assert.equal(flags.canReviewOwnAttention, true)
+      assert.equal(flags.canAttendAssignments, false)
+    }
+    const putCount = puts.length
+    const locked = await fetch(base + '/api/documents/assignments/attend', { method: 'POST', headers: head,
+      body: JSON.stringify({ documentId, assignmentId: parent.recipients[0].id, requestKey: 'blocked-attention' }) })
+    assert.equal(locked.status, 503)
+    assert.equal((await locked.json()).error, 'DISPATCH_ALFRESCO_WRITES_DISABLED')
+    assert.equal(puts.length, putCount)
+  } finally { config.dispatchPilot.writesEnabled = true }
   const former = unitAssignments.splice(unitAssignments.findIndex(item => item.id === 'staff-assignment'), 1)[0]
   disabledPeople.add('staff')
   workloadDiscoveryMode = true
@@ -337,7 +378,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
     assert.equal(partial.coverage.status, 'PARTIAL')
     assert.equal(partial.coverage.incompletePagination, 1)
     assert.equal(partial.coverage.knownNodeOmissions, 1)
-    assert.ok(!JSON.stringify(partial).includes(secondId), 'denied node is never disclosed')
+    assert.ok(!JSON.stringify(partial).includes(secondId), 'denied node is never disclosed in assignments or receipt classification')
     assert.ok(partial.assignments.some(row => row.userId === 'staff' && row.responsibleStatus === 'NOT_CURRENT'), 'preserve active encargo of a former holder')
   } finally {
     workloadDiscoveryMode = false

@@ -37,6 +37,26 @@ function WorkloadDetails({ assignments, now, onOpen, showResponsible = false }) 
   </table></div>
 }
 
+function UnassignedDocuments({ received, onOpen }) {
+  if (!received?.available) return <p role="status">No se pudo verificar el ámbito de Por atender para identificar documentos sin asignar.</p>
+  const { counts, items } = received
+  const candidates = items.filter(item => item.assignmentStatus === 'UNASSIGNED')
+  return <details>
+    <summary>Documentos sin asignar · {counts.UNASSIGNED} visibles</summary>
+    <p>PDF de Por atender sin encargos registrados de esta dependencia y con evidencia suficiente. Este conteo corresponde a los documentos visibles.</p>
+    {counts.UNVERIFIABLE > 0 && <p role="status">Estado de asignación no verificable: {counts.UNVERIFIABLE} documentos visibles. Quedan fuera del conteo de Sin asignar.</p>}
+    {(counts.HISTORY > 0 || counts.CLOSED > 0) && <p>Fuera de esta lista: {counts.HISTORY} con historial sin encargos activos y {counts.CLOSED} con intervención cerrada.</p>}
+    {candidates.length ? <div className="table-scroll"><table className="document-table">
+      <thead><tr><th scope="col">Documento</th><th scope="col">Fecha de recepción</th><th scope="col">Estado de asignación</th></tr></thead>
+      <tbody>{candidates.map(({ document, receivedAt }) => <tr key={document.id}>
+        <td><button type="button" className="document-link" onClick={() => onOpen(document)}>{document.title}</button></td>
+        <td>{receivedAt ? formatDocumentDate(receivedAt) : 'No registrada'}</td>
+        <td>Sin asignar · verificado</td>
+      </tr>)}</tbody>
+    </table></div> : <p className="empty-state">No hay documentos visibles clasificados como Sin asignar.</p>}
+  </details>
+}
+
 function WorkloadResult({ data }) {
   const now = useDeadlineClock()
   const [filters, setFilters] = useState(initialFilters)
@@ -61,11 +81,15 @@ function WorkloadResult({ data }) {
     {coverage === 'PARTIAL' && <p className="table-secondary">
       Páginas leídas: {data.coverage.pagesRead}. Carpetas completadas: {data.coverage.foldersCompleted} de {data.coverage.foldersConfigured}.
     </p>}
+    {data.coverage.unverifiedHierarchyAssignments > 0 && <p role="status" className="form-message">
+      Relaciones de jerarquía sin validar: {data.coverage.unverifiedHierarchyAssignments}. Los encargos visibles conservan su titular original.
+    </p>}
     <dl className="workload-filters" aria-label="Desglose global de encargos activos visibles">
       {Object.entries(workloadDeadlineLabels).map(([status, label]) => <div key={status}>
         <dt>{label}</dt><dd>{summary.counts[status] ?? 0} visibles</dd>
       </div>)}
     </dl>
+    <UnassignedDocuments received={data.receivedDocuments} onOpen={setDocument} />
     <div className="workload-filters" aria-label="Filtros de responsables vigentes">
       <label className="form-field">Unidad vigente<select value={filters.unit} onChange={event => choose('unit', event.target.value)}>
         <option value="">Todas</option>{units.map(([id, name]) => <option key={id} value={id}>{name || 'Unidad sin nombre'}</option>)}

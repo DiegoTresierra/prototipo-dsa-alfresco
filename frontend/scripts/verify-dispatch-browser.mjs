@@ -51,7 +51,7 @@ let hierarchyConfigurationMissing = false
 const session = { authenticated: true, dispatchWritesEnabled: true, officialWritesEnabled: true, distributionDependencies: ['DTI'], authorizationStatus: 'active', roleId: 'director-dsa', functionalRole: 'direccion', dependency: 'DSA',
   alfresco: { id: 'fixture_director_a', displayName: 'Dirección DSA' }, user: { id: 'fixture_director_a', name: 'Dirección DSA' },
   capabilities: ['documents:read', 'documents:write'], dispatchRecipientRoles: ['jefe-unidad', 'especialista'], csrfToken: 'local-fixture-only',
-  canAttendAssignments: true, canIssueInstitutionalResponse: true, canLinkOfficialResponse: true }
+  canReviewOwnAttention: true, canAttendAssignments: true, canIssueInstitutionalResponse: true, canLinkOfficialResponse: true }
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost')
   const json = (body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(body)) }
@@ -155,7 +155,10 @@ const server = http.createServer(async (request, response) => {
       })))
       assignments.push({ ...assignments[0], id: 'former-assignment', userId: 'former', userName: 'Responsable anterior',
         deadlineSnapshot: null, responsibleStatus: 'NOT_CURRENT' })
-      return json({ source: 'alfresco', dependency: 'dsa', coverage: { status: workloadCoverage, pagesRead: 2, foldersCompleted: 1, foldersConfigured: 2 },
+      const receivedDocuments = { available: true, scope: 'POR_ATENDER', counts: { UNASSIGNED: 1, ACTIVE: 1, UNVERIFIABLE: 1, HISTORY: 1, CLOSED: 1 },
+        items: [{ document: { id: 'fixture-unassigned', title: 'Recepción pendiente de prueba', name: node.name, mimeType: 'application/pdf' }, assignmentStatus: 'UNASSIGNED', receivedAt: null },
+          { document: { id: 'fixture-unknown', title: 'Recepción no verificable' }, assignmentStatus: 'UNVERIFIABLE', receivedAt: null }] }
+      return json({ source: 'alfresco', dependency: 'dsa', receivedDocuments, coverage: { status: workloadCoverage, pagesRead: 2, foldersCompleted: 1, foldersConfigured: 2 },
         people: [...people.map(person => ({ id: person.id, name: person.displayName, role: person.functionalRole, unit: person.unit })),
           { id: 'unassigned', name: 'Cuenta sin unidad', role: 'especialista', unit: null }], assignments })
     }
@@ -415,6 +418,13 @@ try {
   await evaluate("const unitSelect=document.querySelector('.workload-filters label:nth-child(1) select'); unitSelect.value='20000000-0000-4000-8000-000000000001'; unitSelect.dispatchEvent(new Event('change',{bubbles:true}))")
   await until(() => evaluate("document.querySelector('.director-workload').textContent.includes('Resultados coincidentes: 1')"), 'combined unit and responsible filters')
   assert.ok(await evaluate("document.querySelector('.director-workload').textContent.includes('Total activo: 4 encargos visibles')"))
+  await evaluate("document.querySelector('.director-workload details summary').click()")
+  await until(() => evaluate("document.querySelector('.director-workload details[open]').innerText.includes('Sin asignar')"), 'unassigned section remains available with active filters')
+  assert.ok(await evaluate("document.querySelector('.director-workload details').innerText.includes('Estado de asignación no verificable: 1')"))
+  assert.equal(await evaluate("[...document.querySelectorAll('.director-workload details tbody tr')].length"), 1)
+  await clickText('Recepción pendiente de prueba')
+  await until(() => evaluate("Boolean(document.querySelector('section[aria-label=\"Consulta del documento\"] iframe'))"), 'unassigned PDF opens in existing visor')
+  await clickText('Cerrar consulta')
   assert.ok(await evaluate("document.querySelector('section[aria-label=\"Discrepancias de responsables\"]').textContent.includes('Total de discrepancias visibles: 1')"))
   await clickText('fixture_head_a')
   await until(() => evaluate("Boolean(document.querySelector('section[aria-label=\"Encargos del responsable\"]'))"), 'expand assignments')
@@ -483,6 +493,21 @@ try {
   ]) {
     Object.assign(session, { functionalRole: role, roleId, alfresco: { id: userId }, user: { id: userId, name: userId }, canIssueInstitutionalResponse: false,
       dispatchRecipientRoles: role === 'jefe-unidad' ? ['especialista'] : [] })
+    session.canAttendAssignments = false
+    session.dispatchWritesEnabled = false
+    await command('Page.reload', { ignoreCache: true })
+    await until(() => evaluate("Boolean(document.querySelector('.sidebar__nav'))"), 'read-only assignment user application')
+    await clickText(menu)
+    await until(() => evaluate("[...document.querySelectorAll('button')].some(b => b.textContent === 'Abrir encargo')"), 'discoverable assignment entry point')
+    await clickText('Abrir encargo')
+    await until(() => evaluate("[...document.querySelectorAll('button')].some(b => b.textContent === 'Marcar como atendido' && b.disabled)"), 'locked attention action visible')
+    assert.ok(await evaluate("document.body.textContent.includes('El registro de atención está deshabilitado')"))
+    assert.equal(await evaluate("document.activeElement?.id"), 'assignment-preview-title')
+    const beforeBlocked = counters.mockAttentions
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Marcar como atendido').click()")
+    assert.equal(counters.mockAttentions, beforeBlocked)
+    session.canAttendAssignments = true
+    session.dispatchWritesEnabled = true
     await command('Page.reload', { ignoreCache: true })
     await until(() => evaluate("Boolean(document.querySelector('.sidebar__nav'))"), 'assignment user application')
     if (role === 'jefe-unidad') await evaluate("window.fixtureRealNow = Date.now; Date.now = () => Date.parse('2026-11-19T04:59:55.000Z')")

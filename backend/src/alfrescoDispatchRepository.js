@@ -532,7 +532,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     }
     return { responseDocumentId, originals, documentErrors, complete: !documentErrors.length }
   }
-  async function readSnapshot(session, { tolerateOwnFolderFailure = false } = {}) {
+  async function readSnapshot(session, { tolerateOwnFolderFailure = false, includeReceivedAssignmentState = false } = {}) {
     await assertModel()
     if (!session?.authorization) fail('SESSION_IDENTITY_REQUIRED', 403)
     const folders = [...new Set(Object.values(settings.officeInboxNodeIds || {}).flatMap((office) => Object.values(office)).filter(Boolean))]
@@ -542,7 +542,12 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     const actorNodes = new Map()
     const institutionalMemberships = new Map()
     const discoveryErrors = []
-    const ownFolders = Object.values(settings.officeInboxNodeIds?.[String(session.dependency).toUpperCase()] || {}).filter(Boolean)
+    const office = settings.officeInboxNodeIds?.[String(session.dependency).toUpperCase()] || {}
+    const ownFolders = Object.values(office).filter(Boolean)
+    const receiptFolder = includeReceivedAssignmentState && office.porAtender &&
+      ![office.emitidos, office.porConocimiento].includes(office.porAtender) ? office.porAtender : null
+    const actorReceipts = new Set()
+    const receiptEnvelopes = new Map()
     const discoveryCoverage = { foldersConfigured: folders.length, foldersCompleted: 0, hasOwnFolders: ownFolders.length > 0,
       pagesRead: 0, incompletePagination: 0, discoveryFailures: 0, knownNodeOmissions: 0 }
     let scanned = 0
@@ -570,6 +575,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
               ids.add(entry.id)
               if (!institutionalMemberships.has(entry.id)) institutionalMemberships.set(entry.id, new Set())
               institutionalMemberships.get(entry.id).add(folder)
+              if (folder === receiptFolder && !useServiceDiscovery) actorReceipts.add(entry.id)
               if (!useServiceDiscovery && Object.hasOwn(entry, 'properties') && Array.isArray(entry.aspectNames)) {
                 const previous = actorNodes.get(entry.id)
                 if (!previous || !(Date.parse(previous.modifiedAt) > Date.parse(entry.modifiedAt))) actorNodes.set(entry.id, entry)
@@ -602,6 +608,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         }
         const value = decodeNode(actorNodes.get(id), id)
         actorNodes.set(id, value.node)
+        if (receiptFolder && institutionalMemberships.get(id)?.has(receiptFolder)) receiptEnvelopes.set(id, value.envelope)
         return value.envelope.dispatches
       } catch (error) {
         if (error.message === 'DISPATCH_NODE_READ_DENIED' || error.upstreamStatus === 404) {
@@ -620,7 +627,9 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         return []
       }
     })
-    return { institutionalMemberships, discoveryErrors, discoveryCoverage, records: batches.flat().map((record) => ({ ...record, documentIdentity: documentIdentity(actorNodes.get(record.documentId), settings) })), actorNodes }
+    const receipts = includeReceivedAssignmentState ? { folder: receiptFolder, emittedFolder: office.emitidos,
+      knowledgeFolder: office.porConocimiento, actorId: session.alfresco?.id || session.user?.id, actorReceipts, envelopes: receiptEnvelopes } : undefined
+    return { institutionalMemberships, discoveryErrors, discoveryCoverage, receipts, records: batches.flat().map((record) => ({ ...record, documentIdentity: documentIdentity(actorNodes.get(record.documentId), settings) })), actorNodes }
   }
   async function allRecords(session) {
     const snapshot = await readSnapshot(session)
@@ -639,7 +648,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     loadInbox: async (session, options) => {
       const snapshot = await readSnapshot(session, options)
       const userId = session.alfresco?.id || session.user?.id
-      return { institutionalMemberships: snapshot.institutionalMemberships, discoveryErrors: snapshot.discoveryErrors, discoveryCoverage: snapshot.discoveryCoverage, dispatches: receivedRecords(snapshot.records, userId, session.functionalRole, session.dependency),
+      return { institutionalMemberships: snapshot.institutionalMemberships, discoveryErrors: snapshot.discoveryErrors, discoveryCoverage: snapshot.discoveryCoverage, receipts: snapshot.receipts, dispatches: receivedRecords(snapshot.records, userId, session.functionalRole, session.dependency),
         sentDispatches: sentRecords(snapshot.records, userId, session.dependency), actorNodes: snapshot.actorNodes }
     },
     findDispatch: async (userId, requestKey, documentId) => (await documentRecords(documentId)).find((record) => record.senderUserId === userId && record.requestKey === requestKey) || null,

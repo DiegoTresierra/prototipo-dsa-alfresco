@@ -28,7 +28,7 @@ function toAssignment(record, unit, unitHeadUserId = null) {
 export function createHierarchyReadService({ repository, directory, groupMappings }) {
   if (!repository || !directory) throw failure('HIERARCHY_READ_DEPENDENCIES_REQUIRED', 500)
 
-  async function readDependency(dependency) {
+  async function readDependency(dependency, { allowUnverifiedBindings = false } = {}) {
     const normalizedDependency = String(dependency || '').trim().toLowerCase()
     const directoryDependency = mappedDependency(groupMappings?.dependencies, normalizedDependency)
     if (!normalizedDependency || !directoryDependency) throw failure('HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE', 503)
@@ -45,13 +45,15 @@ export function createHierarchyReadService({ repository, directory, groupMapping
 
     const units = allUnits.filter((unit) => sameDependency(unit.dependency, normalizedDependency) && unit.status === 'ACTIVA')
     const unitsById = new Map(units.map((unit) => [unit.id, unit]))
-    const assignments = allAssignments.filter((assignment) =>
+    const activeBindings = allAssignments.filter((assignment) =>
       sameDependency(assignment.dependency, normalizedDependency) &&
       assignment.status === 'ACTIVA' && unitsById.has(assignment.unitId))
     const liveCandidates = [...heads, ...specialists]
-    if (assignments.some(assignment => !liveCandidates.some(candidate =>
+    const assignments = activeBindings.filter(assignment => liveCandidates.some(candidate =>
       candidate.id === assignment.userId && candidate.enabled === true &&
-      candidate.role === assignment.role && sameDependency(candidate.dependency, normalizedDependency)))) {
+      candidate.role === assignment.role && sameDependency(candidate.dependency, normalizedDependency)))
+    const unverifiedBindings = activeBindings.length - assignments.length
+    if (unverifiedBindings && !allowUnverifiedBindings) {
       throw failure('HIERARCHY_ASSIGNMENT_MEMBERSHIP_INVALID', 409)
     }
     const assignmentsByUnit = new Map()
@@ -112,6 +114,7 @@ export function createHierarchyReadService({ repository, directory, groupMapping
       })),
       recipients: candidates,
       assignments: mappedAssignments,
+      ...(allowUnverifiedBindings ? { unverifiedBindings } : {}),
       ...(revision ? { revision } : {}),
     }
   }

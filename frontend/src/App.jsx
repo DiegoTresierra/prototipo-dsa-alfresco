@@ -341,6 +341,7 @@ function ApplicationShell({ session, onLogout }) {
 
   const ActivePage = rolePages[getDashboardRoleId(session)]
   const attentionProps = { userId: currentOffice.userId, csrfToken: session.csrfToken,
+    canReviewOwnAttention: session.canReviewOwnAttention === true,
     canAttend: session.canAttendAssignments === true, canLinkResponse: session.canLinkOfficialResponse === true, canIssueResponse: session.canIssueInstitutionalResponse === true,
     onAttentionChanged: handleAttentionChanged, onEmitResponse: handleEmitResponse }
   return (

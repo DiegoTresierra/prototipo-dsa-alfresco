@@ -21,11 +21,16 @@ test('actual attention controls, emission permissions, original DTI identity and
     const active = { id: 'own', userId: 'head', functionalRole: 'jefe-unidad', status: 'ASIGNADO' }
     const head = render(AttentionActions, { documentId: 'original', assignment: active, canAttend: true, canIssue: false })
     assert.ok(head.includes('Marcar como atendido'))
+    const blocked = render(AttentionActions, { documentId: 'original', assignment: active,
+      canReviewOwnAttention: true, canAttend: false, canIssue: false })
+    assert.match(blocked, /<button[^>]+disabled[^>]*>Marcar como atendido/)
+    assert.match(blocked, /El registro de atención está deshabilitado/)
+    assert.doesNotMatch(render(AttentionActions, { documentId: 'original', assignment: active, canAttend: false }), /Marcar como atendido/)
     assert.ok(!head.includes('Responder con documento'))
     const director = render(AttentionActions, { documentId: 'original', assignment: { ...active, userId: 'director', functionalRole: 'direccion' }, canAttend: true, canIssue: true })
     assert.ok(director.includes('Responder con documento'))
     const attended = { ...active, status: 'ATENDIDO', attendedAt: '2026-11-17T12:00:00Z', attendedByUserId: 'head' }
-    const history = render(AttentionActions, { documentId: 'original', assignment: attended, canAttend: true })
+    const history = render(AttentionActions, { documentId: 'original', assignment: attended, canAttend: true, canReviewOwnAttention: true })
     assert.ok(history.includes('ATENDIDO'))
     assert.ok(!history.includes('Marcar como atendido'))
     assert.ok(history.includes('Consultar respuestas relacionadas'))

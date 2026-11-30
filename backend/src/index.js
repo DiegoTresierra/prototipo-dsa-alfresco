@@ -210,6 +210,7 @@ function sessionIdFromRequest(request) {
 }
 
 function publicSession(session) {
+  const dispatchWritesEnabled = config.dispatchPilot.writesEnabled === true && pilotLeaseIsHeld(config)
   const officialWritesAvailable = officialEmissionService.status().enabled && pilotLeaseIsHeld({ dispatchPilot: config.officialEmission })
   return {
     authenticated: true,
@@ -225,7 +226,7 @@ function publicSession(session) {
     roleId: session.roleId,
     authorizationStatus: session.authorizationStatus,
     capabilities: session.capabilities,
-    dispatchWritesEnabled: config.dispatchPilot.writesEnabled === true && pilotLeaseIsHeld(config),
+    dispatchWritesEnabled,
     officialWritesEnabled: officialWritesAvailable,
     distributionDependencies: Object.keys(config.groupMappings.dependencies || {}).filter(key =>
       ['DTI', 'DSA'].includes(key) && key !== session.dependency && config.officeGroupIds[key] &&
@@ -233,7 +234,8 @@ function publicSession(session) {
     institutionalDocumentCode: session.functionalRole === 'direccion' && session.authorizationStatus === 'active' ? session.dependency : '',
     unitVerified: false,
     dispatchRecipientRoles: allowedRecipientRoles(session),
-    canAttendAssignments: pilotLeaseIsHeld(config) && canAttendSession(session),
+    canReviewOwnAttention: canAttendSession(session),
+    canAttendAssignments: dispatchWritesEnabled && canAttendSession(session),
     canIssueInstitutionalResponse: officialWritesAvailable && canIssueResponse(session),
     canLinkOfficialResponse: pilotLeaseIsHeld(config) && canLinkResponse(session),
     csrfToken: session.csrfToken,
@@ -966,16 +968,28 @@ function requireDeliveryLock(request, response, next) {
       return response.status(403).json({ error: 'WORKLOAD_DIRECTION_REQUIRED' })
     }
     if (Object.keys(request.query).length) return response.status(400).json({ error: 'WORKLOAD_QUERY_NOT_ALLOWED' })
-    try {
+    const scope = dependency.toLowerCase()
+    const readHierarchy = async () => {
       assertHierarchyReadConfiguration(config)
-      const scope = dependency.toLowerCase()
-      const [hierarchy, snapshot] = await Promise.all([
-        hierarchyReadService.readDependency(scope),
-        dispatchRepository.loadInbox(request.session, { tolerateOwnFolderFailure: true }),
-      ])
-      return response.json(buildDirectorWorkload(scope, hierarchy, snapshot))
+      return hierarchyReadService.readDependency(scope, { allowUnverifiedBindings: true })
+    }
+    const [hierarchy, snapshot] = await Promise.allSettled([
+      readHierarchy(),
+      dispatchRepository.loadInbox(request.session, { tolerateOwnFolderFailure: true, includeReceivedAssignmentState: true }),
+    ])
+    if (hierarchy.status === 'rejected') {
+      const failure = safeHierarchyReadError(hierarchy.reason)
+      return response.status(failure.status).json({ error: 'WORKLOAD_HIERARCHY_UNAVAILABLE', reason: failure.error })
+    }
+    if (snapshot.status === 'rejected') {
+      const failure = snapshot.reason
+      const denied = failure?.status === 403 || [401, 403].includes(failure?.upstreamStatus)
+      return response.status(503).json({ error: denied ? 'WORKLOAD_DOCUMENTS_ACCESS_DENIED' : 'WORKLOAD_DOCUMENTS_UNAVAILABLE' })
+    }
+    try {
+      return response.json(buildDirectorWorkload(scope, hierarchy.value, snapshot.value))
     } catch {
-      return response.status(503).json({ error: 'WORKLOAD_READ_UNAVAILABLE' })
+      return response.status(503).json({ error: 'WORKLOAD_RESULT_INVALID' })
     }
   })
 

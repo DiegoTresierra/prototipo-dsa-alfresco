@@ -1,9 +1,40 @@
 import { isDeepStrictEqual } from 'node:util'
+import { classifyReceivedAssignment } from './receivedAssignmentState.js'
 import { assignmentIsActive } from './attentionPolicy.js'
 
 const roles = new Set(['jefe-unidad', 'especialista'])
 const text = value => typeof value === 'string' && value.trim() ? value.trim() : null
 const unit = value => text(value?.id) ? { id: value.id, name: text(value.name) } : null
+
+function visibleDocument(node) {
+  return {
+    id: node.id,
+    title: text(node.properties?.['cm:title']) || text(node.name) || 'Documento',
+    name: text(node.name),
+    mimeType: text(node.content?.mimeType),
+    status: text(node.properties?.['gd:estado']),
+  }
+}
+
+function receivedAssignmentState(dependency, snapshot) {
+  const receipts = snapshot.receipts
+  const counts = { UNASSIGNED: 0, ACTIVE: 0, UNVERIFIABLE: 0, HISTORY: 0, CLOSED: 0 }
+  const items = []
+  const excludedFolders = [receipts?.emittedFolder, receipts?.knowledgeFolder].filter(Boolean)
+  if (receipts?.folder) for (const [id, memberships] of snapshot.institutionalMemberships) {
+    if (!memberships.has(receipts.folder)) continue
+    const node = snapshot.actorNodes.get(id)
+    if (!node || node.id !== id) continue // No identity or metadata from a technically discovered node is exposed.
+    const origin = text(node.properties?.['gd:dependenciaOrigen'])
+    if (excludedFolders.some(folder => folder === node.parentId || memberships.has(folder)) ||
+        (receipts.actorId && node.createdByUser?.id === receipts.actorId) || origin?.toLowerCase() === dependency) continue
+    const assignmentStatus = classifyReceivedAssignment(node, receipts.envelopes.get(id), dependency, receipts.actorReceipts.has(id))
+    counts[assignmentStatus]++
+    items.push({ document: visibleDocument(node), assignmentStatus, receivedAt: null })
+  }
+  return { scope: 'POR_ATENDER', available: Boolean(receipts?.folder), counts,
+    items: items.sort((a, b) => a.document.title.localeCompare(b.document.title, 'es') || a.document.id.localeCompare(b.document.id)) }
+}
 
 export function buildDirectorWorkload(dependency, hierarchy, snapshot, evaluatedAt = new Date().toISOString()) {
   const people = hierarchy.recipients
@@ -22,13 +53,7 @@ export function buildDirectorWorkload(dependency, hierarchy, snapshot, evaluated
       missingNodes.add(dispatch.documentId)
       continue
     }
-    const document = {
-      id: node.id,
-      title: text(node.properties?.['cm:title']) || text(node.name) || 'Documento',
-      name: text(node.name),
-      mimeType: text(node.content?.mimeType),
-      status: text(node.properties?.['gd:estado']),
-    }
+    const document = visibleDocument(node)
     for (const assignment of dispatch.recipients) {
       if (!assignmentIsActive(assignment) || assignment.dependency !== dependency || conflicts.has(assignment.id)) continue
       const person = peopleById.get(assignment.userId)
@@ -56,7 +81,9 @@ export function buildDirectorWorkload(dependency, hierarchy, snapshot, evaluated
 
   const { pagesRead, foldersConfigured, foldersCompleted, incompletePagination, discoveryFailures } = snapshot.discoveryCoverage
   const knownNodeOmissions = snapshot.discoveryCoverage.knownNodeOmissions + missingNodes.size
-  const hasKnownGaps = foldersCompleted < foldersConfigured || !snapshot.discoveryCoverage.hasOwnFolders ||
+  const unverifiedHierarchyAssignments = hierarchy.unverifiedBindings ?? 0
+  const receivedDocuments = receivedAssignmentState(dependency, snapshot)
+  const hasKnownGaps = (snapshot.receipts && (!receivedDocuments.available || receivedDocuments.counts.UNVERIFIABLE > 0)) || unverifiedHierarchyAssignments > 0 || foldersCompleted < foldersConfigured || !snapshot.discoveryCoverage.hasOwnFolders ||
     incompletePagination > 0 || discoveryFailures > 0 || knownNodeOmissions > 0 || conflicts.size > 0
   return {
     source: 'alfresco',
@@ -69,8 +96,10 @@ export function buildDirectorWorkload(dependency, hierarchy, snapshot, evaluated
       scope: 'CONFIGURED_VISIBLE_INSTITUTIONAL_FOLDERS',
       pagesRead, foldersConfigured, foldersCompleted, incompletePagination, discoveryFailures, knownNodeOmissions,
       conflictingAssignmentIds: conflicts.size,
+      unverifiedHierarchyAssignments,
     },
     people,
+    receivedDocuments,
     assignments: [...assignments.values()].sort((a, b) => Date.parse(b.assignedAt) - Date.parse(a.assignedAt) || a.id.localeCompare(b.id)),
   }
 }

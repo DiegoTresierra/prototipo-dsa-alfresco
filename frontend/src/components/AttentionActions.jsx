@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { attendAssignment, getLinkedResponses } from '../api/alfresco'
+import { operationKey } from '../utils/operationKey'
 import { PdfPreview } from './PdfPreview'
 import { ResponseComposer } from './ResponseComposer'
 import { ResponseProposals } from './ResponseProposals'
 
 /* eslint-disable react/prop-types */
-export function AttentionActions({ documentId, assignment, csrfToken, canAttend, canIssue, canLink = false, onChanged, onEmit }) {
+export function AttentionActions({ documentId, assignment, csrfToken, canAttend, canReviewOwnAttention = canAttend, canIssue, canLink = false, onChanged, onEmit }) {
+  const noticeId = useId()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [linked, setLinked] = useState(null)
@@ -13,7 +15,7 @@ export function AttentionActions({ documentId, assignment, csrfToken, canAttend,
   const [keys] = useState(() => new Map())
   const [completed, setCompleted] = useState(false)
   const keyFor = (operation) => {
-    if (!keys.has(operation)) keys.set(operation, globalThis.crypto.randomUUID())
+    if (!keys.has(operation)) keys.set(operation, operationKey())
     return keys.get(operation)
   }
   const active = !completed && ['ASIGNADO', 'DESPACHADO'].includes(assignment.status)
@@ -23,6 +25,7 @@ export function AttentionActions({ documentId, assignment, csrfToken, canAttend,
     try { await operation() } catch (error) { setMessage(error.message) } finally { setBusy(false) }
   }
   const attend = (responseDocumentId = null) => run(async () => {
+    if (!canAttend || !active) return
     const result = await attendAssignment({ documentId, assignmentId: assignment.id, requestKey: keyFor(`attend:${responseDocumentId || 'direct'}`), responseDocumentId }, csrfToken)
     setCompleted(true)
     setMessage('Asignación atendida. Las demás obligaciones conservan su estado; el trámite no se cierra automáticamente.')
@@ -33,7 +36,10 @@ export function AttentionActions({ documentId, assignment, csrfToken, canAttend,
     <ResponseProposals key={documentId} documentId={documentId} />
     <strong>Mi asignación: {completed ? 'ATENDIDO' : assignment.status}</strong>
     {assignment.attendedAt && <p>Atendida por {assignment.attendedByUserId} · {new Date(assignment.attendedAt).toLocaleString('es-PE')}</p>}
-    {active && canAttend && <button type="button" className="button-primary" disabled={busy} onClick={() => attend()}>Marcar como atendido</button>}
+    {active && (canReviewOwnAttention || canAttend) && <>
+      <button type="button" className="button-primary" disabled={busy || !canAttend} aria-describedby={!canAttend ? noticeId : undefined} onClick={() => attend()}>Marcar como atendido</button>
+      {!canAttend && <p id={noticeId}>El registro de atención está deshabilitado en esta instancia. Puedes consultar el encargo.</p>}
+    </>}
     {(canIssue || active && canLink) && <ResponseComposer key={active ? assignment.id : documentId} documentId={documentId} assignmentId={active ? assignment.id : null} csrfToken={csrfToken} onEmit={canIssue ? onEmit : undefined} onLinked={(result) => { onChanged?.(result); run(loadLinks) }} />}
     <button type="button" className="button-secondary" disabled={busy} onClick={() => run(loadLinks)}>Consultar respuestas relacionadas</button>
     {linked && <div>

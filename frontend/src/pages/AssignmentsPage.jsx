@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { PanelPage } from '../components/PanelPage'
 import { PdfPreview } from '../components/PdfPreview'
 import { DispatchPanel } from '../components/DispatchPanel'
@@ -13,10 +13,12 @@ import { DeliveryDeadlineCells } from '../components/DeliveryDeadlineCells'
 import { DocumentIdentityFields, DocumentIdentitySummary } from '../components/DocumentIdentitySummary'
 
 /* eslint-disable react/prop-types */
-export function AssignmentsPage({ title, description, allowAlfresco, inbox, userId, mode = 'received', recipientRoles = [], recipients = [], recipientsLoading, recipientsError, onDispatch, csrfToken, canAttend = false, canIssueResponse = false, canLinkResponse = false, onAttentionChanged, onEmitResponse }) {
+export function AssignmentsPage({ title, description, allowAlfresco, inbox, userId, mode = 'received', recipientRoles = [], recipients = [], recipientsLoading, recipientsError, onDispatch, csrfToken, canAttend = false, canReviewOwnAttention = canAttend, canIssueResponse = false, canLinkResponse = false, onAttentionChanged, onEmitResponse }) {
   const [selectedId, setSelectedId] = useState('')
   const now = useDeadlineClock()
   const [readOnlyId, setReadOnlyId] = useState('')
+  const assignmentHeading = useRef(null)
+  useEffect(() => { assignmentHeading.current?.focus() }, [selectedId])
   if (!allowAlfresco) return <PanelPage title={title} description={description}><p className="form-message">La consulta requiere una sesión con permiso de lectura.</p></PanelPage>
   const sent = mode === 'sent'
   const rows = assignmentRows(sent ? inbox.sentDispatches || [] : inbox.dispatchRecords || [], userId, mode)
@@ -37,18 +39,20 @@ export function AssignmentsPage({ title, description, allowAlfresco, inbox, user
       <table className="document-table received-inbox__table"><thead><tr><th>Documento</th><th>{sent ? 'Destinatario' : 'Autor del despacho'}</th><th>Encargo</th><th>Estado individual</th><th>Fecha límite</th><th>Plazo</th><th>Acción</th></tr></thead><tbody>
         {!rows.length ? <tr><td className="received-inbox__empty" colSpan="7">{inbox.error ? 'No se pudo verificar la bandeja. Reintenta la consulta.' : inbox.loading ? 'Cargando encargos...' : sent ? 'Todavía no registraste derivaciones.' : 'No tienes asignaciones registradas.'}</td></tr> : rows.map(({ dispatch, assignment }) => {
           const item = documentFor(dispatch.documentId)
+          const opensAttention = !sent && assignment.userId === userId && ['ASIGNADO', 'DESPACHADO'].includes(assignment.status) &&
+            (canReviewOwnAttention || canAttend)
           const badges = responsibilityBadges(documentResponsibilities([...(inbox.dispatchRecords || []), ...(inbox.sentDispatches || [])], dispatch.documentId, true))
           return <tr key={assignment.id} className={badges.length ? 'document-table__row--assigned' : undefined} style={badges.length ? { '--assignment-background': assignmentBackground(badges.map((badge) => badge.color)) } : undefined}><td><div className="received-inbox__document"><ResponsibilityIndicator badges={badges} /><div>{item ? <button className="document-link received-inbox__subject" onClick={() => setSelectedId(assignment.id)} type="button">{item.subject || item.attachmentName}</button> : <span>Documento {dispatch.documentId}</span>}<span className="table-secondary">{item?.attachmentName || 'PDF no disponible para esta sesión'}</span><DocumentIdentityFields compact identity={identityForDisplay(item, dispatch)} /></div></div></td>
             <td>{sent ? assignment.displayName || assignment.userId : dispatch.senderUserId}<span className="table-secondary">{sent ? assignment.functionalRole : dispatch.senderRole} · {dispatch.senderDependency?.toUpperCase()}</span></td>
             <td>{dispatch.instruction}<span className="table-secondary">{dateLabel(assignment.assignedAt || dispatch.createdAt)} · {dispatch.priority}</span>{assignment.originAssignmentId && <span className="table-secondary">Derivado de una asignación previa</span>}</td>
-            <td><span className={assignment.status === 'ATENDIDO' ? 'assignment-state--attended' : ''}>{assignment.status}</span>{assignment.attendedAt && <span className="table-secondary">{dateLabel(assignment.attendedAt)}</span>}</td><DeliveryDeadlineCells assignment={assignment} now={now} /><td><button className="button-secondary" disabled={!item} onClick={() => setSelectedId(assignment.id)} type="button">Ver PDF{!sent && canDeriveAssignment(recipientRoles, assignment, userId) ? ' / Derivar' : ''}</button></td></tr>
+            <td><span className={assignment.status === 'ATENDIDO' ? 'assignment-state--attended' : ''}>{assignment.status}</span>{assignment.attendedAt && <span className="table-secondary">{dateLabel(assignment.attendedAt)}</span>}</td><DeliveryDeadlineCells assignment={assignment} now={now} /><td><button className="button-secondary" disabled={!item} onClick={() => setSelectedId(assignment.id)} type="button">{opensAttention ? 'Abrir encargo' : 'Ver PDF'}{!sent && canDeriveAssignment(recipientRoles, assignment, userId) ? ' / Derivar' : ''}</button>{opensAttention && <small className="table-secondary">PDF y atención individual</small>}</td></tr>
         })}
       </tbody></table>
     </div>
-    {selected && document && <section className="document-preview" aria-labelledby="assignment-preview-title"><div className="document-preview__header"><h2 id="assignment-preview-title">{document.subject || document.attachmentName}</h2><button className="button-secondary" onClick={() => setSelectedId('')} type="button">Cerrar vista previa</button></div>
+    {selected && document && <section className="document-preview" aria-labelledby="assignment-preview-title"><div className="document-preview__header"><h2 id="assignment-preview-title" ref={assignmentHeading} tabIndex={-1}>{document.subject || document.attachmentName}</h2><button className="button-secondary" onClick={() => setSelectedId('')} type="button">Cerrar vista previa</button></div>
       <div className="dispatch-summary"><strong>Encargo de {selected.dispatch.senderUserId}</strong><p>{selected.dispatch.instruction}</p><p>{selected.assignment.status} · {dateLabel(selected.dispatch.createdAt)}</p></div>
       <DocumentIdentitySummary identity={identityForDisplay(document, selected.dispatch)} dispatch={selected.dispatch} />
-      {!sent && selected.assignment.userId === userId && <AttentionActions key={selected.assignment.id} documentId={document.id} assignment={selected.assignment} csrfToken={csrfToken} canAttend={canAttend} canIssue={canIssueResponse} canLink={canLinkResponse} onChanged={onAttentionChanged} onEmit={onEmitResponse} />}
+      {!sent && selected.assignment.userId === userId && <AttentionActions key={selected.assignment.id} documentId={document.id} assignment={selected.assignment} csrfToken={csrfToken} canAttend={canAttend} canReviewOwnAttention={canReviewOwnAttention} canIssue={canIssueResponse} canLink={canLinkResponse} onChanged={onAttentionChanged} onEmit={onEmitResponse} />}
       {canDerive && <DispatchPanel actorId={userId} key={selected.assignment.id} document={document} recipients={recipients} allowedRecipientRoles={recipientRoles} loading={recipientsLoading} error={recipientsError} onDispatch={onDispatch} originAssignmentId={selected.assignment.id} assignedUserIds={documentResponsibilities([...(inbox.dispatchRecords || []), ...(inbox.sentDispatches || [])], document.id, true).map((recipient) => recipient.userId)} />}
       <PdfPreview declaredMimeType={document.mimeType} fileName={document.attachmentName} nodeId={document.id} />
     </section>}
