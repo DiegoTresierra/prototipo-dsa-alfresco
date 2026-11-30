@@ -34,10 +34,13 @@ const record = (key, recipients) => ({ id: key, documentId: id, senderUserId: 'f
     dispatchId: key, status: 'ASIGNADO', createdAt: node.createdAt })) })
 // Same response shape and active recipient observed by GET in DEV; content is synthetic.
 const records = [record('initial-fixture', [people[0]])]
+records[0].createdAt = '2026-11-16T12:00:00Z'
+records[0].recipients[0].assignedAt = node.createdAt
 records[0].recipients[0].deadlineSnapshot = { priority: 'NORMAL', value: 1, unit: 'DIAS',
   startedAt: node.createdAt, configRevision: null, configSource: 'DEFAULT',
   method: 'LIMA_BUSINESS_DAYS_V1', dueDate: '2026-11-18', calendar: 'PROVISIONAL' }
 const counters = { assignments: 0, directory: 0, children: 0, closureInbox: 0, mockDispatches: 0, mockAttentions: 0, officialRequests: 0, officialCreated: 0, emitted: 0 }
+let workloadCoverage = 'PARTIAL'
 let reconciliationMode = 403
 const directAck = process.env.DISPATCH_BROWSER_ACK_MODE === 'direct'
 let rejectedKey
@@ -141,6 +144,20 @@ const server = http.createServer(async (request, response) => {
           { ...targetUnit, head: people[1], specialists: [people[2]] },
         ] } : {}),
       })
+    }
+    if (url.pathname === '/api/documents/workload') {
+      assert.equal(request.method, 'GET')
+      if (session.functionalRole !== 'direccion') return json({ error: 'WORKLOAD_DIRECTION_REQUIRED' }, 403)
+      const assignments = records.flatMap(r => r.recipients.map(a => ({
+        id: a.id, userId: a.userId, userName: a.displayName, responsibleStatus: 'CURRENT', priority: r.priority,
+        assignedAt: a.assignedAt || a.createdAt, status: a.status, recordedUnit: a.unit, deadlineSnapshot: a.deadlineSnapshot ?? null,
+        document: { id, title: 'Oficio visible de prueba', name: node.name, mimeType: 'application/pdf', status: null },
+      })))
+      assignments.push({ ...assignments[0], id: 'former-assignment', userId: 'former', userName: 'Responsable anterior',
+        deadlineSnapshot: null, responsibleStatus: 'NOT_CURRENT' })
+      return json({ source: 'alfresco', dependency: 'dsa', coverage: { status: workloadCoverage, pagesRead: 2, foldersCompleted: 1, foldersConfigured: 2 },
+        people: [...people.map(person => ({ id: person.id, name: person.displayName, role: person.functionalRole, unit: person.unit })),
+          { id: 'unassigned', name: 'Cuenta sin unidad', role: 'especialista', unit: null }], assignments })
     }
     if (url.pathname === '/api/documents/dispatches' && url.searchParams.has('requestKey')) {
       assert.equal(request.method, 'GET')
@@ -380,6 +397,38 @@ try {
   assert.ok(await evaluate("document.body.textContent.includes('Unidad no registrada')"))
   await evaluate("document.querySelector('.document-table .document-link').click()")
   await until(() => evaluate("document.body.textContent.includes('Encargos activos') && document.body.textContent.includes('Historial de encargos')"), 'tracking detail separates active and historical assignments')
+  const readDetail = section => evaluate(`(() => {
+    const table = document.querySelector(${JSON.stringify(section)} + ' table')
+    const columns = [...table.querySelectorAll('th')].map(cell => cell.textContent)
+    const row = [...table.querySelectorAll('tbody tr')].find(item => item.textContent.includes('fixture_head_a')) || table.querySelector('tbody tr')
+    return Object.fromEntries(columns.map((label, index) => [label, row.cells[index]?.textContent]))
+  })()`)
+  const documentDetails = await readDetail('[aria-label="Detalle de encargos"]')
+  assert.notEqual(documentDetails['Fecha del despacho'], documentDetails['Fecha de asignación individual'])
+  await clickText('Carga por responsable')
+  await until(() => evaluate("document.querySelector('.director-workload')?.textContent.includes('4 encargos visibles')"), 'visible workload counts and partial coverage')
+  assert.ok(await evaluate("document.querySelector('.director-workload')?.textContent.includes('Cobertura parcial')"))
+  assert.ok(await evaluate("document.querySelector('.director-workload')?.textContent.includes('Carga no verificable')"))
+  assert.ok(await evaluate("document.querySelector('.director-workload')?.textContent.includes('Responsable anterior')"))
+  await evaluate("const select=document.querySelector('.workload-filters label:nth-child(2) select'); select.value='fixture_head_a'; select.dispatchEvent(new Event('change',{bubbles:true}))")
+  await until(() => evaluate("document.querySelector('.director-workload').textContent.includes('Resultados coincidentes: 1')"), 'responsible filter counts the matching row')
+  await evaluate("const unitSelect=document.querySelector('.workload-filters label:nth-child(1) select'); unitSelect.value='20000000-0000-4000-8000-000000000001'; unitSelect.dispatchEvent(new Event('change',{bubbles:true}))")
+  await until(() => evaluate("document.querySelector('.director-workload').textContent.includes('Resultados coincidentes: 1')"), 'combined unit and responsible filters')
+  assert.ok(await evaluate("document.querySelector('.director-workload').textContent.includes('Total activo: 4 encargos visibles')"))
+  assert.ok(await evaluate("document.querySelector('section[aria-label=\"Discrepancias de responsables\"]').textContent.includes('Total de discrepancias visibles: 1')"))
+  await clickText('fixture_head_a')
+  await until(() => evaluate("Boolean(document.querySelector('section[aria-label=\"Encargos del responsable\"]'))"), 'expand assignments')
+  const workloadDetails = await readDetail('[aria-label="Encargos del responsable"]')
+  for (const field of ['Fecha de asignación individual', 'Prioridad del encargo']) assert.equal(workloadDetails[field], documentDetails[field])
+  await clickText('Oficio visible de prueba')
+  await until(() => evaluate("Boolean(document.querySelector('section[aria-label=\"Consulta del documento\"] iframe'))"), 'authorized PDF preview from workload')
+  await clickText('Cerrar consulta')
+  workloadCoverage = 'INDETERMINATE'
+  await clickText('Actualizar carga')
+  await until(() => evaluate("document.querySelector('.director-workload')?.textContent.includes('Cobertura indeterminada')"), 'indeterminate coverage stays explicit after refresh')
+  assert.ok(await evaluate("document.querySelector('.director-workload').textContent.includes('Carga no verificable')"))
+  await clickText('Por documento')
+  assert.ok(await evaluate("document.querySelector('[role=tabpanel]:not([hidden])').textContent.includes('Encargos activos')"))
   await clickText('Inicio')
   await clickText('Documentos recibidos')
   await waitAssigned(3)

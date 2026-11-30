@@ -11,6 +11,7 @@ import { Buffer } from 'node:buffer'
 import { config } from './config.js'
 import { authenticateBasic, authenticateBearer, buildAlfrescoUrl } from './alfrescoClient.js'
 import { createDispatchRepository } from './dispatchRepository.js'
+import { buildDirectorWorkload } from './directorWorkload.js'
 import { acquirePilotLease, pilotLeaseIsHeld } from './dispatchPilot.js'
 import { allowedRecipientRoles, canDispatch, dispatchIdentity, dispatchRequestMatches, parseDispatchRequest, requiresDispatchUnit, validateDispatchRequest } from './dispatchPolicy.js'
 import { reserveDocumentNumber } from './numberingStore.js'
@@ -956,6 +957,26 @@ function requireDeliveryLock(request, response, next) {
   app.put('/api/hierarchy', requireSession, requireCsrf, requireInstitutionalIdentity, async (request, response) => {
     if (!requireOfficeHierarchy(request, response)) return
     return response.status(409).json({ error: 'HIERARCHY_ALFRESCO_OPERATION_ENDPOINT_REQUIRED' })
+  })
+
+  app.get('/api/documents/workload', requireSession, requireInstitutionalIdentity, async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const { functionalRole, dependency } = request.institutionalIdentity
+    if (functionalRole !== 'direccion' || !dependency || !request.session.capabilities?.includes('documents:read')) {
+      return response.status(403).json({ error: 'WORKLOAD_DIRECTION_REQUIRED' })
+    }
+    if (Object.keys(request.query).length) return response.status(400).json({ error: 'WORKLOAD_QUERY_NOT_ALLOWED' })
+    try {
+      assertHierarchyReadConfiguration(config)
+      const scope = dependency.toLowerCase()
+      const [hierarchy, snapshot] = await Promise.all([
+        hierarchyReadService.readDependency(scope),
+        dispatchRepository.loadInbox(request.session, { tolerateOwnFolderFailure: true }),
+      ])
+      return response.json(buildDirectorWorkload(scope, hierarchy, snapshot))
+    } catch {
+      return response.status(503).json({ error: 'WORKLOAD_READ_UNAVAILABLE' })
+    }
   })
 
   app.get('/api/documents/dispatches', requireSession, requireInstitutionalIdentity, async (request, response) => {

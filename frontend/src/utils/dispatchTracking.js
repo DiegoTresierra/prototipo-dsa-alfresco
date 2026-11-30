@@ -20,5 +20,7 @@ export function dispatchTrackingRows(records, documents = []) {
     status: labels[assignment.status] || assignment.status,
     active: activeStatuses.has(assignment.status),
     date: record.createdAt || assignment.assignedAt,
+    assignedAt: assignment.assignedAt || assignment.createdAt,
+    priority: record.priority,
   }))).sort((left, right) => Date.parse(right.date) - Date.parse(left.date))
 }

@@ -281,6 +281,20 @@ export async function getAssignmentInbox() {
   return loadAssignmentInbox(apiFetch, nodeToDocument)
 }
 
+export async function getDirectorWorkload({ signal } = {}) {
+  const response = await apiFetch('/api/documents/workload', { credentials: 'include', cache: 'no-store',
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
+    headers: { Accept: 'application/json' } })
+  if (response.status === 403) throw new Error('Tu identidad o rol vigente no autoriza esta consulta.')
+  if (!response.ok) throw new Error('No se pudieron verificar los datos de Alfresco.')
+  const data = await response.json()
+  if (data?.source !== 'alfresco' || !Array.isArray(data.people) || !Array.isArray(data.assignments) ||
+      !['COMPLETE', 'PARTIAL', 'INDETERMINATE'].includes(data.coverage?.status)) {
+    throw new Error('La respuesta de carga documental no es válida.')
+  }
+  return data
+}
+
 export async function listDispatches() {
   const response = await apiFetch('/api/documents/dispatches', { credentials: 'include', headers: { Accept: 'application/json' } })
   if (!response.ok) {

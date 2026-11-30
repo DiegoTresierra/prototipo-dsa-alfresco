@@ -80,6 +80,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   const secondNode = { ...structuredClone(node), id: secondId }
   const additionalNode = { ...structuredClone(node), id: additionalId }
   const nodes = new Map([[documentId, node], [secondId, secondNode], [additionalId, additionalNode]])
+  let workloadDiscoveryMode = false
   let denied = false
   let updateDenied = false
   let modelReady = true
@@ -140,10 +141,16 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
       const entries = (p.includes('/knowledge-folder/') ? readOnlyNodes.filter((n) => n.id === 'knowledge-readonly') :
         [...(originalInInstitutionalScope ? [node, secondNode, additionalNode] : [secondNode, additionalNode]), ...readOnlyNodes])
         .map((entry) => ({ entry: { ...entry, association: { assocType: 'cm:contains', isPrimary: false } } }))
+      if (workloadDiscoveryMode && p.includes('/dsa-folder/')) {
+        if (parsed.searchParams.get('skipCount') !== '0') return Response.json({}, { status: 502 })
+        return Response.json({ list: { entries: [entries[0], { entry: { ...entries[1].entry, properties: undefined } }], pagination: { hasMoreItems: true } } })
+      }
+      if (workloadDiscoveryMode && p.includes('/dti-folder/')) return list([])
       return Response.json({ list: { entries, pagination: { hasMoreItems: false } } })
     }
     if (p.endsWith('/parents')) return Response.json({}, { status: 403 })
     const id = p.endsWith('/content') ? p.split('/').at(-2) : p.split('/').at(-1)
+    if (workloadDiscoveryMode && id === secondId && options.headers.Authorization === 'Basic fixture_director_a') return Response.json({}, { status: 403 })
     if (denied && options.headers.Authorization === 'Basic fixture_director_a') return Response.json({}, { status: 403 })
     if (method === 'PUT') {
       if (updateDenied) return Response.json({}, { status: 403 })
@@ -300,6 +307,43 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
     assert.equal(reads.filter((path) => path.endsWith('/children')).length, 2, 'one snapshot for received/sent/authorization')
     assert.equal(reads.filter((path) => /\/nodes\/[^/]+$/.test(path)).length, 0, 'actor child properties avoid N+1 and policy rescan')
   }
+  const workload = (headers, query = '') => fetch(base + '/api/documents/workload' + query, { headers })
+  assert.equal((await workload(head)).status, 403)
+  assert.equal((await workload(staff)).status, 403)
+  assert.equal((await workload(director, '?dependency=DTI')).status, 400)
+  const initialWorkload = await workload(director)
+  assert.equal(initialWorkload.status, 200, await initialWorkload.clone().text())
+  assert.equal(initialWorkload.headers.get('cache-control'), 'no-store')
+  const dsa = await initialWorkload.json()
+  assert.equal(dsa.dependency, 'dsa')
+  assert.equal(dsa.coverage.status, 'INDETERMINATE', 'zero reported errors do not prove complete coverage')
+  assert.ok(dsa.people.some(person => person.id === 'unassigned' && person.unit === null))
+  assert.ok(dsa.assignments.some(row => row.id === parent.recipients[0].id))
+  assert.ok(dsa.assignments.some(row => row.userId === 'staff' && row.document.id === documentId), 'chained assignment stays with its specialist')
+  assert.ok(dsa.assignments.filter(row => row.document.id === documentId).length > 2)
+  assert.equal(new Set(dsa.assignments.map(row => row.id)).size, dsa.assignments.length)
+  assert.ok(!dsa.assignments.some(row => row.userId === 'staff-dti'))
+  const dti = await (await workload(directorDti)).json()
+  assert.equal(dti.dependency, 'dti')
+  assert.ok(dti.assignments.length > 0)
+  assert.ok(dti.assignments.every(row => row.userId === 'staff-dti'))
+  const former = unitAssignments.splice(unitAssignments.findIndex(item => item.id === 'staff-assignment'), 1)[0]
+  disabledPeople.add('staff')
+  workloadDiscoveryMode = true
+  try {
+    const result = await workload(director)
+    assert.equal(result.status, 200, await result.clone().text())
+    const partial = await result.json()
+    assert.equal(partial.coverage.status, 'PARTIAL')
+    assert.equal(partial.coverage.incompletePagination, 1)
+    assert.equal(partial.coverage.knownNodeOmissions, 1)
+    assert.ok(!JSON.stringify(partial).includes(secondId), 'denied node is never disclosed')
+    assert.ok(partial.assignments.some(row => row.userId === 'staff' && row.responsibleStatus === 'NOT_CURRENT'), 'preserve active encargo of a former holder')
+  } finally {
+    workloadDiscoveryMode = false
+    disabledPeople.delete('staff')
+    unitAssignments.push(former)
+  }
   const content = await fetch(`${base}/api/alfresco/api/-default-/public/alfresco/versions/1/nodes/${documentId}/content`, { headers: staff })
   assert.equal(content.status, 200)
   const completedPuts = puts.length
@@ -324,7 +368,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   originalInInstitutionalScope = true
   const current = node.properties['gd:asignaciones']
   actors.get('Basic fixture_director_a').groups = ['GROUP_DSA', 'GROUP_STAFF']
-  for (const path of ['/api/directory/office-inboxes', '/api/documents/dispatches', originalUrl.slice(base.length)]) {
+  for (const path of ['/api/directory/office-inboxes', '/api/documents/dispatches', '/api/documents/workload', originalUrl.slice(base.length)]) {
     const read = await fetch(base + path, { headers: director })
     assert.equal(read.status, 403)
     assert.equal((await read.json()).error, 'INSTITUTIONAL_IDENTITY_REJECTED')

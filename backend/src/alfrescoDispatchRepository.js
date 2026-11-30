@@ -532,7 +532,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     }
     return { responseDocumentId, originals, documentErrors, complete: !documentErrors.length }
   }
-  async function readSnapshot(session) {
+  async function readSnapshot(session, { tolerateOwnFolderFailure = false } = {}) {
     await assertModel()
     if (!session?.authorization) fail('SESSION_IDENTITY_REQUIRED', 403)
     const folders = [...new Set(Object.values(settings.officeInboxNodeIds || {}).flatMap((office) => Object.values(office)).filter(Boolean))]
@@ -542,11 +542,14 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     const actorNodes = new Map()
     const institutionalMemberships = new Map()
     const discoveryErrors = []
+    const ownFolders = Object.values(settings.officeInboxNodeIds?.[String(session.dependency).toUpperCase()] || {}).filter(Boolean)
+    const discoveryCoverage = { foldersConfigured: folders.length, foldersCompleted: 0, hasOwnFolders: ownFolders.length > 0,
+      pagesRead: 0, incompletePagination: 0, discoveryFailures: 0, knownNodeOmissions: 0 }
     let scanned = 0
     await mapConcurrent(folders, 4, async (folder) => {
+      let skip = 0
+      let more
       try {
-        let skip = 0
-        let more
         let useServiceDiscovery = false
         do {
           let payload
@@ -577,11 +580,15 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
           skip += list.entries.length
           scanned += list.entries.length
           if (scanned > 10_000 || more && !list.entries.length) fail('DISPATCH_DISCOVERY_LIMIT_EXCEEDED')
+          discoveryCoverage.pagesRead++
         } while (more)
+        discoveryCoverage.foldersCompleted++
       } catch (error) {
-        const ownFolders = Object.values(settings.officeInboxNodeIds?.[String(session.dependency).toUpperCase()] || {})
-        if (ownFolders.includes(folder)) throw error
-        discoveryErrors.push({ error: 'DISPATCH_DISCOVERY_PARTIAL', scope: 'other-dependency' })
+        const ownFolder = ownFolders.includes(folder)
+        if (ownFolder && !tolerateOwnFolderFailure) throw error
+        if (skip || more) discoveryCoverage.incompletePagination++
+        discoveryCoverage.discoveryFailures++
+        discoveryErrors.push({ error: 'DISPATCH_DISCOVERY_PARTIAL', scope: ownFolder ? 'own-dependency' : 'other-dependency' })
       }
     })
     const batches = await mapConcurrent([...ids], 4, async (id) => {
@@ -597,7 +604,11 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         actorNodes.set(id, value.node)
         return value.envelope.dispatches
       } catch (error) {
-        if (error.message === 'DISPATCH_NODE_READ_DENIED' || error.upstreamStatus === 404) return []
+        if (error.message === 'DISPATCH_NODE_READ_DENIED' || error.upstreamStatus === 404) {
+          discoveryCoverage.knownNodeOmissions++
+          return []
+        }
+        discoveryCoverage.discoveryFailures++
         if (actorNodes.has(id)) {
           discoveryErrors.push({ documentId: id, error: 'DISPATCH_DOCUMENT_UNAVAILABLE' })
         } else {
@@ -609,7 +620,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         return []
       }
     })
-    return { institutionalMemberships, discoveryErrors, records: batches.flat().map((record) => ({ ...record, documentIdentity: documentIdentity(actorNodes.get(record.documentId), settings) })), actorNodes }
+    return { institutionalMemberships, discoveryErrors, discoveryCoverage, records: batches.flat().map((record) => ({ ...record, documentIdentity: documentIdentity(actorNodes.get(record.documentId), settings) })), actorNodes }
   }
   async function allRecords(session) {
     const snapshot = await readSnapshot(session)
@@ -625,10 +636,10 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
   return {
     kind: 'alfresco', withDocument, createDispatch, assertModel, allRecords,
     attendAssignment, linkResponse, listResponseCandidates, relatedResponses, relatedOriginals,
-    loadInbox: async (session) => {
-      const snapshot = await readSnapshot(session)
+    loadInbox: async (session, options) => {
+      const snapshot = await readSnapshot(session, options)
       const userId = session.alfresco?.id || session.user?.id
-      return { institutionalMemberships: snapshot.institutionalMemberships, discoveryErrors: snapshot.discoveryErrors, dispatches: receivedRecords(snapshot.records, userId, session.functionalRole, session.dependency),
+      return { institutionalMemberships: snapshot.institutionalMemberships, discoveryErrors: snapshot.discoveryErrors, discoveryCoverage: snapshot.discoveryCoverage, dispatches: receivedRecords(snapshot.records, userId, session.functionalRole, session.dependency),
         sentDispatches: sentRecords(snapshot.records, userId, session.dependency), actorNodes: snapshot.actorNodes }
     },
     findDispatch: async (userId, requestKey, documentId) => (await documentRecords(documentId)).find((record) => record.senderUserId === userId && record.requestKey === requestKey) || null,

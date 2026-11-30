@@ -435,3 +435,25 @@
 .delivery-deadline--por_vencer { color: #854d0e; }
 .delivery-deadline--vencido { color: #991b1b; }
 .delivery-deadline--atendido { color: #1e40af; }
+
+.tracking-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.tracking-tabs [aria-selected="true"] {
+  border-color: #075985;
+  color: #075985;
+  box-shadow: inset 0 -2px #075985;
+}
+
+.director-workload { display: grid; gap: 1rem; min-width: 0; }
+.director-workload > button { justify-self: start; }
+.director-workload section { min-width: 0; }
+.workload-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.75rem;
+}
