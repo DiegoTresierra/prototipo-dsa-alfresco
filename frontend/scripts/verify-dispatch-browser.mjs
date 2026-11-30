@@ -441,7 +441,7 @@ try {
     await clickText('Responder con documento')
     await until(() => evaluate("Boolean(document.querySelector('select option[value=\"\"]'))"), 'official reuse selector')
     assert.equal(await evaluate("[...document.querySelectorAll('button')].some(x=>x.textContent==='Generar nueva emisión')"), false)
-    assert.ok(await evaluate("document.body.textContent.includes('Emisor documental original: DTI') && document.body.textContent.includes('Despachado por: fixture_director_a')"))
+    assert.ok(await evaluate("document.body.textContent.includes('Dependencia de origen: DTI') && document.body.textContent.includes('Sin registro de emisión oficial en Alfresco') && document.body.textContent.includes('Despachado por: fixture_director_a')"))
     await clickText('Marcar como atendido')
     await until(() => evaluate("document.body.textContent.includes('Mi asignación: ATENDIDO')"), 'completed own obligation')
     assert.ok(records.flatMap((record) => record.recipients).some((assignment) => assignment.userId !== userId && assignment.status === 'ASIGNADO'), 'other equivalent responsibilities remain pending')

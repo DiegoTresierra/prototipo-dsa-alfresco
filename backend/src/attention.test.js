@@ -125,6 +125,27 @@ test('original metadata DTI, dispatch DSA, repository creator and cm:author are 
   const unknown = documentIdentity({ parentId: 'dti-emitted', createdByUser: { id: 'fixture_director_b' }, properties: { 'cm:author': 'DSA' } }, settings)
   assert.equal(unknown.originalDependency, null)
   assert.deepEqual(unknown.emittedFolderEvidence, ['DTI'])
+  assert.equal(unknown.author, 'DSA')
+  assert.equal(unknown.officialIssuer, null)
+  assert.equal(unknown.emissionStatus, 'not-recorded')
+  assert.equal(documentIdentity({}).emissionStatus, 'unavailable')
+  assert.equal(documentIdentity({ createdByUserId: 'creator-id' }).createdByName, 'creator-id')
+  assert.equal(documentIdentity({ properties: { 'cm:creator': 'property-creator' } }).createdByName, 'property-creator')
+
+  const official = {
+    id: 'official-document', nodeType: 'cm:content', isFile: true, content: { mimeType: 'application/pdf' },
+    createdByUser: { id: 'repository-creator', displayName: 'Repository Creator' },
+    properties: { 'gd:codigoDocumental': 'DTI-UNIT', 'gd:numero': '15', 'gd:cicloDocumental': 2026,
+      'gd:identidadEmision': JSON.stringify({ version: 1, actorId: 'official-actor', requestKey: 'issue', payloadHash: 'a'.repeat(64) }) },
+  }
+  assert.equal(documentIdentity(official).createdByName, 'Repository Creator')
+  assert.deepEqual(documentIdentity(official).officialIssuer, { userId: 'official-actor', documentCode: 'DTI-UNIT' })
+  official.properties['gd:remitente'] = 'different-sender'
+  assert.equal(documentIdentity(official).officialIssuer, null)
+  assert.equal(documentIdentity(official).emissionStatus, 'unverified')
+  official.properties['gd:remitente'] = 'official-actor'
+  official.properties['gd:numero'] = 'legacy-15'
+  assert.equal(documentIdentity(official).officialIssuer, null)
 })
 
 test('Dirección can respond within its institutional authority without fabricating an own assignment', async () => {

@@ -5,17 +5,18 @@ export function nodeToDocument(node) {
   const content = node.content || {}
   const rawNumber = properties['gd:numero']
   const validNumber = typeof rawNumber === 'string' && /^[1-9][0-9]*$/.test(rawNumber) && Number.isSafeInteger(Number(rawNumber))
+  const identity = documentIdentity(node)
   return {
     id: node.id,
     subject: properties['cm:title'] || node.name,
     description: properties['cm:description'] || '',
-    sender: node.createdByUser?.displayName || node.createdByUser?.id || '',
+    sender: identity.createdByName || '',
     senderUserId: node.createdByUser?.id || '',
     createdByUserId: node.createdByUser?.id || '',
-    createdByName: node.createdByUser?.displayName || node.createdByUser?.id || '',
+    createdByName: identity.createdByName || '',
     formalSender: properties['gd:remitente'] || '',
     originatingDependency: '',
-    documentIdentity: documentIdentity(node),
+    documentIdentity: identity,
     documentType: properties['gd:tipoDocumental'] || '',
     issuerCode: properties['gd:codigoDocumental'] || '',
     documentYear: properties['gd:cicloDocumental'] || '',

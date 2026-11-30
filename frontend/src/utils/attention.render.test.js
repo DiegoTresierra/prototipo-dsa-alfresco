@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
+import { identityForDisplay } from './documentIdentity.js'
+import { nodeToDocument } from './documentMapping.js'
 import { assignmentRows, canDeriveAssignment } from './assignmentViews.js'
 
 test('actual attention controls, emission permissions, original DTI identity and dispatch DSA are independently rendered', async () => {
@@ -28,11 +30,34 @@ test('actual attention controls, emission permissions, original DTI identity and
     assert.equal(assignmentRows([{ recipients: [attended] }], 'head').length, 1)
     assert.equal(canDeriveAssignment(['especialista'], attended, 'head'), false)
     const identity = render(DocumentIdentitySummary, { identity: { originalDependency: 'DTI', createdByUserId: 'fixture_director_b' }, dispatch: { senderUserId: 'fixture_director_a', senderDependency: 'dsa' } })
-    assert.ok(identity.includes('Emisor documental original:</b> DTI'))
+    assert.ok(identity.includes('Dependencia de origen: DTI') && identity.includes('Información de emisión no disponible'))
     assert.ok(identity.includes('Despachado por:</b> fixture_director_a'))
     assert.ok(identity.includes('fixture_director_b'))
     const unknown = render(DocumentIdentitySummary, { identity: { createdByUserId: 'fixture_director_b', emittedFolderEvidence: ['DTI'] }, dispatch: { senderUserId: 'fixture_director_a', senderDependency: 'dsa' } })
-    assert.ok(unknown.includes('No registrado'))
+    assert.ok(unknown.includes('Creado por: fixture_director_b'))
+    assert.ok(unknown.includes('Información de emisión no disponible'))
+    const legacy = nodeToDocument({ id: 'legacy', name: 'legacy.pdf',
+      createdByUser: { id: 'creator-id', displayName: 'Repository Creator' },
+      properties: { 'cm:author': 'Document Author', 'gd:remitente': 'Legacy Sender', 'gd:codigoDocumental': 'DSA-UNIT' } })
+    const legacyView = render(DocumentIdentitySummary, { identity: identityForDisplay(legacy, { documentIdentity: { originalDependency: 'DSA' } }) })
+    assert.ok(legacyView.includes('Creado por: Repository Creator'))
+    assert.ok(legacyView.includes('Autor documental: Document Author'))
+    assert.ok(legacyView.includes('Remitente registrado: Legacy Sender'))
+    assert.ok(legacyView.includes('Dependencia de origen: DSA'))
+    assert.ok(legacyView.includes('Sin registro de emisión oficial en Alfresco'))
+    const official = nodeToDocument({ id: 'official', nodeType: 'cm:content', isFile: true,
+      content: { mimeType: 'application/pdf' }, properties: {
+        'gd:codigoDocumental': 'DTI-UNIT', 'gd:numero': '15', 'gd:cicloDocumental': 2026,
+        'gd:identidadEmision': JSON.stringify({ version: 1, actorId: 'official-actor', requestKey: 'issue', payloadHash: 'a'.repeat(64) }),
+      } })
+    const officialView = render(DocumentIdentitySummary, { identity: official.documentIdentity })
+    assert.ok(officialView.includes('Emisor oficial: official-actor'))
+    assert.ok(officialView.includes('Dependencia emisora: DTI'))
+    assert.ok(officialView.includes('Creado por: No disponible'))
+    const incomplete = nodeToDocument({ id: 'incomplete', properties: { 'gd:identidadEmision': '{}' } })
+    const incompleteView = render(DocumentIdentitySummary, { identity: incomplete.documentIdentity })
+    assert.ok(incompleteView.includes('Metadatos de emisión pendientes de verificar'))
+    assert.ok(!incompleteView.includes('Emisor oficial:'))
     assert.ok(unknown.includes('Ubicación verificada en Emitidos'))
   } finally { await server.close() }
 })
