@@ -2,6 +2,7 @@ import { createHierarchyResponsibilityGuard } from './hierarchyResponsibilityGua
 import { acquireHierarchyPilotLease, hierarchyPilotConfigurationReady, hierarchyOperationReady, hierarchyPilotLeaseIsHeld, hierarchyPilotPendingOperation } from './hierarchyPilot.js'
 import { createInstitutionalHierarchyProvider, readPendingHierarchyOperations } from './institutionalHierarchyProvider.js'
 import express from 'express'
+import { assertTrialInput, documentTrialHttpGate, documentTrialTransport, trialActorAllowed, trialRecipientAllowed } from './documentWriteTrial.js'
 import { createResponseProposalReader } from './responseProposalReader.js'
 import { getDistributionAuthorization, invalidateDistributionAuthorization } from './distributionService.js'
 import crypto from 'node:crypto'
@@ -46,6 +47,16 @@ import { assertInterventionMutable } from './closedInterventionPolicy.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
 
 const app = express()
+const trial = config.documentWriteTrial
+const trialTransport = trial && documentTrialTransport(trial, config.alfrescoTarget, globalThis.fetch)
+if (trialTransport) {
+  globalThis.fetch = trialTransport.read
+  config.officialEmission.writesEnabled = false
+  config.documentClosure.writesEnabled = false
+  config.hierarchyPilot.enabled = false
+  config.responseTimes.writesEnabled = false
+}
+app.use((request, response, next) => documentTrialHttpGate(trial, request, response, next))
 const hierarchyContainerIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 const hierarchyServiceConfigurationReady = (() => {
   const service = config.hierarchyService
@@ -153,6 +164,7 @@ const officialEmissionService = createOfficialEmissionService(config)
 process.once('exit', officialEmissionService.release)
 const dispatchRepository = createDispatchRepository(config, undefined, {
   readResponseTimes: (dependency) => responseTimesService.read(dependency),
+  trialTransport,
 })
 const releasePilotLease = acquirePilotLease(config)
 process.once('exit', releasePilotLease)
@@ -210,7 +222,9 @@ function sessionIdFromRequest(request) {
 }
 
 function publicSession(session) {
-  const dispatchWritesEnabled = config.dispatchPilot.writesEnabled === true && pilotLeaseIsHeld(config)
+  const holdsWriterLease = pilotLeaseIsHeld(config)
+  const dispatchWritesEnabled = config.dispatchPilot.writesEnabled === true && holdsWriterLease && trialActorAllowed(trial, 'dispatch', session)
+  const attentionWritesEnabled = config.dispatchPilot.attentionWritesEnabled === true && holdsWriterLease && trialActorAllowed(trial, 'attend', session)
   const officialWritesAvailable = officialEmissionService.status().enabled && pilotLeaseIsHeld({ dispatchPilot: config.officialEmission })
   return {
     authenticated: true,
@@ -227,6 +241,9 @@ function publicSession(session) {
     authorizationStatus: session.authorizationStatus,
     capabilities: session.capabilities,
     dispatchWritesEnabled,
+    attentionWritesEnabled,
+    documentWriteTrialActive: Boolean(trial),
+    ...(trial && (dispatchWritesEnabled || attentionWritesEnabled) ? { writeTrialDocumentId: trial.documentId } : {}),
     officialWritesEnabled: officialWritesAvailable,
     distributionDependencies: Object.keys(config.groupMappings.dependencies || {}).filter(key =>
       ['DTI', 'DSA'].includes(key) && key !== session.dependency && config.officeGroupIds[key] &&
@@ -235,9 +252,9 @@ function publicSession(session) {
     unitVerified: false,
     dispatchRecipientRoles: allowedRecipientRoles(session),
     canReviewOwnAttention: canAttendSession(session),
-    canAttendAssignments: dispatchWritesEnabled && canAttendSession(session),
+    canAttendAssignments: attentionWritesEnabled && canAttendSession(session),
     canIssueInstitutionalResponse: officialWritesAvailable && canIssueResponse(session),
-    canLinkOfficialResponse: pilotLeaseIsHeld(config) && canLinkResponse(session),
+    canLinkOfficialResponse: !trial && config.dispatchPilot.writesEnabled === true && holdsWriterLease && canLinkResponse(session),
     csrfToken: session.csrfToken,
     expiresAt: session.expiresAt,
   }
@@ -517,8 +534,16 @@ function requireDeliveryLock(request, response, next) {
     if (!canDispatch(request.session)) return response.status(403).json({ error: 'HIERARCHICAL_DISPATCH_REQUIRED' })
     try {
       if (!request.path.endsWith('/unit-heads') && requiresDispatchUnit(request.session, dispatchRepository.kind, config.hierarchyService.storage)) {
-        const directory = await loadUnitDispatchDirectory(request.session, config)
-        return response.json({ ...directory, allowedRecipientRoles: allowedRecipientRoles(request.session) })
+        const { blockedUnitIds, ...directory } = await loadUnitDispatchDirectory(request.session, config)
+        directory.blockedUnitCount = blockedUnitIds.length
+        const roles = allowedRecipientRoles(request.session)
+        if (trial) {
+          const recipients = directory.recipients.filter(person => trialRecipientAllowed(trial, person, request.session))
+          const units = directory.units.filter(unit => recipients.some(person => person.unit.id === unit.id))
+            .map(unit => ({ ...unit, specialists: [] }))
+          return response.json({ ...directory, units, recipients, allowedRecipientRoles: roles.filter(role => role === 'jefe-unidad') })
+        }
+        return response.json({ ...directory, allowedRecipientRoles: roles })
       }
       const directory = await loadDispatchDirectory(config)
       directory.recipients = await resolveManagedRecipients(request.session, directory.recipients, config.organizationalHierarchyProvider)
@@ -527,7 +552,8 @@ function requireDeliveryLock(request, response, next) {
         recipients: directory.recipients.filter((recipient) =>
           allowedRecipientRoles(request.session).includes(recipient.functionalRole) &&
           (!request.path.endsWith('/unit-heads') || recipient.functionalRole === 'jefe-unidad') &&
-          recipient.dependency === dependency),
+          recipient.dependency === dependency &&
+          (request.path.endsWith('/unit-heads') || trialRecipientAllowed(trial, recipient, request.session))),
         allowedRecipientRoles: allowedRecipientRoles(request.session),
       })
     } catch (error) {
@@ -1052,8 +1078,13 @@ function requireDeliveryLock(request, response, next) {
     try {
       if (dispatchRepository.kind !== 'alfresco') return response.status(503).json({ error: 'ALFRESCO_ATTENTION_REQUIRED' })
       if (!canAttendSession(request.session)) return response.status(403).json({ error: 'ATTENTION_REQUIRED' })
-      const input = validateAttentionInput(request.body, request.path.endsWith('/response'))
-      const result = request.path.endsWith('/response') ? await dispatchRepository.linkResponse(input, request.session)
+      const linking = request.path.endsWith('/response')
+      if (!pilotLeaseIsHeld(config) || !(linking ? config.dispatchPilot.writesEnabled : config.dispatchPilot.attentionWritesEnabled)) {
+        return response.status(503).json({ error: linking ? 'DISPATCH_ALFRESCO_WRITES_DISABLED' : 'ATTENTION_ALFRESCO_WRITES_DISABLED' })
+      }
+      const input = validateAttentionInput(request.body, linking)
+      assertTrialInput(trial, 'attend', input, request.session)
+      const result = linking ? await dispatchRepository.linkResponse(input, request.session)
         : await dispatchRepository.attendAssignment(input, request.session)
       return response.json({ ...result, persistence: 'alfresco' })
     } catch (error) {
@@ -1231,6 +1262,7 @@ function requireDeliveryLock(request, response, next) {
       const userId = request.session.alfresco?.id || request.session.user?.id
       if (!canDispatch(request.session)) return dispatchError(response, 403, 'HIERARCHICAL_DISPATCH_REQUIRED')
       if (!request.session.capabilities?.includes('documents:read')) return dispatchError(response, 403, 'DOCUMENT_READ_REQUIRED')
+      if (trial && (!config.dispatchPilot.writesEnabled || !pilotLeaseIsHeld(config))) return dispatchError(response, 503, 'DISPATCH_ALFRESCO_WRITES_DISABLED')
       const requireUnit = requiresDispatchUnit(request.session, dispatchRepository.kind, config.hierarchyService.storage)
       let input
       try {
@@ -1248,6 +1280,7 @@ function requireDeliveryLock(request, response, next) {
         throw error
       }
       return await dispatchRepository.withDocument(input.documentId, async () => {
+        assertTrialInput(trial, 'dispatch', input, request.session)
         const identity = dispatchIdentity(request.session, input.requestKey)
         if (identity.startsWith(':')) return dispatchError(response, 403, 'SESSION_IDENTITY_REQUIRED')
         const diagnostic = {}
@@ -1260,12 +1293,13 @@ function requireDeliveryLock(request, response, next) {
           if (!origin) return dispatchError(response, 403, 'DISPATCH_ATTENTION_ASSIGNMENT_REQUIRED')
         }
         if (existing && !dispatchRequestMatches(existing, input)) return dispatchError(response, 409, 'DISPATCH_REQUEST_CONFLICT', existing)
-        if (request.session.functionalRole === 'jefe-unidad') {
+        const confirmHeadRecipients = request.session.functionalRole === 'jefe-unidad' ? async (selected) => {
           const currentRecipients = await resolveManagedRecipients(request.session, (await loadDispatchDirectory(config)).recipients, config.organizationalHierarchyProvider)
-          if (input.recipients.some(recipient => !currentRecipients.some(current => current.id === recipient.id))) {
-            return dispatchError(response, 409, 'HIERARCHY_RECIPIENTS_CHANGED')
+          if (selected.some(recipient => !currentRecipients.some(current => current.id === recipient.id && current.unit?.id === recipient.unit?.id))) {
+            throw Object.assign(new Error('HIERARCHY_RECIPIENTS_CHANGED'), { status: 409, rejectedBeforeDispatchWrite: true })
           }
-        }
+        } : undefined
+        if (existing && confirmHeadRecipients) await confirmHeadRecipients(input.recipients)
         dispatch = await createDispatch({ ...input, senderUserId: userId }, request.session, requireUnit ? {
           resolveDestination: async () => {
             try { return await resolveUnitDispatchRecipients(input, request.session, config) }
@@ -1275,7 +1309,7 @@ function requireDeliveryLock(request, response, next) {
               throw error
             }
           },
-        } : undefined)
+        } : { confirmHeadRecipients })
         return response.status(existing ? 200 : 201).json({ dispatch, persistence: 'alfresco' })
       })
     } catch (error) {
@@ -1593,6 +1627,6 @@ export const server = app.listen(config.port, () => {
 })
 server.once('close', releasePilotLease)
 server.once('close', officialEmissionService.release)
-if (config.dispatchPersistence === 'alfresco' && config.dispatchPilot.writesEnabled) {
+if (config.dispatchPersistence === 'alfresco' && (config.dispatchPilot.writesEnabled || config.dispatchPilot.attentionWritesEnabled)) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close(() => process.exit(0)))
 }

@@ -28,7 +28,7 @@ function toAssignment(record, unit, unitHeadUserId = null) {
 export function createHierarchyReadService({ repository, directory, groupMappings }) {
   if (!repository || !directory) throw failure('HIERARCHY_READ_DEPENDENCIES_REQUIRED', 500)
 
-  async function readDependency(dependency, { allowUnverifiedBindings = false } = {}) {
+  async function readDependency(dependency, { allowUnverifiedBindings = false, forDispatch = false } = {}) {
     const normalizedDependency = String(dependency || '').trim().toLowerCase()
     const directoryDependency = mappedDependency(groupMappings?.dependencies, normalizedDependency)
     if (!normalizedDependency || !directoryDependency) throw failure('HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE', 503)
@@ -36,7 +36,7 @@ export function createHierarchyReadService({ repository, directory, groupMapping
     const revisionBefore = typeof repository.getRevision === 'function' ? await repository.getRevision() : null
     const [{ units: allUnits }, { assignments: allAssignments }, heads, specialists] = await Promise.all([
       repository.listUnits({ dependency: normalizedDependency, includeInactive: false }),
-      repository.listAssignments({ dependency: normalizedDependency, includeInactive: false }),
+      repository.listAssignments({ ...(forDispatch ? {} : { dependency: normalizedDependency }), includeInactive: false }),
       directory.listCandidates({ dependency: directoryDependency, role: 'jefe-unidad' }),
       directory.listCandidates({ dependency: directoryDependency, role: 'especialista' }),
     ])
@@ -49,11 +49,24 @@ export function createHierarchyReadService({ repository, directory, groupMapping
       sameDependency(assignment.dependency, normalizedDependency) &&
       assignment.status === 'ACTIVA' && unitsById.has(assignment.unitId))
     const liveCandidates = [...heads, ...specialists]
+    if (forDispatch) {
+      if (unitsById.size !== units.length || allAssignments.some(binding => binding.status === 'ACTIVA' &&
+          sameDependency(binding.dependency, normalizedDependency) && !unitsById.has(binding.unitId))) {
+        throw failure('HIERARCHY_ASSIGNMENT_UNIT_INVALID', 409)
+      }
+      const occurrences = new Map()
+      for (const binding of allAssignments.filter(binding => binding.status === 'ACTIVA')) {
+        occurrences.set(binding.userId, (occurrences.get(binding.userId) || 0) + 1)
+      }
+      if (activeBindings.some(binding => occurrences.get(binding.userId) !== 1)) {
+        throw failure('HIERARCHY_ACTIVE_RELATION_AMBIGUOUS', 409)
+      }
+    }
     const assignments = activeBindings.filter(assignment => liveCandidates.some(candidate =>
       candidate.id === assignment.userId && candidate.enabled === true &&
       candidate.role === assignment.role && sameDependency(candidate.dependency, normalizedDependency)))
     const unverifiedBindings = activeBindings.length - assignments.length
-    if (unverifiedBindings && !allowUnverifiedBindings) {
+    if (unverifiedBindings && !allowUnverifiedBindings && !forDispatch) {
       throw failure('HIERARCHY_ASSIGNMENT_MEMBERSHIP_INVALID', 409)
     }
     const assignmentsByUnit = new Map()
@@ -67,11 +80,22 @@ export function createHierarchyReadService({ repository, directory, groupMapping
       }
     }
 
+    const blockedUnitIds = new Set()
+    if (forDispatch) {
+      // Keep raw bindings in the decision: an omitted member invalidates its whole unit.
+      const verified = new Set(assignments)
+      for (const binding of activeBindings) {
+        if (!verified.has(binding)) blockedUnitIds.add(binding.unitId)
+      }
+    }
     const headByUnit = new Map()
     const unitByUser = new Map([...activeSpecialistUnit].map(([id, unitId]) => [id, unitsById.get(unitId)]))
     for (const unit of units) {
       const activeHeads = (assignmentsByUnit.get(unit.id) || []).filter((assignment) => assignment.role === 'jefe-unidad')
       if (activeHeads.length > 1) throw failure('HIERARCHY_UNIT_MULTIPLE_ACTIVE_HEADS', 409)
+      if (forDispatch && activeHeads.length === 0 && activeBindings.some(binding => binding.unitId === unit.id)) {
+        blockedUnitIds.add(unit.id)
+      }
       if (activeHeads.length === 1) {
         const head = activeHeads[0]
         if (unitByUser.has(head.userId)) throw failure('HIERARCHY_HEAD_MULTIPLE_ACTIVE_UNITS', 409)
@@ -80,7 +104,7 @@ export function createHierarchyReadService({ repository, directory, groupMapping
       }
     }
 
-    const mappedAssignments = assignments.map((assignment) => {
+    const mappedAssignments = assignments.filter(binding => !blockedUnitIds.has(binding.unitId)).map((assignment) => {
       const unit = unitsById.get(assignment.unitId)
       const headUserId = assignment.role === 'especialista' ? headByUnit.get(unit.id) : null
       return toAssignment(assignment, unit, headUserId)
@@ -104,7 +128,7 @@ export function createHierarchyReadService({ repository, directory, groupMapping
       .sort((left, right) => left.displayName.localeCompare(right.displayName, 'es'))
 
     return {
-      units: units.map((unit) => ({
+      units: units.filter(unit => !blockedUnitIds.has(unit.id)).map((unit) => ({
         id: unit.id,
         name: unit.name,
         code: unit.code || '',
@@ -115,6 +139,7 @@ export function createHierarchyReadService({ repository, directory, groupMapping
       recipients: candidates,
       assignments: mappedAssignments,
       ...(allowUnverifiedBindings ? { unverifiedBindings } : {}),
+      ...(forDispatch ? { blockedUnitIds: [...blockedUnitIds] } : {}),
       ...(revision ? { revision } : {}),
     }
   }

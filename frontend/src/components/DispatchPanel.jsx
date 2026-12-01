@@ -6,7 +6,7 @@ import { eligibleDispatchRecipients } from '../utils/dispatchRecipients'
 
 /* eslint-disable react/prop-types */
 export function DispatchPanel({ actorId, document, recipients = [], allowedRecipientRoles = [], initialRecipientIds = [], assignedUserIds = [], loading, error, onDispatch, originAssignmentId = null, directory = {} }) {
-  const { requiresUnit = false, units = [], hierarchyRevision } = directory
+  const { requiresUnit = false, units = [], hierarchyRevision, blockedUnitCount = 0 } = directory
   const [selectedUnit, setSelectedUnit] = useState(null)
   const staleUnit = requiresUnit && selectedUnit && selectedUnit.revision !== hierarchyRevision
   const unit = requiresUnit && !staleUnit ? units.find((item) => item.id === selectedUnit?.id) : null
@@ -103,6 +103,9 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
     <p>Documento: <strong>{document.subject || document.attachmentName}</strong></p>
     {loading && <p className="form-message" role="status">Consultando destinatarios autorizados...</p>}
     {error && <p className="form-message form-message--error" role="alert">{error}</p>}
+    {!loading && !error && requiresUnit && blockedUnitCount > 0 && <p className="form-message" role="status">
+      Unidades excluidas del despacho por relaciones sin validar: {blockedUnitCount}.
+    </p>}
     {requiresUnit && <label className="form-field">
       <span>Unidad organizacional</span>
       <select disabled={disabled || loading || Boolean(error) || !units.length} onChange={(event) => chooseUnit(event.target.value)} required value={(unresolved ? payload.unitId : unit?.id) || ''}>
@@ -111,7 +114,7 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
       </select>
     </label>}
     {!loading && !error && staleUnit && <p className="form-message" role="status">La jerarquía cambió. Vuelve a seleccionar la unidad y el destinatario.</p>}
-    {!loading && !error && requiresUnit && !units.length && <p className="form-message" role="status">Tu dependencia aún no tiene unidades activas.</p>}
+    {!loading && !error && requiresUnit && !units.length && <p className="form-message" role="status">{blockedUnitCount ? 'No hay unidades habilitadas para despachar.' : 'Tu dependencia aún no tiene unidades activas.'}</p>}
     {!loading && !error && (!requiresUnit || unit) && !eligibleRecipients.length && <p className="form-message" role="status">
       {requiresUnit ? 'Esta unidad no tiene responsables habilitados.' : 'No hay destinatarios habilitados para tu rol y dependencia.'}
     </p>}

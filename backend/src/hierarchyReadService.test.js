@@ -114,3 +114,33 @@ test('an assignment whose live membership is absent or revoked is explicitly inv
   directory.listCandidates = async () => []
   await assert.rejects(service.readDependency('dsa'), /HIERARCHY_ASSIGNMENT_MEMBERSHIP_INVALID/)
 })
+
+test('dispatch excludes the entire unit after revocation or an unverified active colleague', async () => {
+  const { service, directory } = fixture()
+  const readCandidates = directory.listCandidates
+  directory.listCandidates = args => args.role === 'especialista' ? [] : readCandidates(args)
+  const result = await service.readDependency('DSA', { forDispatch: true })
+  assert.deepEqual(result.blockedUnitIds, [dsaUnitId])
+  assert.deepEqual(result.units, [])
+  assert.deepEqual(result.assignments, [])
+})
+
+test('dispatch cannot ignore duplicate active institutional bindings in another dependency', async () => {
+  const { service, repository } = fixture()
+  const readAssignments = repository.listAssignments
+  repository.listAssignments = async options => {
+    assert.equal(options.dependency, undefined)
+    const result = await readAssignments(options)
+    result.assignments.push({ ...result.assignments[2], id: 'duplicate', userId: 'staff-dsa' })
+    return result
+  }
+  await assert.rejects(service.readDependency('DSA', { forDispatch: true }), /HIERARCHY_ACTIVE_RELATION_AMBIGUOUS/)
+})
+
+test('dispatch requires complete membership and hierarchy reads before isolating a unit', async () => {
+  const { service, directory } = fixture()
+  directory.listCandidates = async () => { throw new Error('HIERARCHY_GROUP_PAGINATION_INVALID') }
+  await assert.rejects(service.readDependency('DSA', { forDispatch: true }), /HIERARCHY_GROUP_PAGINATION_INVALID/)
+  const failed = fixture({ failRead: true }).service
+  await assert.rejects(failed.readDependency('DSA', { forDispatch: true }), /HIERARCHY_ALFRESCO_HTTP_503/)
+})

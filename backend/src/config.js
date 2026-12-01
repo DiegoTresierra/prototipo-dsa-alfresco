@@ -1,3 +1,4 @@
+import { parseDocumentWriteTrial } from './documentWriteTrial.js'
 import { parseGroupMappings, distributionGroupIds } from './groupMappings.js'
 import dotenv from 'dotenv'
 import fs from 'node:fs'
@@ -34,6 +35,8 @@ function parseJson(name, fallback) {
 export function dispatchPilotSettings(environment = process.env) {
   return {
     writesEnabled: environment.DISPATCH_ALFRESCO_WRITES_ENABLED === 'true',
+    attentionWritesEnabled: environment.ATTENTION_ALFRESCO_WRITES_ENABLED === 'true',
+    trialExternalWritersPaused: environment.DOCUMENT_WRITE_TRIAL_NO_EXTERNAL_WRITERS_CONFIRMED === 'true',
     environment: environment.DISPATCH_PILOT_ENVIRONMENT || '',
     environments: {
       dev: {
@@ -56,7 +59,16 @@ if (!Array.isArray(technicalUserIds) || technicalUserIds.some(id => typeof id !=
   throw new Error('Invalid configuration: ALFRESCO_TECHNICAL_USER_IDS_JSON')
 }
 const groupMappings = parseGroupMappings()
+const documentWriteTrial = parseDocumentWriteTrial(process.env.DOCUMENT_WRITE_TRIAL_SCOPE_JSON)
+if (process.env.ATTENTION_ALFRESCO_WRITES_ENABLED === 'true' && !documentWriteTrial) {
+  throw new Error('DOCUMENT_WRITE_TRIAL_SCOPE_REQUIRED')
+}
+if (documentWriteTrial && (process.env.DISPATCH_PILOT_ENVIRONMENT !== 'dev' ||
+    !path.isAbsolute(process.env.DISPATCH_PILOT_LEASE_PATH || ''))) {
+  throw new Error('DOCUMENT_WRITE_TRIAL_DEV_LEASE_REQUIRED')
+}
 export const config = {
+  documentWriteTrial,
   port: Number(process.env.PORT || 3000),
   sessionSecret: required('SESSION_SECRET'),
   cookieSecure: process.env.COOKIE_SECURE === 'true',

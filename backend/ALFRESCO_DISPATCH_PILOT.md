@@ -8,6 +8,8 @@ La pertenencia se limita a bandejas institucionales configuradas, incluyendo aso
 
 No se crean carpetas personales, copias de PDF ni permisos automáticamente. Usuarios y grupos reales se resuelven desde la configuración privada y Alfresco.
 
+El [perfil de ensayo acotado](DOCUMENT_WRITE_TRIAL.md) permite limitar la escritura a un único UUID y separar despacho de atención.
+
 ## Configuración
 
 Las plantillas públicas están en [.env.example](.env.example); completarlas exclusivamente en configuración privada:

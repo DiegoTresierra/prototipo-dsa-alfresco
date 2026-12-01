@@ -139,7 +139,7 @@ const server = http.createServer(async (request, response) => {
       counters.directory++
       const requiresUnit = session.functionalRole === 'direccion' && session.dependency === 'DSA'
       return json({ recipients: people, allowedRecipientRoles: session.dispatchRecipientRoles,
-        ...(requiresUnit ? { requiresUnit, hierarchyRevision, units: [
+        ...(requiresUnit ? { requiresUnit, hierarchyRevision, blockedUnitCount: 1, units: [
           { ...firstUnit, head: people[0], specialists: [] },
           { ...targetUnit, head: people[1], specialists: [people[2]] },
         ] } : {}),
@@ -350,13 +350,14 @@ try {
   await evaluate(`(()=>{const s=document.querySelector('select[aria-label^="Asignar responsable"]');s.value='dispatch-unit';s.dispatchEvent(new Event('change',{bubbles:true}));})()`)
   await until(() => evaluate("Boolean(document.querySelector('.dispatch-panel textarea'))"), 'dispatch confirmation form')
   assert.equal(counters.assignments, beforeSelection, 'opening the PDF does not scan assignments again')
+  await until(() => evaluate("document.querySelector('.dispatch-panel')?.textContent.includes('Unidades excluidas del despacho por relaciones sin validar: 1.')"), 'localized hierarchy warning')
   assert.equal(await evaluate("document.querySelectorAll('.dispatch-panel__recipient').length"), 0)
   await evaluate("(() => { const s = document.querySelector('.dispatch-panel select'); s.selectedIndex = 2; s.dispatchEvent(new Event('change', { bubbles: true })); })()")
   const candidates = await evaluate("[...document.querySelectorAll('.dispatch-panel__recipient strong')].map(x => x.textContent)")
   assert.deepEqual(candidates, [people[1].displayName, people[2].displayName])
   await evaluate(`(()=>{for(const label of document.querySelectorAll('.dispatch-panel__recipient')) label.querySelector('input').click(); const t=document.querySelector('.dispatch-panel textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'Prueba de integración local');t.dispatchEvent(new Event('input',{bubbles:true}));})()`)
   await clickText('Confirmar derivación')
-  await until(() => evaluate("Boolean(document.querySelector('.dispatch-panel [role=status]')) && !document.querySelector('.dispatch-panel [type=submit]').disabled"), 'definite rejection unlocks editing')
+  await until(() => evaluate("document.querySelector('.dispatch-panel')?.textContent.includes('No se pudo completar el despacho documental.') && !document.querySelector('.dispatch-panel [type=submit]').disabled"), 'definite rejection unlocks editing')
   await evaluate("(()=>{const t=document.querySelector('.dispatch-panel textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,t.value+' (corregida)');t.dispatchEvent(new Event('input',{bubbles:true}))})()")
   await clickText('Confirmar derivación')
   if (!directAck) {
@@ -494,12 +495,13 @@ try {
     Object.assign(session, { functionalRole: role, roleId, alfresco: { id: userId }, user: { id: userId, name: userId }, canIssueInstitutionalResponse: false,
       dispatchRecipientRoles: role === 'jefe-unidad' ? ['especialista'] : [] })
     session.canAttendAssignments = false
-    session.dispatchWritesEnabled = false
+    session.dispatchWritesEnabled = role === 'jefe-unidad'
     await command('Page.reload', { ignoreCache: true })
     await until(() => evaluate("Boolean(document.querySelector('.sidebar__nav'))"), 'read-only assignment user application')
     await clickText(menu)
-    await until(() => evaluate("[...document.querySelectorAll('button')].some(b => b.textContent === 'Abrir encargo')"), 'discoverable assignment entry point')
-    await clickText('Abrir encargo')
+    const entryText = role === 'jefe-unidad' ? 'Abrir encargo / Derivar' : 'Abrir encargo'
+    await until(() => evaluate(`[...document.querySelectorAll('button')].some(b => b.textContent === ${JSON.stringify(entryText)})`), 'discoverable assignment entry point')
+    await clickText(entryText)
     await until(() => evaluate("[...document.querySelectorAll('button')].some(b => b.textContent === 'Marcar como atendido' && b.disabled)"), 'locked attention action visible')
     assert.ok(await evaluate("document.body.textContent.includes('El registro de atención está deshabilitado')"))
     assert.equal(await evaluate("document.activeElement?.id"), 'assignment-preview-title')
@@ -507,7 +509,7 @@ try {
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Marcar como atendido').click()")
     assert.equal(counters.mockAttentions, beforeBlocked)
     session.canAttendAssignments = true
-    session.dispatchWritesEnabled = true
+    session.dispatchWritesEnabled = false
     await command('Page.reload', { ignoreCache: true })
     await until(() => evaluate("Boolean(document.querySelector('.sidebar__nav'))"), 'assignment user application')
     if (role === 'jefe-unidad') await evaluate("window.fixtureRealNow = Date.now; Date.now = () => Date.parse('2026-11-19T04:59:55.000Z')")
@@ -521,7 +523,8 @@ try {
       await evaluate('Date.now = window.fixtureRealNow')
     }
     await evaluate("document.querySelector('.received-inbox__subject').click()")
-    await until(() => evaluate("Boolean([...document.querySelectorAll('button')].find(x=>x.textContent==='Marcar como atendido'))"), 'attention action')
+    await until(() => evaluate("Boolean([...document.querySelectorAll('button')].find(x=>x.textContent==='Marcar como atendido' && !x.disabled))"), 'attention action')
+    assert.equal(await evaluate("Boolean(document.querySelector('.dispatch-panel'))"), false, 'attention-only cannot open a dispatch form')
     assert.equal(await evaluate("[...document.querySelectorAll('button')].some(x=>x.textContent==='Responder con documento')"), true)
     await clickText('Responder con documento')
     await until(() => evaluate("Boolean(document.querySelector('select option[value=\"\"]'))"), 'official reuse selector')

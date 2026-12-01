@@ -10,9 +10,10 @@ export const pilotAcknowledgements = {
   preprod: 'single-instance-exclusive-writer-preprod-institutional-documents',
 }
 
-export function validatePilotEnvironment(settings) {
+export function validatePilotEnvironment(settings, operation = 'dispatch') {
   const pilot = settings.dispatchPilot || {}
-  if (!pilot.writesEnabled) fail('DISPATCH_ALFRESCO_WRITES_DISABLED')
+  const enabled = operation === 'attend' ? pilot.attentionWritesEnabled : pilot.writesEnabled
+  if (!enabled) fail(operation === 'attend' ? 'ATTENTION_ALFRESCO_WRITES_DISABLED' : 'DISPATCH_ALFRESCO_WRITES_DISABLED')
   const profile = pilot.environments?.[pilot.environment]
   if (!Object.hasOwn(pilotAcknowledgements, pilot.environment) || profile?.enabled !== true ||
       profile.acknowledgement !== pilotAcknowledgements[pilot.environment] || profile.expectedTarget !== settings.alfrescoTarget) {
@@ -36,9 +37,12 @@ export function validatePilotEnvironment(settings) {
 }
 
 export function acquirePilotLease(settings) {
-  if (settings.dispatchPersistence !== 'alfresco' || !settings.dispatchPilot?.writesEnabled) return () => {}
-  const pilot = settings.dispatchPilot
-  const scope = validatePilotEnvironment(settings)
+  const pilot = settings.dispatchPilot || {}
+  if (settings.dispatchPersistence !== 'alfresco' || !(pilot.writesEnabled || pilot.attentionWritesEnabled)) return () => {}
+  const scope = validatePilotEnvironment(settings, pilot.writesEnabled ? 'dispatch' : 'attend')
+  if (settings.documentWriteTrial && (scope.environment !== 'dev' || pilot.trialExternalWritersPaused !== true ||
+      !settings.officeInboxNodeIds?.DSA?.porAtender ||
+      settings.documentWriteTrial.expiry <= Date.now())) fail('DOCUMENT_WRITE_TRIAL_PREFLIGHT_REQUIRED')
   if (Number(process.env.WEB_CONCURRENCY || 1) !== 1 || process.env.NODE_UNIQUE_ID || process.env.NODE_APP_INSTANCE && process.env.NODE_APP_INSTANCE !== '0') {
     fail('DISPATCH_PILOT_ENVIRONMENT_REQUIRED')
   }

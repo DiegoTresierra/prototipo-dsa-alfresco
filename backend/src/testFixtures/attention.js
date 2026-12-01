@@ -9,7 +9,7 @@ export const actor = (id, role) => ({ alfresco: { id }, authorization: `Basic ac
   functionalRole: role, dependency: 'DSA', capabilities: ['documents:read', 'documents:write'] })
 export function attentionFixture() {
   const settings = { alfrescoTarget: 'https://alfresco.invalid', distributionService: { username: 'fixture_distribution', password: 'test-only' },
-    dispatchPersistence: 'alfresco', dispatchPilot: { writesEnabled: true, environment: 'dev', environments: {
+    dispatchPersistence: 'alfresco', dispatchPilot: { writesEnabled: true, attentionWritesEnabled: true, environment: 'dev', environments: {
       dev: { enabled: true, acknowledgement: pilotAcknowledgements.dev, expectedTarget: 'https://alfresco.invalid' },
     } }, officeInboxNodeIds: { DSA: { emitidos: 'dsa-emitted', porAtender: 'dsa-attention' }, DTI: { emitidos: 'dti-emitted', porAtender: 'dti-attention' } },
     officeGroupIds: { DSA: 'GROUP_GD_DSA', DTI: 'GROUP_GD_DTI' },
@@ -29,7 +29,7 @@ export function attentionFixture() {
     const method = options.method || 'GET'
     state.calls.push({ path: p, method })
     const institutionalActors = new Map([['head', 'jefe-unidad'], ['other-head', 'jefe-unidad'], ['staff', 'especialista'], ['director', 'direccion'], ['fixture_director_b', 'direccion']]
-      .map(([id, functionalRole]) => [`Basic actor-${id}`, { id, functionalRole, dependency: id === 'fixture_director_b' ? 'DTI' : 'DSA' }]))
+      .map(([id, functionalRole]) => [`Basic actor-${id}`, { id, functionalRole, enabled: id !== state.revokedActor, dependency: id === 'fixture_director_b' ? 'DTI' : 'DSA' }]))
     const identity = identityResponse(url, options, institutionalActors, settings.groupMappings)
     if (identity) return identity
     const json = (body, status = 200) => Response.json(body, { status })

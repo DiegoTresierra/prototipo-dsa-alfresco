@@ -97,6 +97,7 @@ export async function listDispatchRecipients() {
     allowedRecipientRoles: result.allowedRecipientRoles || [],
     requiresUnit,
     units: requiresUnit ? result.units : [],
+    blockedUnitCount: Number.isSafeInteger(result.blockedUnitCount) && result.blockedUnitCount > 0 ? result.blockedUnitCount : 0,
     hierarchyRevision: requiresUnit ? result.hierarchyRevision : '',
   }
 }

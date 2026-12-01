@@ -39,7 +39,7 @@ export async function loadUnitDispatchDirectory(session, settings) {
     const code = error.code || error.message
     if (code === 'HIERARCHY_REVISION_CONFLICT') throw fail('DISPATCH_HIERARCHY_REVISION_CONFLICT', 409)
     if (code === 'HIERARCHY_PENDING_RECONCILIATION') throw fail('DISPATCH_HIERARCHY_RECONCILIATION_REQUIRED', 409)
-    if (safeHierarchyReadError(error).status === 409 || /MULTIPLE_ACTIVE/.test(code)) {
+    if (safeHierarchyReadError(error).status === 409 || /MULTIPLE_ACTIVE|ACTIVE_RELATION_AMBIGUOUS/.test(code)) {
       throw fail('DISPATCH_HIERARCHY_DATA_INVALID', 409)
     }
     throw fail('DISPATCH_HIERARCHY_UNAVAILABLE', 503)
@@ -52,12 +52,14 @@ export async function loadUnitDispatchDirectory(session, settings) {
   const units = snapshot.units.filter((unit) => unit.dependency === dependency && unit.status === 'ACTIVA')
   const recipients = units.flatMap(({ id, name, code, head, specialists }) =>
     [head, ...specialists].filter(Boolean).map((person) => ({ ...person, unit: { id, name, code, dependency } })))
-  return { requiresUnit: true, hierarchyRevision: snapshot.revision, units, recipients }
+  const blockedUnitIds = snapshot.blockedUnitIds || []
+  return { requiresUnit: true, hierarchyRevision: snapshot.revision, units, recipients, blockedUnitIds }
 }
 
 export async function resolveUnitDispatchRecipients(input, session, settings) {
   const directory = await loadUnitDispatchDirectory(session, settings)
   if (directory.hierarchyRevision !== input.hierarchyRevision) throw fail('DISPATCH_HIERARCHY_REVISION_CONFLICT', 409)
+  if (directory.blockedUnitIds.includes(input.unitId)) throw fail('DISPATCH_HIERARCHY_DATA_INVALID', 409)
   if (!directory.units.some((unit) => unit.id === input.unitId)) throw fail('DISPATCH_UNIT_NOT_ALLOWED', 403)
   return selectDispatchRecipients(input, directory.recipients.filter((recipient) => recipient.unit.id === input.unitId))
 }

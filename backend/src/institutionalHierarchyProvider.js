@@ -50,17 +50,19 @@ export function createInstitutionalHierarchyProvider({ repository, directory, gr
     const scope = key.toLowerCase()
     const [unitsResult, assignmentsResult, pending] = await Promise.all([
       repository.listUnits({ dependency: scope, includeInactive: false }),
-      repository.listAssignments({ dependency: scope, includeInactive: false }),
+      repository.listAssignments({ ...(stage === 'especialistas' ? {} : { dependency: scope }), includeInactive: false }),
       pendingOperations(key),
     ])
     if (!Array.isArray(pending) || pending.length) fail('HIERARCHY_PENDING_RECONCILIATION')
     const actor = await directory.validateAssignmentCandidate(userId, { dependency: key, role })
     if (actor.id !== userId || actor.enabled !== true || actor.role !== role || actor.dependency !== key) fail()
     const units = unitsResult.units.filter(u => u.status === 'ACTIVA' && u.dependency.toLowerCase() === scope)
-    const active = assignmentsResult.assignments.filter(a => a.status === 'ACTIVA' && a.dependency.toLowerCase() === scope)
+    const allActive = assignmentsResult.assignments.filter(a => a.status === 'ACTIVA')
+    const active = allActive.filter(a => a.dependency.toLowerCase() === scope)
+    const uniquenessScope = stage === 'especialistas' ? allActive : active
     if (active.some(a => !units.some(u => u.id === a.unitId))) fail('HIERARCHY_ASSIGNMENT_UNIT_INVALID')
-    const own = active.filter(a => a.userId === userId)
-    if (role !== 'direccion' && (own.length !== 1 || own[0].role !== role)) fail('HIERARCHY_ACTIVE_RELATION_AMBIGUOUS')
+    const own = uniquenessScope.filter(a => a.userId === userId)
+    if (role !== 'direccion' && (own.length !== 1 || own[0].role !== role || own[0].dependency.toLowerCase() !== scope)) fail('HIERARCHY_ACTIVE_RELATION_AMBIGUOUS')
     let people
     let managedUnit
     if (stage === 'direccion') {
@@ -74,7 +76,7 @@ export function createInstitutionalHierarchyProvider({ repository, directory, gr
       const selected = stage === 'jefatura' ? heads : active.filter(a => a.unitId === unitId && a.role === 'especialista')
       people = []
       for (const record of selected) {
-        if (active.filter(a => a.userId === record.userId).length !== 1) fail('HIERARCHY_ACTIVE_RELATION_AMBIGUOUS')
+        if (uniquenessScope.filter(a => a.userId === record.userId).length !== 1) fail('HIERARCHY_ACTIVE_RELATION_AMBIGUOUS')
         people.push(await directory.validateAssignmentCandidate(record.userId, { dependency: key, role: record.role }))
       }
     }
@@ -99,7 +101,7 @@ export function createInstitutionalHierarchyProvider({ repository, directory, gr
     }
     await assertNoPendingOperations()
     const reader = createHierarchyReadService({ repository, directory, groupMappings })
-    const { units, assignments, recipients, revision } = await reader.readDependency(key)
+    const { units, assignments, recipients, revision, blockedUnitIds } = await reader.readDependency(key, { forDispatch: true })
     await assertNoPendingOperations()
     if (!isDispatchHierarchyRevision(revision) || await repository.getRevision() !== revision) fail('HIERARCHY_REVISION_CONFLICT')
 
@@ -121,7 +123,7 @@ export function createInstitutionalHierarchyProvider({ repository, directory, gr
       if (recipient.functionalRole === 'jefe-unidad') unit.head = recipient
       else unit.specialists.push(recipient)
     }
-    return { verified: true, source: 'alfresco', revision, units: [...catalog.values()] }
+    return { verified: true, source: 'alfresco', revision, units: [...catalog.values()], blockedUnitIds }
   }
 
   return {

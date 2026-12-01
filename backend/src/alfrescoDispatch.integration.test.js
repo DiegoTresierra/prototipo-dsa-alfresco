@@ -240,6 +240,15 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   const administrativeCapabilities = (await hierarchySnapshot.json()).capabilities
   assert.equal(administrativeCapabilities.assignHeads, false)
   assert.equal(administrativeCapabilities.createUnits, false)
+  unitAssignments.push(assignment('unrelated-admin-fixture', otherUnitId, 'unassigned', 'especialista'))
+  administrativePeople.add('unassigned')
+  const localized = await (await fetch(base + '/api/directory/dispatch-recipients', { headers: director })).json()
+  assert.equal(localized.blockedUnitCount, 1)
+  assert.deepEqual(localized.units.map(unit => unit.id), [unitId])
+  assert.equal(localized.blockedUnitIds, undefined)
+  await expectError(director, { ...payload, unitId: otherUnitId, hierarchyRevision: localized.hierarchyRevision,
+    recipientUserIds: ['head-2'] }, 409, 'DISPATCH_HIERARCHY_DATA_INVALID')
+  payload.hierarchyRevision = localized.hierarchyRevision
   const firstResponse = await post(director, payload)
   assert.equal(firstResponse.status, 201)
   const parent = (await firstResponse.json()).dispatch
@@ -286,6 +295,9 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   assert.equal((await post(staff, { ...legacyPayload, recipientUserIds: ['head'] })).status, 403)
   const derived = await post(head, { ...legacyPayload, recipientUserIds: ['staff'], requestKey: 'child', originAssignmentId: parent.recipients[0].id })
   assert.equal(derived.status, 201)
+  unitAssignments.pop()
+  administrativePeople.delete('unassigned')
+  payload.hierarchyRevision = (await (await fetch(base + '/api/directory/dispatch-recipients', { headers: director })).json()).hierarchyRevision
   const concurrent = await Promise.all([
     post(director, { ...payload, requestKey: 'parallel-a' }), post(director2, { ...payload, requestKey: 'parallel-b' }),
   ])
@@ -365,7 +377,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
     const locked = await fetch(base + '/api/documents/assignments/attend', { method: 'POST', headers: head,
       body: JSON.stringify({ documentId, assignmentId: parent.recipients[0].id, requestKey: 'blocked-attention' }) })
     assert.equal(locked.status, 503)
-    assert.equal((await locked.json()).error, 'DISPATCH_ALFRESCO_WRITES_DISABLED')
+    assert.equal((await locked.json()).error, 'ATTENTION_ALFRESCO_WRITES_DISABLED')
     assert.equal(puts.length, putCount)
   } finally { config.dispatchPilot.writesEnabled = true }
   const former = unitAssignments.splice(unitAssignments.findIndex(item => item.id === 'staff-assignment'), 1)[0]
