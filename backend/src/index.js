@@ -45,6 +45,7 @@ import { assertHierarchyReadConfiguration, createHierarchyReadService, hierarchy
 import { installClosureRoutes } from './closureRoutes.js'
 import { assertInterventionMutable } from './closedInterventionPolicy.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
+import { projectDispatchDeadlines } from './assignmentDeadline.js'
 
 const app = express()
 const trial = config.documentWriteTrial
@@ -1049,11 +1050,13 @@ function requireDeliveryLock(request, response, next) {
       }
       const snapshot = await dispatchRepository.loadInbox(request.session)
       const { dispatches } = snapshot
+      const projectedDispatches = projectDispatchDeadlines(dispatches)
+      const projectedSentDispatches = projectDispatchDeadlines(snapshot.sentDispatches)
       const sentDispatches = ['direccion', 'jefe-unidad'].includes(request.session.functionalRole)
-        ? snapshot.sentDispatches : []
-      if (request.query.include !== 'documents') return response.json({ dispatches, sentDispatches, discoveryErrors: snapshot?.discoveryErrors || [], persistence: dispatchRepository.kind })
+        ? projectedSentDispatches : []
+      if (request.query.include !== 'documents') return response.json({ dispatches: projectedDispatches, sentDispatches, discoveryErrors: snapshot?.discoveryErrors || [], persistence: dispatchRepository.kind })
       if (!['jefe-unidad', 'especialista'].includes(request.session.functionalRole)) return response.status(400).json({ error: 'ASSIGNMENT_INBOX_ROLE_REQUIRED' })
-      const ids = [...new Set([...dispatches, ...sentDispatches].map((record) => record.documentId).concat(request.session.functionalRole === 'jefe-unidad' ? [...(snapshot?.actorNodes?.keys() || [])] : []))]
+      const ids = [...new Set([...dispatches, ...snapshot.sentDispatches].map((record) => record.documentId).concat(request.session.functionalRole === 'jefe-unidad' ? [...(snapshot?.actorNodes?.keys() || [])] : []))]
       if (ids.length > 10_000) return response.status(503).json({ error: 'DOCUMENT_QUERY_LIMIT_EXCEEDED' })
       const documents = []
       const documentErrors = [...(snapshot?.discoveryErrors || [])]
@@ -1068,7 +1071,7 @@ function requireDeliveryLock(request, response, next) {
           documentErrors.push({ documentId, error: 'DOCUMENT_READ_UNAVAILABLE' })
         }
       }
-      return response.json({ dispatches, sentDispatches, documents, documentErrors, persistence: dispatchRepository.kind })
+      return response.json({ dispatches: projectedDispatches, sentDispatches, documents, documentErrors, persistence: dispatchRepository.kind })
     } catch (error) {
       return response.status(error.status || 503).json({ error: error.message || 'DISPATCH_STORE_UNAVAILABLE' })
     }

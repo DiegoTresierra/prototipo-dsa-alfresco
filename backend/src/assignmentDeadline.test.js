@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createDeadlineSnapshot, evaluateAssignmentDeadline, isValidDeadlineSnapshot } from './assignmentDeadline.js'
+import { createDeadlineSnapshot, evaluateAssignmentDeadline, isValidDeadlineSnapshot, projectDispatchDeadlines } from './assignmentDeadline.js'
 
 const settings = (value = 1, unit = 'DIAS') => ({ source: 'ALFRESCO', revision: 'verified-fixture', values: [{ priority: 'ALTA', value, unit }] })
 const snapshot = (startedAt, value) => createDeadlineSnapshot({ priority: 'Alta', startedAt, settings: settings(value) })
@@ -59,4 +59,22 @@ test('historical assignments without verifiable deadlines and completed responsi
   assert.equal(evaluateAssignmentDeadline({ status: 'ATENDIDO' }).status, 'ATENDIDO')
   assert.equal(evaluateAssignmentDeadline({ status: 'ATENDIDO', deadlineSnapshot: snapshot('2026-11-27T20:00:00.000Z', 1) }, Date.parse('2026-12-10')).status, 'ATENDIDO')
   assert.equal(evaluateAssignmentDeadline({ status: 'ANULADO' }).status, 'ANULADO')
+})
+
+test('projects authoritative deadlines for notifications without changing stored snapshots', () => {
+  const business = snapshot('2026-11-27T15:00:00.000Z', 1)
+  const hourly = createDeadlineSnapshot({ priority: 'Alta', startedAt: '2026-11-27T20:00:00.000Z', settings: settings(2, 'HORAS') })
+  const original = { id: 'assignment-business', status: 'ASIGNADO', deadlineSnapshot: business }
+  const result = projectDispatchDeadlines([{ documentId: 'doc', recipients: [
+    original,
+    { id: 'assignment-hourly', status: 'ASIGNADO', deadlineSnapshot: hourly },
+    { id: 'assignment-attended', status: 'ATENDIDO', deadlineSnapshot: business },
+    { id: 'assignment-legacy', status: 'ASIGNADO', deadlineSnapshot: { ...hourly, unit: 'DIAS', value: 1, initialDurationMs: 24 * 60 * 60 * 1000, dueAt: '2026-11-28T20:00:00.000Z' } },
+  ] }], Date.parse('2026-11-30T17:00:00.000Z'))
+  assert.equal(result[0].recipients[0].deadline.status, 'ULTIMO_DIA')
+  assert.equal(result[0].recipients[0].deadline.dueDate, business.dueDate)
+  assert.equal(result[0].recipients[1].deadline.status, 'VENCIDO')
+  assert.equal(result[0].recipients[2].deadline.status, 'ATENDIDO')
+  assert.equal(result[0].recipients[3].deadline.status, 'VENCIDO')
+  assert.deepEqual(original.deadlineSnapshot, business)
 })

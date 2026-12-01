@@ -53,12 +53,12 @@ function fakeDirectory({ groupFailures = {}, people = {}, memberships = {} } = {
   return { fetchImpl, calls }
 }
 
-test('lists only enabled, unambiguous, nontechnical candidates belonging to the requested dependency and function groups', async () => {
+test('lists enabled, unambiguous candidates belonging to the requested dependency and function groups, including Alfresco administrators', async () => {
   const fake = fakeDirectory({
     memberships: {
       GROUP_GD_DSA: ['dsa-specialist', 'disabled', 'admin', serviceUsername, 'dsa-jefe', 'ambiguous'],
-      GROUP_GD_DTI: ['dti-specialist', 'ambiguous'],
-      GROUP_GD_ESPECIALISTA: ['dsa-specialist', 'disabled', 'admin', 'dti-specialist'],
+      GROUP_GD_DTI: ['dti-specialist', 'dti-admin', 'ambiguous'],
+      GROUP_GD_ESPECIALISTA: ['dsa-specialist', 'disabled', 'admin', 'dti-specialist', 'dti-admin'],
       GROUP_GD_JEFE_UNIDAD: ['dsa-jefe'],
       GROUP_GD_DIRECCION: [],
     },
@@ -66,6 +66,7 @@ test('lists only enabled, unambiguous, nontechnical candidates belonging to the 
       'dsa-specialist': { displayName: 'Especialista DSA' },
       disabled: { enabled: false },
       admin: { capabilities: { isAdmin: true } },
+      'dti-admin': { capabilities: { isAdmin: true } },
       [serviceUsername]: {},
       'dsa-jefe': {},
       'dti-specialist': {},
@@ -74,9 +75,9 @@ test('lists only enabled, unambiguous, nontechnical candidates belonging to the 
   })
   const directory = createHierarchyDirectory(settings, { fetchImpl: fake.fetchImpl })
   const candidates = await directory.listCandidates({ dependency: 'DSA', role: 'especialista' })
-  assert.deepEqual(candidates.map((person) => person.id), ['dsa-specialist'])
-  assert.equal(candidates[0].dependency, 'DSA')
-  assert.equal(candidates[0].role, 'especialista')
+  assert.deepEqual(candidates.map((person) => person.id), ['admin', 'dsa-specialist'])
+  assert.equal(candidates.find(person => person.id === 'admin').dependency, 'DSA')
+  assert.equal(candidates.find(person => person.id === 'admin').role, 'especialista')
   assert.ok(fake.calls.some((call) => call.pathname.endsWith('/groups/GD_DTI/children')))
 })
 
@@ -84,31 +85,33 @@ test('validates enabled status, dependency, exact function group and rejects amb
   const fake = fakeDirectory({
     memberships: {
       GROUP_GD_DSA: ['dsa-specialist', 'disabled', 'wrong-role', 'ambiguous'],
-      GROUP_GD_DTI: ['dti-specialist', 'ambiguous'],
-      GROUP_GD_ESPECIALISTA: ['dsa-specialist', 'dti-specialist', 'disabled', 'ambiguous'],
+      GROUP_GD_DTI: ['dti-specialist', 'dti-admin', 'ambiguous'],
+      GROUP_GD_ESPECIALISTA: ['dsa-specialist', 'dti-specialist', 'dti-admin', 'disabled', 'ambiguous'],
       GROUP_GD_JEFE_UNIDAD: ['wrong-role'],
       GROUP_GD_DIRECCION: [],
     },
     people: {
-      'dsa-specialist': {}, 'dti-specialist': {}, disabled: { enabled: false }, 'wrong-role': {}, ambiguous: {},
+      'dsa-specialist': {}, 'dti-specialist': {}, 'dti-admin': { capabilities: { isAdmin: true } },
+      disabled: { enabled: false }, 'wrong-role': {}, ambiguous: {},
     },
   })
   const directory = createHierarchyDirectory(settings, { fetchImpl: fake.fetchImpl })
   await assert.rejects(directory.validateAssignmentCandidate('disabled', { dependency: 'DSA', role: 'especialista' }), /HIERARCHY_USER_DISABLED/)
   await assert.rejects(directory.validateAssignmentCandidate('dti-specialist', { dependency: 'DSA', role: 'especialista' }), /HIERARCHY_USER_DEPENDENCY_MISMATCH/)
+  await assert.rejects(directory.validateAssignmentCandidate('dti-admin', { dependency: 'DSA', role: 'especialista' }), /HIERARCHY_USER_DEPENDENCY_MISMATCH/)
   await assert.rejects(directory.validateAssignmentCandidate('wrong-role', { dependency: 'DSA', role: 'especialista' }), /HIERARCHY_USER_FUNCTION_MISMATCH/)
   await assert.rejects(directory.validateAssignmentCandidate('ambiguous', { dependency: 'DSA', role: 'especialista' }), /HIERARCHY_USER_MEMBERSHIP_AMBIGUOUS/)
   assert.equal((await directory.validateAssignmentCandidate('dsa-specialist', { dependency: 'DSA', role: 'especialista' })).enabled, true)
 })
 
-test('rejects missing membership and excludes administrative and technical accounts', async () => {
+test('rejects missing membership, admins without the functional group, and technical service identities', async () => {
   const fake = fakeDirectory({
     memberships: { GROUP_GD_DSA: ['admin', serviceUsername], GROUP_GD_ESPECIALISTA: ['admin', serviceUsername] },
     people: { admin: { capabilities: { isAdmin: true } }, [serviceUsername]: {} },
   })
   const directory = createHierarchyDirectory(settings, { fetchImpl: fake.fetchImpl })
   await assert.rejects(directory.validateAssignmentCandidate('outsider', { dependency: 'DSA', role: 'especialista' }), /HIERARCHY_USER_NOT_IN_CONFIGURED_GROUPS/)
-  await assert.rejects(directory.validateAssignmentCandidate('admin', { dependency: 'DSA', role: 'especialista' }), /HIERARCHY_TECHNICAL_ACCOUNT_NOT_ASSIGNABLE/)
+  assert.equal((await directory.validateAssignmentCandidate('admin', { dependency: 'DSA', role: 'especialista' })).enabled, true)
   await assert.rejects(directory.validateAssignmentCandidate(serviceUsername, { dependency: 'DSA', role: 'especialista' }), /HIERARCHY_TECHNICAL_ACCOUNT_NOT_ASSIGNABLE/)
   await assert.rejects(directory.listCandidates({ dependency: 'DSA', role: 'director' }), /HIERARCHY_ASSIGNMENT_ROLE_INVALID/)
 })

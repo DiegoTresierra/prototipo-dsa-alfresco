@@ -75,3 +75,15 @@ export function evaluateAssignmentDeadline(assignment, now = Date.now()) {
   return { dueAt: snapshot.dueAt, legacyDays: snapshot.unit === 'DIAS',
     status: finalStatus || (remainingMs <= 0 ? 'VENCIDO' : remainingMs <= snapshot.initialDurationMs * NEAR_DEADLINE_REMAINING_RATIO ? 'POR_VENCER' : 'EN_PLAZO') }
 }
+
+// Attach a read-only, backend-evaluated deadline projection to API records.
+// The persisted deadlineSnapshot is left untouched for audit and legacy compatibility.
+export function projectDispatchDeadlines(dispatches, now = Date.now()) {
+  return (dispatches || []).map(dispatch => ({
+    ...dispatch,
+    recipients: (dispatch.recipients || []).map(assignment => ({
+      ...assignment,
+      deadline: evaluateAssignmentDeadline(assignment, now),
+    })),
+  }))
+}

@@ -57,7 +57,9 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
     }
     if (person.id !== userId) throw failure('HIERARCHY_PERSON_ID_MISMATCH', 502)
     if (person.enabled !== true) throw failure('HIERARCHY_USER_DISABLED', 403)
-    if (isServiceIdentity(settings, person.id) || person.capabilities?.isAdmin === true) throw failure('HIERARCHY_TECHNICAL_ACCOUNT_NOT_ASSIGNABLE', 403)
+    // Alfresco administrative capability is technical, not a functional role.
+    // Exact DSA + Especialista memberships and an enabled account remain required.
+    if (isServiceIdentity(settings, person.id)) throw failure('HIERARCHY_TECHNICAL_ACCOUNT_NOT_ASSIGNABLE', 403)
     const resolved = resolveRole([...userGroups], mappings, userId)
     if (resolved.authorizationStatus === 'ambiguous') throw failure('HIERARCHY_USER_MEMBERSHIP_AMBIGUOUS', 409)
     if (resolved.authorizationStatus !== 'active') throw failure('HIERARCHY_USER_MEMBERSHIP_INCOMPLETE', 403)

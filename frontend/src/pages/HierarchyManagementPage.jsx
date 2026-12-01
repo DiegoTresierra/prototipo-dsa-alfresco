@@ -4,7 +4,7 @@ import { PanelPage } from '../components/PanelPage'
 import { assignHierarchyHead as postHierarchyHead, assignHierarchySpecialist as postHierarchySpecialist, changeHierarchyHead as postHierarchyHeadChange, createHierarchyUnit as postHierarchyUnit, editHierarchyUnit as patchHierarchyUnit, getHierarchy, getHierarchyAudit, getResponseTimes, reassignHierarchySpecialist as postHierarchySpecialistReassignment, updateResponseTimes } from '../api/alfresco'
 import { createHierarchyManagementModel } from '../utils/hierarchyManagementModel'
 
-const moduleViews = { home: 'home', office: 'office', timings: 'timings' }
+const moduleViews = { home: 'home', office: 'office', members: 'members', timings: 'timings' }
 const timingPriorities = [
   { id: 'NORMAL', className: 'normal', title: 'Normal' },
   { id: 'ALTA', className: 'high', title: 'Alta' },
@@ -24,6 +24,14 @@ function SettingsHome({ officeName, onOpen }) {
         </span>
         <span aria-hidden="true" className="settings-entry-card__arrow">›</span>
       </button>
+      <button className="settings-entry-card" onClick={() => onOpen(moduleViews.members)} type="button">
+        <span className="settings-entry-card__icon"><Icon name="users" size={23} /></span>
+        <span className="settings-entry-card__copy">
+          <strong>Miembros asignados</strong>
+          <span>Consulta la Dirección, jefaturas y especialistas vinculados a {officeName}.</span>
+        </span>
+        <span aria-hidden="true" className="settings-entry-card__arrow">›</span>
+      </button>
       <button className="settings-entry-card" onClick={() => onOpen(moduleViews.timings)} type="button">
         <span className="settings-entry-card__icon"><Icon name="chart" size={23} /></span>
         <span className="settings-entry-card__copy">
@@ -32,6 +40,49 @@ function SettingsHome({ officeName, onOpen }) {
         </span>
         <span aria-hidden="true" className="settings-entry-card__arrow">›</span>
       </button>
+    </div>
+  )
+}
+
+function AssignedMembersDirectory({ officeName, members, recipients, units, assignments, loading, loadingError, onRefresh, onBack }) {
+  const recipientById = new Map(recipients.map(person => [person.id, person]))
+  const unitById = new Map(units.map(unit => [unit.id, unit]))
+  const roleRows = [
+    { id: 'direccion', title: 'Dirección', people: members.direccion ? [members.direccion] : [] },
+    { id: 'jefes', title: 'Jefes de unidad', people: members.jefes.map(userId => {
+      const assignment = assignments.find(item => item.laneId === 'jefes' && item.userId === userId)
+      return { ...(recipientById.get(userId) || {}), id: userId, unitId: assignment?.unitId }
+    }) },
+    { id: 'especialistas', title: 'Especialistas', people: members.especialistas.map(userId => {
+      const assignment = assignments.find(item => item.laneId === 'especialistas' && item.userId === userId)
+      return { ...(recipientById.get(userId) || {}), id: userId, unitId: assignment?.unitId }
+    }) },
+  ]
+  return (
+    <div className="settings-detail">
+      <button className="button-secondary settings-back" onClick={onBack} type="button">‹ Volver a Ajustes</button>
+      <div className="settings-detail__toolbar">
+        <div><h2>Miembros asignados</h2><p>Roles y unidades registrados en la jerarquía de {officeName}.</p></div>
+        <div className="settings-detail__actions"><button className="button-secondary" disabled={loading} onClick={onRefresh} type="button">Actualizar datos</button></div>
+      </div>
+      <p className="hierarchy-notice">Vista de consulta. Los cambios de jerarquía se realizan desde «Administrar mi oficina».</p>
+      {loading && <p className="hierarchy-message" role="status">Consultando miembros desde Alfresco…</p>}
+      {loadingError && <p className="form-message form-message--error" role="alert">{loadingError}</p>}
+      <div aria-label={`Miembros asignados de ${officeName}`} className="settings-lanes">
+        {roleRows.map(group => (
+          <section className="settings-lane" key={group.id}>
+            <header className="settings-lane__header"><div><h3>{group.title}</h3></div><span className="settings-lane__count">{group.people.length}</span></header>
+            {group.people.length ? <ul className="settings-lane__members">{group.people.map(person => {
+              const unit = person.unitId ? unitById.get(person.unitId) : null
+              const unitLabel = unit?.name || unit?.code || (person.unitId ? `Unidad ${person.unitId}` : '')
+              return <li key={person.id}>
+                <span aria-hidden="true" className="settings-lane__avatar"><Icon name="user" size={17} /></span>
+                <span className="settings-lane__identity"><strong>{person.displayName || person.id}</strong><small>{person.id}{unitLabel ? ` · ${unitLabel}` : ''}</small></span>
+              </li>
+            })}</ul> : <p className="hierarchy-empty">No hay personas asignadas en este nivel.</p>}
+          </section>
+        ))}
+      </div>
     </div>
   )
 }
@@ -738,7 +789,7 @@ export function HierarchyManagementPage({ office, csrfToken }) {
   }
 
   useEffect(() => {
-    if (view !== moduleViews.office) return undefined
+    if (![moduleViews.office, moduleViews.members].includes(view)) return undefined
     let active = true
     const refresh = () => { if (document.visibilityState === 'visible') loadOffice(() => active) }
     loadOffice(() => active)
@@ -756,6 +807,12 @@ export function HierarchyManagementPage({ office, csrfToken }) {
   if (view === moduleViews.office) {
     return <PanelPage description={`Organiza la jerarquía documental de ${officeName}.`} title="Administrar mi oficina">
       <AlfrescoReadOnlyHierarchy officeName={officeName} dependency={office?.dependencyId} members={members} recipients={recipients} staleCount={staleCount} revision={hierarchyRevision} pendingHeadChanges={pendingHeadChanges} pendingSpecialistReassignments={pendingSpecialistReassignments} units={units} assignments={hierarchyAssignments} loading={loading} loadingError={loadingError} unitCreationEnabled={unitCreationEnabled} unitEditEnabled={unitEditEnabled} headAssignmentEnabled={headAssignmentEnabled} headChangeEnabled={headChangeEnabled} specialistAssignmentEnabled={specialistAssignmentEnabled} specialistReassignmentEnabled={specialistReassignmentEnabled} creationPending={creationPending} pendingUnitOperation={pendingUnitOperation} creationMessage={creationMessage} creationError={creationError} onCreateUnit={createUnit} onEditUnit={editUnit} onAssignHead={assignHead} onChangeHead={changeHead} onReassignSpecialist={reassignSpecialist} onRefresh={() => loadOffice()} onAssignSpecialist={assignSpecialist} onBack={() => setView(moduleViews.home)} />
+    </PanelPage>
+  }
+
+  if (view === moduleViews.members) {
+    return <PanelPage description={`Consulta los miembros asignados de ${officeName}.`} title="Ajustes">
+      <AssignedMembersDirectory officeName={officeName} members={members} recipients={recipients} units={units} assignments={hierarchyAssignments} loading={loading} loadingError={loadingError} onRefresh={() => loadOffice()} onBack={() => setView(moduleViews.home)} />
     </PanelPage>
   }
 
