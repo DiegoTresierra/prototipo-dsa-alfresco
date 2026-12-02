@@ -46,6 +46,7 @@ import { installClosureRoutes } from './closureRoutes.js'
 import { assertInterventionMutable } from './closedInterventionPolicy.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
 import { projectDispatchDeadlines } from './assignmentDeadline.js'
+import { listRecipientDependencies, readRecipientDirectory } from './recipientDirectory.js'
 
 const app = express()
 const trial = config.documentWriteTrial
@@ -530,6 +531,22 @@ function requireDeliveryLock(request, response, next) {
   request.deliveryRelease = release
   next()
 }
+
+app.get('/api/documents/recipient-directory', requireSession, requireInstitutionalIdentity, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try {
+    const dependencies = listRecipientDependencies(request.session, config)
+    const dependency = request.query.dependency
+    if (!dependency) return response.json({ source: 'institutional-configuration', dependencies })
+    const result = await readRecipientDirectory({ dependency, session: request.session, settings: config,
+      hierarchyReadService, directory: hierarchyDirectory })
+    return response.json(result)
+  } catch (error) {
+    const status = error.status || 503
+    const known = ['RECIPIENT_DIRECTORY_FORBIDDEN', 'RECIPIENT_DEPENDENCY_NOT_ALLOWED'].includes(error.code)
+    return response.status(status).json({ error: known ? error.code : 'RECIPIENT_DIRECTORY_UNAVAILABLE' })
+  }
+})
 
   app.get(['/api/directory/dispatch-recipients', '/api/directory/unit-heads'], requireSession, requireInstitutionalIdentity, async (request, response) => {
     response.set('Cache-Control', 'no-store')

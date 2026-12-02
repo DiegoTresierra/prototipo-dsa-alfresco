@@ -120,6 +120,9 @@ async function hierarchyRequest(url, options = {}) {
       DIRECTOR_HIERARCHY_REQUIRED: 'Solo la Dirección autorizada de esta dependencia puede administrar su oficina.',
       INSTITUTIONAL_IDENTITY_REJECTED: 'Alfresco no confirma tu identidad o rol institucional vigente. Inicia sesión nuevamente.',
       INSTITUTIONAL_IDENTITY_UNAVAILABLE: 'No se pudo verificar tu identidad institucional en Alfresco. No se guardaron cambios; reintenta.',
+      RECIPIENT_DIRECTORY_FORBIDDEN: 'Tu función no autoriza consultar el directorio de destinatarios.',
+      RECIPIENT_DEPENDENCY_NOT_ALLOWED: 'La dependencia solicitada no está dentro de los destinos autorizados para tu sesión.',
+      RECIPIENT_DIRECTORY_UNAVAILABLE: 'No se pudo consultar el directorio institucional en Alfresco.',
       DISPATCH_DIRECTORY_CREDENTIALS_REQUIRED: 'Falta configurar la cuenta de consulta del directorio de Alfresco.',
       GROUP_MAPPINGS_REQUIRED: 'Faltan los grupos institucionales de dependencia y función.',
       DISPATCH_DIRECTORY_NESTED_GROUPS_UNSUPPORTED: 'Alfresco devolvió subgrupos; el directorio requiere revisar la política de membresías.',
@@ -239,6 +242,24 @@ async function hierarchyRequest(url, options = {}) {
 }
 
 export const getHierarchy = () => hierarchyRequest('/api/hierarchy')
+export async function getRecipientDependencies() {
+  const result = await hierarchyRequest('/api/documents/recipient-directory')
+  if (result.source !== 'institutional-configuration' || !Array.isArray(result.dependencies) ||
+      new Set(result.dependencies.map(item => item.id)).size !== result.dependencies.length ||
+      result.dependencies.some(item => typeof item.id !== 'string' || typeof item.name !== 'string' || item.consultable !== true)) {
+    throw new Error('El catálogo autorizado de dependencias no es válido.')
+  }
+  return result.dependencies
+}
+export async function getRecipientDirectory(dependency) {
+  const result = await hierarchyRequest(`/api/documents/recipient-directory?dependency=${encodeURIComponent(dependency)}`)
+  if (result.source !== 'alfresco' || result.dependency?.id !== String(dependency).toUpperCase() ||
+      !['UNIQUE', 'AMBIGUOUS', 'NOT_FOUND'].includes(result.directorResolution) ||
+      !Array.isArray(result.directors) || !Array.isArray(result.principals) || !Array.isArray(result.specialists) || !Array.isArray(result.units)) {
+    throw new Error('El directorio de destinatarios no devolvió una estructura válida.')
+  }
+  return result
+}
 export const getResponseTimes = () => hierarchyRequest('/api/settings/response-times')
 export const updateResponseTimes = ({ operationId, expectedRevision, values }, csrfToken) => hierarchyRequest('/api/settings/response-times', {
   method: 'PUT',
