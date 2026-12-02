@@ -81,6 +81,7 @@ const hierarchyHeadChangesAvailable = institutionalWriteReadiness('changeHeads')
 const hierarchySpecialistReassignmentsAvailable = institutionalWriteReadiness('reassignSpecialists') && config.hierarchyService.specialistReassignmentsEnabled === true
 const hierarchyAnyWritesAvailable = hierarchyUnitWritesAvailable || hierarchyUnitEditsAvailable || hierarchyHeadWritesAvailable || hierarchySpecialistWritesAvailable || hierarchyHeadChangesAvailable || hierarchySpecialistReassignmentsAvailable
 const hierarchyDirectory = createHierarchyDirectory(config)
+config.institutionalGroupReader = hierarchyDirectory.getConfiguredGroupsForPerson
 const hierarchyReadService = createHierarchyReadService({
   repository: createHierarchyRepository(config),
   directory: hierarchyDirectory,
@@ -390,7 +391,7 @@ app.get('/api/auth/callback', async (request, response) => {
     })
     const user = await client.userinfo(tokens.access_token)
     const authentication = config.ssoAuthMode === 'bearer'
-      ? await authenticateBearer(config.alfrescoTarget, tokens.access_token)
+      ? await authenticateBearer(config.alfrescoTarget, tokens.access_token, config.institutionalGroupReader)
       : null
     if (!authentication) return response.status(503).send('Alfresco SSO integration is not configured.')
     const session = await createAlfrescoSession('keycloak-oidc', {
@@ -414,7 +415,7 @@ app.post(['/api/auth/basic', '/api/auth/login'], async (request, response) => {
   if (!username || !password) return response.status(400).json({ error: 'CREDENTIALS_REQUIRED' })
   try {
     logAuthDiagnostic('basic-authentication', 'started')
-    const authentication = await authenticateBasic(config.alfrescoTarget, username, password)
+    const authentication = await authenticateBasic(config.alfrescoTarget, username, password, config.institutionalGroupReader)
     logAuthDiagnostic('basic-authentication', 'alfresco-identity-verified')
     const session = await createAlfrescoSession('alfresco-basic', authentication, {
       id: authentication.identity.id,
@@ -695,8 +696,8 @@ function requireDeliveryLock(request, response, next) {
             editUnits: Boolean(writeReady && hierarchyUnitEditsAvailable && unitsAllowUpdate),
             assignHeads: Boolean(writeReady && hierarchyHeadWritesAvailable && unitsAllowCreation),
             assignSpecialists: Boolean(writeReady && hierarchySpecialistWritesAvailable && unitsAllowCreation),
-            changeHeads: false,
-            reassignSpecialists: false,
+            changeHeads: Boolean(writeReady && hierarchyHeadChangesAvailable && unitsAllowCreation),
+            reassignSpecialists: Boolean(writeReady && hierarchySpecialistReassignmentsAvailable),
           },
         })
     } catch (error) {

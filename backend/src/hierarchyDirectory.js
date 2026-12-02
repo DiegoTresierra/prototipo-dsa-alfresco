@@ -42,6 +42,13 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
     return membership
   }
 
+  // Exact configured memberships only; this fallback never infers a unit assignment.
+  async function getConfiguredGroupsForPerson(userId) {
+    if (typeof userId !== 'string' || !userId.trim()) throw failure('HIERARCHY_USER_REQUIRED', 400)
+    const memberships = await loadMemberships()
+    return [...(memberships.get(userId) || [])]
+  }
+
   async function validateCandidate(userId, { dependency, role, memberships } = {}) {
     assertMapping(dependency, role)
     if (typeof userId !== 'string' || !userId.trim()) throw failure('HIERARCHY_USER_REQUIRED', 400)
@@ -105,5 +112,5 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
     return candidates
   }
 
-  return { listCandidates, validateAssignmentCandidate }
+  return { listCandidates, validateAssignmentCandidate, getConfiguredGroupsForPerson }
 }

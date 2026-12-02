@@ -229,6 +229,14 @@
 .settings-entry-card__arrow { color: var(--color-text-accessible-secondary); font-size: 25px; line-height: 1; }
 .settings-detail { display: grid; gap: 18px; margin-top: 18px; }
 .settings-back { justify-self: start; }
+.settings-detail--office { gap: 12px; margin-top: 0; }
+.office-management-header { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.office-management-header__title { margin: 0; color: var(--color-text-primary); font-size: clamp(24px, 3vw, 30px); font-weight: 650; letter-spacing: -.025em; line-height: 1.2; }
+.office-management-header__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; }
+.response-times-detail { gap: 12px; margin-top: 0; }
+.response-times-header { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.response-times-header__title { margin: 0; color: var(--color-text-primary); font-size: clamp(24px, 3vw, 30px); font-weight: 650; letter-spacing: -.025em; line-height: 1.2; }
+.response-times-header > .settings-detail__actions { justify-content: flex-end; }
 .settings-detail__toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .settings-detail__toolbar h2 { margin: 0; color: var(--color-text-primary); font-size: 20px; }
 .settings-detail__toolbar p { margin: 7px 0 0; color: var(--color-text-accessible-secondary); font-size: 14px; line-height: 1.5; }
@@ -275,19 +283,28 @@
 .office-chart-section { display: grid; gap: 14px; margin-top: 4px; }
 .office-chart-section__heading h2 { margin: 0; color: var(--color-text-primary); font-size: 18px; }
 .office-chart-section__heading p { margin: 6px 0 0; color: var(--color-text-accessible-secondary); font-size: 13px; line-height: 1.5; }
-.office-chart { display: grid; justify-items: center; gap: 24px; overflow-x: auto; padding: 24px 18px; border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-background-secondary); }
-.office-chart__director, .office-chart__head, .office-chart__specialist { display: flex; min-width: 190px; align-items: center; gap: 10px; padding: 11px 13px; border: 1px solid var(--color-border); border-radius: 11px; background: var(--color-background); box-shadow: var(--shadow-card); }
-.office-chart__director { position: relative; min-width: 230px; border-color: var(--color-accent); }
+.office-chart-mode { margin: -4px 0 0; color: var(--color-text-accessible-secondary); font-size: 13px; }
+.office-chart { width: 100%; min-width: 0; box-sizing: border-box; overflow-x: auto; overscroll-behavior-x: contain; padding: 24px 18px; border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-background-secondary); }
+.office-chart__tree { display: grid; width: max-content; min-width: 100%; justify-items: center; align-content: start; box-sizing: border-box; }
+.office-chart__director, .office-chart__head, .office-chart__specialist { display: flex; width: 100%; min-width: 0; max-width: 100%; align-items: flex-start; gap: 10px; padding: 11px 13px; box-sizing: border-box; border: 1px solid var(--color-border); border-radius: 11px; background: var(--color-background); box-shadow: var(--shadow-card); }
+.office-chart__director { position: relative; width: min(100%, 360px); border-color: var(--color-accent); }
 .office-chart__director::after { position: absolute; top: 100%; left: 50%; height: 25px; border-left: 1px solid var(--color-border); content: ''; }
 .office-chart__director > span:last-child, .office-chart__head > span:last-child, .office-chart__specialist > span:last-child { display: grid; min-width: 0; gap: 3px; }
-.office-chart__director strong, .office-chart__head strong, .office-chart__specialist strong { overflow: hidden; color: var(--color-text-primary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.office-chart__director small, .office-chart__head small, .office-chart__specialist small { overflow: hidden; color: var(--color-text-accessible-secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.office-chart__units { position: relative; display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 18px; padding-top: 25px; }
-.office-chart__units::before { position: absolute; top: 0; right: calc(100% / (2 * var(--office-unit-count, 1))); left: calc(100% / (2 * var(--office-unit-count, 1))); border-top: 1px solid var(--color-border); content: ''; }
+.office-chart__director strong, .office-chart__head strong, .office-chart__specialist strong { color: var(--color-text-primary); font-size: 13px; overflow-wrap: anywhere; white-space: normal; }
+.office-chart__director small, .office-chart__head small, .office-chart__specialist small { color: var(--color-text-accessible-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+.office-chart__units { position: relative; display: grid; width: max-content; grid-template-columns: repeat(var(--office-unit-count, 1), minmax(min(260px, calc(100vw - 88px)), 300px)); justify-self: center; gap: 16px; padding-top: 25px; box-sizing: border-box; }
+.office-chart__units::before { position: absolute; top: 0; right: min(150px, calc(50vw - 44px)); left: min(150px, calc(50vw - 44px)); border-top: 1px solid var(--color-border); content: ''; }
 .office-chart__units[data-unit-count="1"]::before { display: none; }
-.office-chart__unit { position: relative; display: grid; align-content: start; gap: 12px; min-width: 0; padding: 13px; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-background); }
+.office-chart__unit { position: relative; display: grid; width: 100%; min-width: 0; max-width: 100%; align-content: start; gap: 12px; padding: 13px; box-sizing: border-box; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-background); }
 .office-chart__unit::before { position: absolute; bottom: 100%; left: 50%; height: 26px; border-left: 1px solid var(--color-border); content: ''; }
 .office-chart__head { box-shadow: none; }
+.office-chart__head > span:last-child, .office-chart__head-summary, .office-chart__specialists { min-width: 0; max-width: 100%; }
+.office-chart__head-summary span { overflow-wrap: anywhere; white-space: normal; }
+.office-chart[data-editing="false"] .office-chart__uuid { display: none; }
+.office-chart__head-summary { display: grid; gap: 4px; padding: 11px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-background-secondary); }
+.office-chart__head-summary strong { color: var(--color-text-secondary); font-size: 12px; }
+.office-chart__head-summary span { color: var(--color-text-primary); font-size: 14px; font-weight: 600; }
+.office-chart__head-summary small { color: var(--color-text-accessible-secondary); font-size: 11px; overflow-wrap: anywhere; }
 .office-chart__specialists { position: relative; display: grid; gap: 8px; padding: 12px 0 0 16px; border-top: 1px solid var(--color-border); }
 .office-chart__specialist { min-width: 0; padding: 8px; box-shadow: none; }
 .office-chart__specialist .settings-lane__avatar { width: 28px; height: 28px; flex-basis: 28px; }
@@ -302,12 +319,19 @@
 .hierarchy-unit-preparation__fields { margin-top: 2px; }
 .hierarchy-candidates { display: grid; gap: 14px; }
 .hierarchy-candidates__lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.hierarchy-candidate-list { align-items: stretch; }
+.hierarchy-candidate-list .settings-lane__identity { min-width: 0; }
+.hierarchy-candidate-list .settings-lane__identity small { overflow-wrap: anywhere; }
 .hierarchy-readonly-help { color: var(--color-text-accessible-secondary); font-size: 12px; }
 .hierarchy-empty--card { display: grid; gap: 6px; justify-items: center; max-width: 620px; padding: 22px; border: 1px dashed var(--color-border); border-radius: 10px; text-align: center; }
 .hierarchy-empty--card strong { color: var(--color-text-primary); font-size: 14px; }
 .hierarchy-empty--card span, .office-chart__uuid { color: var(--color-text-accessible-secondary); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 .office-chart__role-field { margin: 2px 0; font-size: 13px; }
-.office-chart__specialist-row { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(180px, 1fr) auto; align-items: center; gap: 9px; padding: 8px; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-background); }
+.office-chart__specialist-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 9px; min-width: 0; padding: 8px; box-sizing: border-box; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-background); }
+.office-chart__specialist-row .form-field, .office-chart__specialist-row select, .office-chart__specialist-row button { min-width: 0; max-width: 100%; }
+.office-chart__specialist-row select, .office-chart__specialist-row button { width: 100%; }
+.office-chart__unassigned-row { grid-template-columns: minmax(0, 1fr); }
+.office-chart__unassigned-row select { width: 100%; min-width: 0; box-sizing: border-box; }
 .office-chart__specialist-row .office-chart__specialist { border: 0; padding: 0; }
 .office-chart__specialist-row .form-field { font-size: 12px; }
 .office-chart__specialist-row .form-field select, .office-chart__specialists > .form-field select { min-height: 38px; padding: 7px 9px; font-size: 12px; }
@@ -348,8 +372,6 @@
   .settings-lanes { grid-template-columns: 1fr; }
   .settings-lane { min-height: 0; }
   .office-chart { justify-items: stretch; }
-  .office-chart__units { grid-template-columns: 1fr; }
-  .office-chart__units::before { display: none; }
   .office-chart__unit::before { height: 26px; }
   .office-chart__unassigned-row { grid-template-columns: 1fr; }
   .office-chart__specialist-row { grid-template-columns: 1fr; }
@@ -360,6 +382,11 @@
   .hierarchy-audit__details-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
+  .office-management-header { align-items: stretch; flex-direction: column; }
+  .office-management-header__actions { align-items: stretch; flex-direction: column; }
+  .office-management-header__actions button { width: 100%; }
+  .response-times-header { align-items: stretch; flex-direction: column; }
+  .response-times-header > button, .response-times-header > .settings-detail__actions, .response-times-header > .settings-detail__actions button { width: 100%; }
   .settings-detail__toolbar { align-items: stretch; flex-direction: column; }
   .settings-detail__actions { align-items: stretch; flex-direction: column; }
   .settings-detail__actions button { width: 100%; }

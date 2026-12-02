@@ -28,6 +28,11 @@ test('HTTP hierarchical dispatch preserves one PDF, parent obligations, traceabi
     ALFRESCO_GROUP_MAPPINGS_JSON: JSON.stringify({ dependencies: { DSA: 'GROUP_DSA', DTI: 'GROUP_DTI' }, functions: { direccion: 'GROUP_DIRECTORS', 'jefe-unidad': 'GROUP_HEADS', especialista: 'GROUP_SPECIALISTS' } }),
     ALFRESCO_USER_UNIT_ASSIGNMENTS_JSON: '{}',
     ALFRESCO_OFFICE_INBOX_NODE_IDS_JSON: JSON.stringify({ DSA: { emitidos: 'dsa-emitted', porAtender: 'dsa-attention', porConocimiento: 'dsa-knowledge' }, DTI: { emitidos: 'dti-emitted', porAtender: 'dti-attention', porConocimiento: 'dti-knowledge' } }),
+    // This dispatch fixture uses its own document mock and must not inherit a developer's live response-times pilot config.
+    ALFRESCO_RESPONSE_TIMES_STORAGE: '', ALFRESCO_RESPONSE_TIMES_SERVICE_USERNAME: '', ALFRESCO_RESPONSE_TIMES_SERVICE_PASSWORD: '',
+    ALFRESCO_RESPONSE_TIMES_CONTAINER_NODE_ID: '', ALFRESCO_RESPONSE_TIMES_WRITES_ENABLED: 'false', ALFRESCO_RESPONSE_TIMES_SINGLE_INSTANCE_PILOT_ENABLED: 'false',
+    ALFRESCO_RESPONSE_TIMES_PILOT_EXPECTED_TARGET: '', ALFRESCO_RESPONSE_TIMES_PILOT_ACKNOWLEDGEMENT: '',
+    ALFRESCO_RESPONSE_TIMES_PILOT_NO_EXTERNAL_WRITERS_CONFIRMED: 'false', ALFRESCO_RESPONSE_TIMES_PILOT_LEASE_PATH: '',
     DISPATCH_STORE_PATH: path.join(temporaryDirectory, 'dispatches.json'),
   })
   const { server } = await import('./index.js')

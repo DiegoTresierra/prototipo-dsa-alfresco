@@ -41,6 +41,11 @@ test('ignores unrelated Alfresco groups and does not infer from usernames', () =
   assert.equal(result.roleId, 'especialista-dsa')
 })
 
+test('Alfresco administrators membership never grants Director by itself', () => {
+  assert.equal(resolve(['GROUP_ALFRESCO_ADMINISTRATORS']).authorizationStatus, 'incomplete')
+  assert.equal(resolve(['GROUP_ALFRESCO_ADMINISTRATORS', 'GROUP_GD_DSA', 'GROUP_GD_DIRECCION']).roleId, 'director-dsa')
+})
+
 test('distinct authority IDs never become equivalent after stripping prefixes, punctuation, case or labels', () => {
   for (const groups of [
     ['GROUP_DSA', 'GROUP_DIRECCION'], ['GROUP_GD_DSA', 'GROUP_FUNCION_DIRECCION'],

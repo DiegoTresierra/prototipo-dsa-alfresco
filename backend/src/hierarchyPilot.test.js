@@ -71,16 +71,15 @@ test('an uncertain operation retains its lease after a normal shutdown', t => {
   assert.throws(() => acquireHierarchyPilotLease(settings), /HIERARCHY_PILOT_LEASE_UNAVAILABLE/)
 })
 
-test('only the four initial DSA operations can become ready', t => {
+test('hierarchy operations require the DSA pilot, exclusive lease and DSA dependency', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hierarchy-pilot-test-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const settings = fixture(path.join(directory, 'pilot.lock'))
   const release = acquireHierarchyPilotLease(settings)
   t.after(release)
-  for (const operation of ['createUnits', 'editUnits', 'assignHeads', 'assignSpecialists']) {
+  for (const operation of ['createUnits', 'editUnits', 'assignHeads', 'assignSpecialists', 'changeHeads', 'reassignSpecialists']) {
     assert.equal(hierarchyOperationReady(settings, operation, 'DSA'), true)
   }
-  assert.equal(hierarchyOperationReady(settings, 'changeHeads', 'DSA'), false)
-  assert.equal(hierarchyOperationReady(settings, 'reassignSpecialists', 'DSA'), false)
+  assert.equal(hierarchyOperationReady(settings, 'unknownOperation', 'DSA'), false)
   assert.equal(hierarchyOperationReady(settings, 'createUnits', 'DTI'), false)
 })

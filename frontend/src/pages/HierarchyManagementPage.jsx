@@ -4,7 +4,7 @@ import { PanelPage } from '../components/PanelPage'
 import { assignHierarchyHead as postHierarchyHead, assignHierarchySpecialist as postHierarchySpecialist, changeHierarchyHead as postHierarchyHeadChange, createHierarchyUnit as postHierarchyUnit, editHierarchyUnit as patchHierarchyUnit, getHierarchy, getHierarchyAudit, getResponseTimes, reassignHierarchySpecialist as postHierarchySpecialistReassignment, updateResponseTimes } from '../api/alfresco'
 import { createHierarchyManagementModel } from '../utils/hierarchyManagementModel'
 
-const moduleViews = { home: 'home', office: 'office', members: 'members', timings: 'timings' }
+const moduleViews = { home: 'home', office: 'office', timings: 'timings' }
 const timingPriorities = [
   { id: 'NORMAL', className: 'normal', title: 'Normal' },
   { id: 'ALTA', className: 'high', title: 'Alta' },
@@ -24,14 +24,6 @@ function SettingsHome({ officeName, onOpen }) {
         </span>
         <span aria-hidden="true" className="settings-entry-card__arrow">›</span>
       </button>
-      <button className="settings-entry-card" onClick={() => onOpen(moduleViews.members)} type="button">
-        <span className="settings-entry-card__icon"><Icon name="users" size={23} /></span>
-        <span className="settings-entry-card__copy">
-          <strong>Miembros asignados</strong>
-          <span>Consulta la Dirección, jefaturas y especialistas vinculados a {officeName}.</span>
-        </span>
-        <span aria-hidden="true" className="settings-entry-card__arrow">›</span>
-      </button>
       <button className="settings-entry-card" onClick={() => onOpen(moduleViews.timings)} type="button">
         <span className="settings-entry-card__icon"><Icon name="chart" size={23} /></span>
         <span className="settings-entry-card__copy">
@@ -40,49 +32,6 @@ function SettingsHome({ officeName, onOpen }) {
         </span>
         <span aria-hidden="true" className="settings-entry-card__arrow">›</span>
       </button>
-    </div>
-  )
-}
-
-function AssignedMembersDirectory({ officeName, members, recipients, units, assignments, loading, loadingError, onRefresh, onBack }) {
-  const recipientById = new Map(recipients.map(person => [person.id, person]))
-  const unitById = new Map(units.map(unit => [unit.id, unit]))
-  const roleRows = [
-    { id: 'direccion', title: 'Dirección', people: members.direccion ? [members.direccion] : [] },
-    { id: 'jefes', title: 'Jefes de unidad', people: members.jefes.map(userId => {
-      const assignment = assignments.find(item => item.laneId === 'jefes' && item.userId === userId)
-      return { ...(recipientById.get(userId) || {}), id: userId, unitId: assignment?.unitId }
-    }) },
-    { id: 'especialistas', title: 'Especialistas', people: members.especialistas.map(userId => {
-      const assignment = assignments.find(item => item.laneId === 'especialistas' && item.userId === userId)
-      return { ...(recipientById.get(userId) || {}), id: userId, unitId: assignment?.unitId }
-    }) },
-  ]
-  return (
-    <div className="settings-detail">
-      <button className="button-secondary settings-back" onClick={onBack} type="button">‹ Volver a Ajustes</button>
-      <div className="settings-detail__toolbar">
-        <div><h2>Miembros asignados</h2><p>Roles y unidades registrados en la jerarquía de {officeName}.</p></div>
-        <div className="settings-detail__actions"><button className="button-secondary" disabled={loading} onClick={onRefresh} type="button">Actualizar datos</button></div>
-      </div>
-      <p className="hierarchy-notice">Vista de consulta. Los cambios de jerarquía se realizan desde «Administrar mi oficina».</p>
-      {loading && <p className="hierarchy-message" role="status">Consultando miembros desde Alfresco…</p>}
-      {loadingError && <p className="form-message form-message--error" role="alert">{loadingError}</p>}
-      <div aria-label={`Miembros asignados de ${officeName}`} className="settings-lanes">
-        {roleRows.map(group => (
-          <section className="settings-lane" key={group.id}>
-            <header className="settings-lane__header"><div><h3>{group.title}</h3></div><span className="settings-lane__count">{group.people.length}</span></header>
-            {group.people.length ? <ul className="settings-lane__members">{group.people.map(person => {
-              const unit = person.unitId ? unitById.get(person.unitId) : null
-              const unitLabel = unit?.name || unit?.code || (person.unitId ? `Unidad ${person.unitId}` : '')
-              return <li key={person.id}>
-                <span aria-hidden="true" className="settings-lane__avatar"><Icon name="user" size={17} /></span>
-                <span className="settings-lane__identity"><strong>{person.displayName || person.id}</strong><small>{person.id}{unitLabel ? ` · ${unitLabel}` : ''}</small></span>
-              </li>
-            })}</ul> : <p className="hierarchy-empty">No hay personas asignadas en este nivel.</p>}
-          </section>
-        ))}
-      </div>
     </div>
   )
 }
@@ -101,6 +50,8 @@ function AuditChangeDetails({ beforeData, afterData }) {
 }
 
 function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, assignments, recipients, staleCount, revision, pendingHeadChanges, pendingSpecialistReassignments, loading, loadingError, unitCreationEnabled, unitEditEnabled, headAssignmentEnabled, headChangeEnabled, specialistAssignmentEnabled, specialistReassignmentEnabled, creationPending, pendingUnitOperation, creationMessage, creationError, onCreateUnit, onEditUnit, onAssignHead, onChangeHead, onAssignSpecialist, onReassignSpecialist, onRefresh, onBack }) {
+  const [editingOrganigram, setEditingOrganigram] = useState(false)
+  const [unitFormOpen, setUnitFormOpen] = useState(false)
   const [unitDraft, setUnitDraft] = useState({ name: '', code: '', description: '' })
   const [headDrafts, setHeadDrafts] = useState({})
   const [specialistDrafts, setSpecialistDrafts] = useState({})
@@ -155,7 +106,10 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
   }, [pendingSpecialistReassignments])
   const createUnit = async (event) => {
     event?.preventDefault()
-    if (await onCreateUnit(unitDraft)) setUnitDraft({ name: '', code: '', description: '' })
+    if (await onCreateUnit(unitDraft)) {
+      setUnitDraft({ name: '', code: '', description: '' })
+      setUnitFormOpen(false)
+    }
   }
 
   const startUnitEdit = (unit) => {
@@ -385,43 +339,61 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
   const specialistsForUnit = (unitId) => assignmentsForUnit(unitId).filter((assignment) => assignment.laneId === 'especialistas')
   const unitLabel = (unitId) => units.find((unit) => unit.id === unitId)?.name || unitId
   const activeHeadsElsewhere = new Set(assignments.filter((assignment) => assignment.laneId === 'jefes').map((assignment) => assignment.userId))
-  const enabledActions = [unitCreationEnabled && 'creación de unidades', headAssignmentEnabled && 'asignación de Jefes', headChangeEnabled && 'cambio de Jefes', specialistAssignmentEnabled && 'asignación de Especialistas'].filter(Boolean)
   const unitDraftLocked = !unitCreationEnabled || loading || creationPending || Boolean(pendingUnitOperation)
+  const hasUnsavedOrganigramDrafts = units.some((unit) => (headDrafts[unit.id] || '') !== (headForUnit(unit.id)?.userId || ''))
+    || assignments.some((assignment) => assignment.laneId === 'especialistas' && specialistDrafts[assignment.userId] && specialistDrafts[assignment.userId] !== assignment.unitId)
+    || Object.values(newSpecialistDrafts).some(Boolean)
+    || (editingUnitId && units.some((unit) => unit.id === editingUnitId
+      && ['name', 'code', 'description'].some((key) => (unitEditDraft[key] || '') !== (unit[key] || ''))))
+  const editOperationInProgress = creationPending || unitEditSaving || Boolean(headSavingUnitId) || Boolean(specialistSavingUnitId)
+  const canEditOrganigram = unitEditEnabled || headAssignmentEnabled || headChangeEnabled || specialistAssignmentEnabled || specialistReassignmentEnabled
+  const toggleOrganigramEditing = () => {
+    if (editingOrganigram) {
+      if (editOperationInProgress) return
+      if (hasUnsavedOrganigramDrafts && !globalThis.confirm('Hay cambios sin guardar. Al salir se descartarán los borradores locales; las operaciones pendientes se conservarán.')) return
+      setHeadDrafts(Object.fromEntries(units.map((unit) => [unit.id, headForUnit(unit.id)?.userId || ''])))
+      setSpecialistDrafts(Object.fromEntries(assignments.filter((assignment) => assignment.laneId === 'especialistas' && assignment.unitId).map((assignment) => [assignment.userId, assignment.unitId])))
+      setNewSpecialistDrafts({})
+      setEditingUnitId('')
+      setEditingOrganigram(false)
+      return
+    }
+    setEditingOrganigram(true)
+  }
 
   return (
-    <div className="settings-detail">
+    <div className="settings-detail settings-detail--office">
       <button className="button-secondary settings-back" onClick={onBack} type="button"><span aria-hidden="true">‹</span> Volver a Ajustes</button>
-      <div className="settings-detail__toolbar">
-        <div><h2>Administrar mi oficina</h2><p>Consulta las unidades y relaciones vigentes de {officeName} desde Alfresco.</p></div>
-        <div className="settings-detail__actions">
-          <button className="button-secondary" disabled={loading} onClick={onRefresh} type="button">Actualizar datos</button>
-          <button className="button-primary" disabled={!unitCreationEnabled || creationPending || loading} form="alfresco-create-unit-form" type="submit" title={!unitCreationEnabled ? 'La escritura está deshabilitada en el backend.' : undefined}>{creationPending ? 'Procesando…' : pendingUnitOperation ? 'Reintentar operación' : 'Crear unidad'}</button>
+      <div className="office-management-header">
+        <h1 className="office-management-header__title">Administrar mi oficina</h1>
+        <div className="office-management-header__actions">
+          <button className="button-secondary" disabled={loading} onClick={onRefresh} type="button">Actualizar datos</button>          <button aria-pressed={editingOrganigram} className={editingOrganigram ? 'button-secondary' : 'button-primary'} disabled={!canEditOrganigram || editOperationInProgress} onClick={toggleOrganigramEditing} type="button">{editingOrganigram ? 'Salir de edici\u00f3n' : 'Editar mi organigrama'}</button>
+          <button className="button-primary" disabled={!unitCreationEnabled || creationPending || loading} form="alfresco-create-unit-form" onClick={!unitFormOpen ? () => setUnitFormOpen(true) : undefined} type={unitFormOpen ? 'submit' : 'button'}>{unitFormOpen && creationPending ? 'Procesando…' : unitFormOpen && pendingUnitOperation ? 'Reintentar operación' : 'Crear unidad'}</button>
         </div>
       </div>
-      <p className="hierarchy-notice" role="status"><strong>{enabledActions.length ? `Modo Alfresco · habilitado: ${enabledActions.join(' y ')}.` : 'Modo Alfresco · solo lectura.'}</strong> {specialistReassignmentEnabled ? 'La reasignación de Especialistas está disponible.' : 'La reasignación de Especialistas está deshabilitada.'} La dependencia consultada procede de la sesión autenticada: {dependency?.toUpperCase()}.</p>
       {loading && <p className="hierarchy-message" role="status">Consultando estructura y candidatos de Alfresco…</p>}
       {loadingError && <p className="form-message form-message--error" role="alert">{loadingError}</p>}
       {staleCount > 0 && !loadingError && <p className="settings-stale-note" role="status">Hay {staleCount} asignación(es) cuyo usuario no aparece entre los candidatos actuales. Se muestran con su identificador para revisión.</p>}
 
-      <section aria-labelledby="alfresco-unit-form-title" className="hierarchy-card hierarchy-unit-preparation">
+      {unitFormOpen && <section aria-labelledby="alfresco-unit-form-title" className="hierarchy-card hierarchy-unit-preparation">
         <div><h2 id="alfresco-unit-form-title">Crear una unidad organizacional</h2><p className="hierarchy-card__intro">El alta requiere un nombre institucional confirmado. El servidor valida duplicados antes de crearla.</p></div>
         <form id="alfresco-create-unit-form" onSubmit={createUnit}>
           <div className="form-grid hierarchy-unit-preparation__fields">
             <label className="form-field"><span>Nombre de la unidad</span><input autoComplete="off" disabled={unitDraftLocked} maxLength={240} onChange={(event) => setUnitDraft((current) => ({ ...current, name: event.target.value }))} placeholder="Nombre institucional confirmado" required value={unitDraft.name} /></label>
             <label className="form-field"><span>Código institucional</span><input autoComplete="off" disabled={unitDraftLocked} maxLength={80} onChange={(event) => setUnitDraft((current) => ({ ...current, code: event.target.value }))} placeholder="Código confirmado (opcional)" value={unitDraft.code} /></label>
             <label className="form-field form-field--full"><span>Descripción</span><textarea disabled={unitDraftLocked} maxLength={1000} onChange={(event) => setUnitDraft((current) => ({ ...current, description: event.target.value }))} placeholder="Descripción opcional" value={unitDraft.description} /></label>
-          </div>
-          <button className="button-primary" disabled={!unitCreationEnabled || creationPending || loading || !unitDraft.name.trim()} type="submit">{creationPending ? 'Procesando unidad…' : pendingUnitOperation ? 'Reintentar operación pendiente' : unitCreationEnabled ? 'Guardar unidad' : 'Guardar unidad · no disponible'}</button>
+          </div>          <button className="button-secondary" disabled={creationPending || Boolean(pendingUnitOperation)} onClick={() => { setUnitDraft({ name: '', code: '', description: '' }); setUnitFormOpen(false) }} type="button">Cancelar</button>
         </form>
         {!unitCreationEnabled && <small className="hierarchy-readonly-help">El backend aún no ha habilitado la escritura de unidades.</small>}
         {pendingUnitOperation && <small className="hierarchy-readonly-help">Reintenta con los mismos datos y el mismo identificador de operación: {pendingUnitOperation.operationId}. No cierres ni recargues esta pantalla hasta reconciliarla.</small>}
         {creationMessage && <p className="form-message" role="status">{creationMessage}</p>}
         {creationError && <p className="form-message form-message--error" role="alert">{creationError}</p>}
-      </section>
+      </section>}
 
       <section aria-labelledby="office-chart-title" className="office-chart-section">
         <div className="office-chart-section__heading"><div><h2 id="office-chart-title">Organigrama de la oficina</h2><p>Dirección → Unidad organizacional → Jefe de unidad y Especialistas.</p></div></div>
-        <div className="office-chart">
+        <div className="office-chart" data-editing={editingOrganigram}>
+          <div className="office-chart__tree">
           <div className="office-chart__director"><span aria-hidden="true" className="settings-lane__avatar"><Icon name="user" size={18} /></span><span><strong>{members.direccion?.displayName || 'Dirección'}</strong><small>Dirección · {members.direccion?.id || 'sesión actual'}</small></span></div>
           {units.length ? <div className="office-chart__units" data-unit-count={units.length} style={{ '--office-unit-count': units.length }}>
             {units.map((unit) => {
@@ -435,9 +407,9 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
               if (selectedHeadId && !headCandidates.some((candidate) => candidate.id === selectedHeadId)) headCandidates.unshift(getPerson(selectedHeadId))
               return <article className="office-chart__unit" key={unit.id}>
                 <div className="office-chart__head"><span aria-hidden="true" className="settings-lane__avatar"><Icon name="users" size={18} /></span><span><small>Unidad organizacional</small><strong>{unit.name}</strong><small>{unit.code || 'Sin código institucional'}</small><small className="office-chart__uuid">UUID: {unit.id}</small></span></div>
-                <div className="hierarchy-unit-edit__toolbar"><button className="button-secondary" disabled={!unitEditEnabled || unitEditSaving || loading} onClick={() => startUnitEdit(unit)} type="button">Editar unidad</button>{!unitEditEnabled && <small>Edición deshabilitada por el backend.</small>}</div>
+                {editingOrganigram && <div className="hierarchy-unit-edit__toolbar"><button className="button-secondary" disabled={!unitEditEnabled || unitEditSaving || loading} onClick={() => startUnitEdit(unit)} type="button">Editar unidad</button>{!unitEditEnabled && <small>Edición deshabilitada por el backend.</small>}</div>}
                 {unitEditMessage.unitId === unit.id && unitEditMessage.success && <p className="form-message" role="status">{unitEditMessage.success}</p>}
-                {editingUnitId === unit.id && <form className="hierarchy-unit-edit" onSubmit={(event) => saveUnitEdit(event, unit)}>
+                {editingOrganigram && editingUnitId === unit.id && <form className="hierarchy-unit-edit" onSubmit={(event) => saveUnitEdit(event, unit)}>
                   <label className="form-field"><span>Nombre de la unidad</span><input disabled={!unitEditEnabled || unitEditSaving} maxLength={240} onChange={(event) => setUnitEditDraft((current) => ({ ...current, name: event.target.value }))} required value={unitEditDraft.name} /></label>
                   <label className="form-field"><span>Código de la unidad</span><input disabled={!unitEditEnabled || unitEditSaving} maxLength={80} onChange={(event) => setUnitEditDraft((current) => ({ ...current, code: event.target.value }))} value={unitEditDraft.code} /></label>
                   <label className="form-field"><span>Descripción</span><textarea disabled={!unitEditEnabled || unitEditSaving} maxLength={1000} onChange={(event) => setUnitEditDraft((current) => ({ ...current, description: event.target.value }))} rows={3} value={unitEditDraft.description} /></label>
@@ -445,12 +417,15 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
                   {unitEditMessage.unitId === unit.id && unitEditMessage.error && <p className="form-message form-message--error" role="alert">{unitEditMessage.error}</p>}
                   <div className="hierarchy-unit-edit__actions"><button className="button-primary" disabled={!unitEditEnabled || unitEditSaving || !unitEditDraft.name.trim()} type="submit">{unitEditSaving ? 'Guardando…' : pendingUnitEdits[unit.id] ? 'Reintentar edición' : 'Guardar cambios'}</button><button className="button-secondary" disabled={unitEditSaving} onClick={() => setEditingUnitId('')} type="button">Cancelar</button></div>
                 </form>}
+                <div className="office-chart__head-summary"><strong>Jefe de unidad</strong><span>{headAssignment ? getPerson(headAssignment.userId).displayName : 'Jefatura no asignada'}</span>{headAssignment && <small>{getPerson(headAssignment.userId).id}</small>}</div>
+                {editingOrganigram && <>
                 <label className="form-field office-chart__role-field"><span>Jefe de unidad</span><select disabled={Boolean(pendingHead) || Boolean(pendingHeadChange) || headSavingUnitId === unit.id || (headAssignment ? !headChangeEnabled : !headAssignmentEnabled)} onChange={(event) => setHeadDrafts((current) => ({ ...current, [unit.id]: event.target.value }))} value={selectedHeadId}><option value="">{headAssignment ? 'Selecciona el nuevo Jefe' : 'Selecciona un Jefe'}</option>{headCandidates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.displayName} · {candidate.id}{candidate.id === headAssignment?.userId ? ' · actual' : ''}</option>)}</select><small>{pendingHeadChange ? `Cambio pendiente · operación ${pendingHeadChange.operationId}. Reintenta con el mismo usuario.` : headAssignment ? `Jefe actual: ${getPerson(headAssignment.userId).displayName}. Se conservan ${unitSpecialists.length} Especialista(s) vinculados a esta unidad.` : pendingHead ? `Reintento con operación ${pendingHead.operationId}.` : `Solo se muestran candidatos habilitados de ${dependency?.toUpperCase()} con rol Jefe de Unidad y sin jefatura activa en otra unidad.`}</small></label>
                 <button className="button-secondary" disabled={pendingHeadChange ? (!headChangeEnabled || headSavingUnitId !== '') : headAssignment ? (!headChangeEnabled || (!selectedHeadId || selectedHeadId === headAssignment.userId) || headSavingUnitId !== '') : (!headAssignmentEnabled || (!selectedHeadId && !pendingHead) || headSavingUnitId !== '')} onClick={() => (headAssignment || pendingHeadChange) ? changeHead(unit.id) : assignHead(unit.id)} type="button">{headSavingUnitId === unit.id ? 'Procesando…' : pendingHeadChange ? 'Reintentar cambio' : headAssignment ? headChangeEnabled ? 'Cambiar Jefe' : 'Cambio de Jefe · no disponible' : pendingHead ? 'Reintentar asignación' : headAssignmentEnabled ? 'Asignar Jefe' : 'Asignar Jefe · no disponible'}</button>
                 {headMessages[unit.id]?.success && <p className="form-message" role="status">{headMessages[unit.id].success}</p>}
                 {headMessages[unit.id]?.error && <p className="form-message form-message--error" role="alert">{headMessages[unit.id].error}</p>}
                 {headChangeMessages[unit.id]?.success && <p className="form-message" role="status">{headChangeMessages[unit.id].success}</p>}
                 {headChangeMessages[unit.id]?.error && <p className="form-message form-message--error" role="alert">{headChangeMessages[unit.id].error}</p>}
+                </>}
                 <div className="office-chart__specialists">
                   <strong>Especialistas ({unitSpecialists.length})</strong>
                   {unitSpecialists.length ? unitSpecialists.map((assignment) => {
@@ -459,27 +434,32 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
                     const selectedUnitId = pendingReassignment?.destinationUnitId || specialistDrafts[assignment.userId] || unit.id
                     return <div className="office-chart__specialist-row" key={assignment.userId}>
                       <div className="office-chart__specialist"><span aria-hidden="true" className="settings-lane__avatar"><Icon name="user" size={16} /></span><span><strong>{person.displayName}</strong><small>{person.id}</small></span></div>
+                      {editingOrganigram && <>
                       <label className="form-field"><span>Unidad actual / destino</span><select disabled={!specialistReassignmentEnabled || Boolean(pendingReassignment) || specialistSavingUnitId !== '' || loading} onChange={(event) => setSpecialistDrafts((current) => ({ ...current, [assignment.userId]: event.target.value }))} value={selectedUnitId}>{units.map((option) => <option key={option.id} value={option.id}>{option.name} · {option.code || option.id}{option.id === unit.id ? ' · actual' : ''}</option>)}</select><small>{pendingReassignment ? `Reasignación pendiente · operación ${pendingReassignment.operationId}. Reintenta con el mismo destino.` : `Unidad actual: ${unit.name}.`}</small></label>
                       <button className="button-secondary" disabled={Boolean(pendingReassignment) || !specialistReassignmentEnabled || (!pendingReassignment && (!selectedUnitId || selectedUnitId === unit.id)) || specialistSavingUnitId !== '' || loading} onClick={() => reassignSpecialist(assignment.userId, unit.id)} type="button">{specialistSavingUnitId === unit.id && selectedUnitId !== unit.id ? 'Procesando…' : specialistReassignmentEnabled ? 'Reasignar' : 'Reasignación · no disponible'}</button>
+                      </>}
                       {specialistReassignmentMessages[assignment.userId]?.success && <p className="form-message" role="status">{specialistReassignmentMessages[assignment.userId].success}</p>}
                       {specialistReassignmentMessages[assignment.userId]?.error && <p className="form-message form-message--error" role="alert">{specialistReassignmentMessages[assignment.userId].error}</p>}
                     </div>
                   }) : <p className="office-chart__empty">Esta unidad todavía no tiene especialistas asignados.</p>}
+                  {editingOrganigram && <>
                   <label className="form-field"><span>Asignar Especialista a esta unidad</span><select disabled={!specialistAssignmentEnabled || Boolean(pendingSpecialistOperations[unit.id]) || specialistSavingUnitId !== '' || loading} onChange={(event) => setNewSpecialistDrafts((current) => ({ ...current, [unit.id]: event.target.value }))} value={pendingSpecialistOperations[unit.id]?.userId || newSpecialistDrafts[unit.id] || ''}><option value="">Selecciona un candidato habilitado</option>{specialists.filter((candidate) => !assignedSpecialists.has(candidate.id) || candidate.id === pendingSpecialistOperations[unit.id]?.userId).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.displayName} · {candidate.id}</option>)}</select><small>La asignación se vincula a la unidad y no depende de que tenga Jefe.</small></label>
                   <button className="button-secondary" disabled={!specialistAssignmentEnabled || (!newSpecialistDrafts[unit.id] && !pendingSpecialistOperations[unit.id]) || specialistSavingUnitId !== '' || loading} onClick={() => assignSpecialist(unit.id)} type="button">{specialistSavingUnitId === unit.id ? 'Asignando…' : pendingSpecialistOperations[unit.id] ? 'Reintentar misma operación' : specialistAssignmentEnabled ? 'Asignar Especialista' : 'Asignación · no disponible'}</button>
+                  </>}
                   {specialistMessages[unit.id]?.success && <p className="form-message" role="status">{specialistMessages[unit.id].success}</p>}
                   {specialistMessages[unit.id]?.error && <p className="form-message form-message--error" role="alert">{specialistMessages[unit.id].error}</p>}
                 </div>
               </article>
             })}
           </div> : <div className="hierarchy-empty hierarchy-empty--card"><strong>Alfresco todavía no contiene unidades para esta dependencia.</strong><span>{unitCreationEnabled ? 'Puedes crear una unidad con nombre institucional confirmado mediante el formulario.' : 'Cuando el backend habilite el alta, las unidades aparecerán aquí con su UUID.'}</span></div>}
+          </div>
         </div>
       </section>
       {Object.entries(pendingSpecialistReassignmentOperations).length > 0 && <section aria-labelledby="pending-specialist-reassignments-title" className="hierarchy-card hierarchy-candidates">
         <div><h2 id="pending-specialist-reassignments-title">Reasignaciones pendientes de reconciliación</h2><p className="hierarchy-card__intro">Conserva el mismo destino y operationId mientras se verifica el estado real en Alfresco.</p></div>
         <ul className="settings-lane__members">{Object.entries(pendingSpecialistReassignmentOperations).map(([userId, operation]) => <li key={userId}>
           <span className="settings-lane__identity"><strong>{getPerson(userId).displayName}</strong><small>{userId} · {unitLabel(operation.sourceUnitId)} → {unitLabel(operation.destinationUnitId)} · operación {operation.operationId}</small></span>
-          <button className="button-secondary" disabled={!specialistReassignmentEnabled || specialistSavingUnitId !== '' || loading} onClick={() => reassignSpecialist(userId, operation.sourceUnitId)} type="button">{specialistSavingUnitId && specialistSavingUnitId === operation.sourceUnitId ? 'Reconciliando…' : 'Reintentar misma operación'}</button>
+          {editingOrganigram && <button className="button-secondary" disabled={!specialistReassignmentEnabled || specialistSavingUnitId !== '' || loading} onClick={() => reassignSpecialist(userId, operation.sourceUnitId)} type="button">{specialistSavingUnitId && specialistSavingUnitId === operation.sourceUnitId ? 'Reconciliando…' : 'Reintentar misma operación'}</button>}
         </li>)}</ul>
       </section>}
       <section aria-labelledby="hierarchy-candidates-title" className="hierarchy-card hierarchy-candidates">
@@ -487,8 +467,12 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
         <div className="settings-lanes hierarchy-candidates__lanes">
           {[{ id: 'jefe-unidad', title: 'Jefes de unidad', list: heads }, { id: 'especialista', title: 'Especialistas', list: specialists }].map((group) => (
             <section className="settings-lane" key={group.id}>
-              <header className="settings-lane__header"><div><h3>{group.title}</h3><p>Selección habilitada solo como borrador</p></div><span className="settings-lane__count">{group.list.length}</span></header>
-              {group.list.length ? <ul className="settings-lane__members">{group.list.map((person) => <li key={person.id}><span aria-hidden="true" className="settings-lane__avatar"><Icon name="user" size={17} /></span><span className="settings-lane__identity"><strong>{person.displayName}</strong><small>{person.id}</small></span></li>)}</ul> : <p className="hierarchy-empty">No hay candidatos disponibles para este rol.</p>}
+              <header className="settings-lane__header"><div><h3>{group.title}</h3><p>{editingOrganigram ? 'Candidatos para acciones disponibles' : 'Personas disponibles de la dependencia'}</p></div><span className="settings-lane__count">{group.list.length}</span></header>
+              {group.list.length ? <ul className="settings-lane__members hierarchy-candidate-list">{group.list.map((person) => {
+  const documentaryUnit = person.unit?.name || (person.unit?.unitId ? unitLabel(person.unit.unitId) : '')
+  const roleLabel = person.functionalRole === 'jefe-unidad' ? 'Jefe de unidad' : 'Especialista'
+  return <li key={person.id}><span aria-hidden="true" className="settings-lane__avatar"><Icon name="user" size={17} /></span><span className="settings-lane__identity"><strong>{person.displayName}</strong><small>Perfil: {roleLabel}</small><small>{person.id}</small><small>Unidad institucional: no identificada</small><small>{documentaryUnit ? 'Unidad asignada en la jerarqu\u00eda documental: ' + documentaryUnit : 'Unidad asignada en la jerarqu\u00eda documental: no asignada'}</small></span></li>
+})}</ul> : <p className="hierarchy-empty">No hay candidatos disponibles para este rol.</p>}
             </section>
           ))}
         </div>
@@ -601,15 +585,15 @@ function OfficeTimings({ onBack, csrfToken }) {
 
   const formatValue = ({ value, unit }) => `${value} ${unit === 'DIAS' ? (value === 1 ? 'día' : 'días') : (value === 1 ? 'hora' : 'horas')}`
   return (
-    <div className="settings-detail">
+    <div className="settings-detail response-times-detail">
       <button className="button-secondary settings-back" onClick={onBack} type="button"><span aria-hidden="true">‹</span> Volver a Ajustes</button>
       <section className="hierarchy-card">
-        <div className="settings-detail__toolbar">
-          <div><h2>Tiempos de respuesta</h2><p>Configure los plazos de respuesta de los documentos según su prioridad. Valores para {settings?.dependency?.toUpperCase() || 'la dependencia de tu sesión'}.</p></div>
+        <header className="response-times-header">
+          <h1 className="response-times-header__title">Tiempos de respuesta</h1>
           {!editing
             ? <button className="button-secondary" disabled={!canEdit || loading} onClick={() => { setDraft(settings?.values || []); setEditing(true); setMessage('') }} type="button">Editar tiempos</button>
             : <div className="settings-detail__actions"><button className="button-secondary" disabled={saving || operationPending} onClick={cancelEdit} type="button">Cancelar</button><button className="button-primary" disabled={saving || !canEdit} onClick={save} type="button">{saving ? 'Guardando…' : 'Guardar cambios'}</button></div>}
-        </div>
+        </header>
         {loading ? <p className="hierarchy-notice" role="status">Consultando configuración…</p> : null}
         {error ? <p className="settings-feedback settings-feedback--error" role="alert">{error}</p> : null}
         {message ? <p className="settings-feedback" role="status">{message}</p> : null}
@@ -626,7 +610,6 @@ function OfficeTimings({ onBack, csrfToken }) {
               </div>
             })}
           </div>
-          <p className="hierarchy-notice">{settings.isDefault ? 'Se muestran valores predeterminados de referencia. Aún no existe una configuración institucional persistida.' : 'Configuración persistida en el servicio institucional.'}{!canEdit ? ' El guardado solo se habilita durante un piloto DSA autorizado con instancia única.' : ''}</p>
         </> : null}
       </section>
     </div>
@@ -789,7 +772,7 @@ export function HierarchyManagementPage({ office, csrfToken }) {
   }
 
   useEffect(() => {
-    if (![moduleViews.office, moduleViews.members].includes(view)) return undefined
+    if (view !== moduleViews.office) return undefined
     let active = true
     const refresh = () => { if (document.visibilityState === 'visible') loadOffice(() => active) }
     loadOffice(() => active)
@@ -805,19 +788,13 @@ export function HierarchyManagementPage({ office, csrfToken }) {
   }, [view, office?.dependencyId, loadOffice])
 
   if (view === moduleViews.office) {
-    return <PanelPage description={`Organiza la jerarquía documental de ${officeName}.`} title="Administrar mi oficina">
+    return <section aria-label="Administrar mi oficina" className="panel-page office-management-page">
       <AlfrescoReadOnlyHierarchy officeName={officeName} dependency={office?.dependencyId} members={members} recipients={recipients} staleCount={staleCount} revision={hierarchyRevision} pendingHeadChanges={pendingHeadChanges} pendingSpecialistReassignments={pendingSpecialistReassignments} units={units} assignments={hierarchyAssignments} loading={loading} loadingError={loadingError} unitCreationEnabled={unitCreationEnabled} unitEditEnabled={unitEditEnabled} headAssignmentEnabled={headAssignmentEnabled} headChangeEnabled={headChangeEnabled} specialistAssignmentEnabled={specialistAssignmentEnabled} specialistReassignmentEnabled={specialistReassignmentEnabled} creationPending={creationPending} pendingUnitOperation={pendingUnitOperation} creationMessage={creationMessage} creationError={creationError} onCreateUnit={createUnit} onEditUnit={editUnit} onAssignHead={assignHead} onChangeHead={changeHead} onReassignSpecialist={reassignSpecialist} onRefresh={() => loadOffice()} onAssignSpecialist={assignSpecialist} onBack={() => setView(moduleViews.home)} />
-    </PanelPage>
-  }
-
-  if (view === moduleViews.members) {
-    return <PanelPage description={`Consulta los miembros asignados de ${officeName}.`} title="Ajustes">
-      <AssignedMembersDirectory officeName={officeName} members={members} recipients={recipients} units={units} assignments={hierarchyAssignments} loading={loading} loadingError={loadingError} onRefresh={() => loadOffice()} onBack={() => setView(moduleViews.home)} />
-    </PanelPage>
+    </section>
   }
 
   if (view === moduleViews.timings) {
-    return <PanelPage description="Plazos de entrega y asignación dentro de la oficina." title="Tiempos de respuesta"><OfficeTimings csrfToken={csrfToken} onBack={() => setView(moduleViews.home)} /></PanelPage>
+    return <section aria-label="Tiempos de respuesta" className="panel-page response-times-page"><OfficeTimings csrfToken={csrfToken} onBack={() => setView(moduleViews.home)} /></section>
   }
 
   return <PanelPage description={`Opciones de organización para ${officeName}.`} title="Ajustes"><SettingsHome officeName={officeName} onOpen={setView} /></PanelPage>

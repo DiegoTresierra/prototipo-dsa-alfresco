@@ -52,7 +52,7 @@ export function hierarchyPilotLeaseIsHeld(settings) {
 export function hierarchyOperationReady(settings, operation, dependency) {
   return hierarchyPilotConfigurationReady(settings) && hierarchyPilotLeaseIsHeld(settings) &&
     String(dependency).toUpperCase() === 'DSA' &&
-    ['createUnits', 'editUnits', 'assignHeads', 'assignSpecialists'].includes(operation)
+    ['createUnits', 'editUnits', 'assignHeads', 'assignSpecialists', 'changeHeads', 'reassignSpecialists'].includes(operation)
 }
 
 export function hierarchyPilotPendingOperation(settings) {
