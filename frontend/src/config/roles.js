@@ -15,8 +15,16 @@ const directorMenu = [
 ]
 
 const directorRole = { id: 'director', label: 'Director', menu: directorMenu }
+const generalAdministratorRole = { id: 'admin-general', label: 'Administrador general', menu: [
+  item('inicio', 'Inicio', 'Resumen administrativo.', 'home'),
+  item('oficinas', 'Oficinas', 'Administración de oficinas institucionales.', 'archive'),
+  item('usuarios', 'Usuarios', 'Administración de membresías documentales.', 'users'),
+  item('historial-administrativo', 'Historial administrativo', 'Trazabilidad de cambios administrativos.', 'inbox'),
+  item('ajustes', 'Ajustes', 'Configuración administrativa.', 'file'),
+] }
 
 export const roleDefinitions = {
+  'admin-general': generalAdministratorRole,
   director: directorRole,
   'director-dti': directorRole,
   'director-dsa': directorRole,

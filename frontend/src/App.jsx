@@ -25,6 +25,7 @@ import { DocumentForm } from './components/DocumentForm'
 import { loadPersonalAttention, personalAttentionKey, personalAttentionDocuments } from './utils/documentViews'
 import { NotificationsPage } from './pages/NotificationsPage'
 import { persistedDocumentNotifications, documentNotificationStorageKey, loadDocumentNotificationState, saveDocumentNotificationState } from './utils/documentNotifications'
+import { AdminGeneralPage } from './pages/AdminGeneralPage'
 
 /* eslint-disable react/prop-types */
 function getInitialAlfrescoDocuments() {
@@ -186,18 +187,28 @@ function ApplicationShell({ session, onLogout }) {
       ? [officeInboxFolders?.porConocimiento]
       : [officeInboxFolders?.porAtender, officeInboxFolders?.porConocimiento]
     : [session.userInboxNodeId || '']
+  const recipientFolderIds = isAssignmentUser ? [session.userInboxNodeId || ''] : inboxFolderIds
   const inboxFolderKinds = isDirector || isUnitHead ? ['por-atender', 'por-conocimiento'] : ['personal']
   const institutionalInbox = useAlfrescoInbox({
-    active: canReadAlfresco && !isAssignmentUser && ((!isDirector && !isUnitHead) || Boolean(officeInboxFolders)),
-    allowed: canReadAlfresco && !isAssignmentUser,
-    folderIds: inboxFolderIds,
-    folderKinds: inboxFolderKinds,
+    active: canReadAlfresco && (isAssignmentUser ? Boolean(session.userInboxNodeId) : ((!isDirector && !isUnitHead) || Boolean(officeInboxFolders))),
+    allowed: canReadAlfresco && (!isAssignmentUser || Boolean(session.userInboxNodeId)),
+    folderIds: recipientFolderIds,
+    folderKinds: isAssignmentUser ? ['personal'] : inboxFolderKinds,
     loadAssignments,
     refreshKey: activePanel,
+    userId: currentOffice.userId,
   })
   const assignmentInbox = useAssignmentInbox({ active: isAssignmentUser, allowed: canReadAlfresco, refreshKey: activePanel })
   const emittedInbox = useEmittedInbox({ active: isDirector || isUnitHead || isSpecialist, allowed: canReadAlfresco, refreshKey: activePanel, scopeKey: `${currentOffice.userId}:${session.dependency}` })
-  const inbox = isAssignmentUser ? assignmentInbox : institutionalInbox
+  const inbox = isAssignmentUser ? {
+    ...assignmentInbox,
+    documents: [...new Map([...assignmentInbox.documents, ...institutionalInbox.documents].map((document) => [document.id, document])).values()],
+    loading: assignmentInbox.loading || institutionalInbox.loading,
+    refreshing: assignmentInbox.refreshing || institutionalInbox.refreshing,
+    error: assignmentInbox.error || institutionalInbox.error,
+    lastUpdated: assignmentInbox.lastUpdated || institutionalInbox.lastUpdated,
+    refresh: () => { assignmentInbox.refresh(); institutionalInbox.refresh() },
+  } : institutionalInbox
   const receivedDocuments = inbox.documents
   const visibleNotifications = canReadAlfresco && !inbox.loading && !inbox.refreshing && !inbox.error && inbox.lastUpdated
     ? persistedDocumentNotifications(inbox.documents,
@@ -301,6 +312,11 @@ function ApplicationShell({ session, onLogout }) {
           documentType: documentData.documentType, documentPeriod: documentData.documentPeriod, priority: documentData.priority,
           recipientDependency: documentData.recipientDependencyId,
           receiptCategory: documentData.receiptCategory,
+          recipientUserId: documentData.recipientUserId,
+          recipientRole: documentData.recipientRole,
+          recipientUnitId: documentData.recipientUnitId,
+          specificRecipientUserId: documentData.specificRecipientUserId,
+          deliveryMode: documentData.deliveryMode,
         }, session.csrfToken)
         entry = delivery.emittedEntry
       } else {
@@ -397,6 +413,9 @@ function App() {
   if (session === undefined || authStatus === undefined) return <main className="login-page"><p>Comprobando sesión...</p></main>
   if (session === null) return <LoginPage basicAuthEnabled={authStatus.basicAuthEnabled} onAuthenticated={setSession} />
   const dashboardRoleId = getDashboardRoleId(session)
+  if (dashboardRoleId === 'admin-general') {
+    return <AdminGeneralPage session={session} onLogout={() => logout(session).then(() => setSession(null))} />
+  }
   if (!dashboardRoleId || !roleDefinitions[dashboardRoleId] || !rolePages[dashboardRoleId]) {
     const accessMessage = session.authorizationStatus === 'ambiguous'
       ? 'Tu cuenta coincide con más de una función o dependencia. Solicita revisar sus grupos institucionales.'

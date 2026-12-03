@@ -246,7 +246,8 @@ export async function getRecipientDependencies() {
   const result = await hierarchyRequest('/api/documents/recipient-directory')
   if (result.source !== 'institutional-configuration' || !Array.isArray(result.dependencies) ||
       new Set(result.dependencies.map(item => item.id)).size !== result.dependencies.length ||
-      result.dependencies.some(item => typeof item.id !== 'string' || typeof item.name !== 'string' || item.consultable !== true)) {
+      result.dependencies.some(item => typeof item.id !== 'string' || typeof item.name !== 'string' || item.consultable !== true ||
+        typeof item.currentEmissionFlowSupportsReception !== 'boolean')) {
     throw new Error('El catálogo autorizado de dependencias no es válido.')
   }
   return result.dependencies
@@ -700,7 +701,8 @@ export async function getNodePermissions(nodeId) {
 export async function emitOfficialDocument(file, fields, csrfToken) {
   const form = new FormData()
   form.set('filedata', file, file.name)
-  for (const key of ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory']) form.set(key, fields[key] || '')
+  for (const key of ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory',
+    'recipientUserId', 'recipientRole', 'recipientUnitId', 'specificRecipientUserId', 'deliveryMode']) form.set(key, fields[key] || '')
   let response
   try { response = await apiFetch('/api/documents/official-emissions', { method: 'POST', credentials: 'include', headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken }, body: form }) }
   catch { const error = new Error('No se pudo confirmar la emision. Conserva la misma clave y PDF para conciliar antes de reintentar.'); error.uncertain = true; throw error }
@@ -708,6 +710,20 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
   if (!response.ok) {
     const messages = {
       OFFICIAL_EMISSION_WRITES_DISABLED: 'La emision oficial esta deshabilitada hasta completar las validaciones del piloto.',
+      OFFICIAL_RECIPIENT_SELECTION_REQUIRED: 'Selecciona una persona autorizada de la oficina elegida.',
+      OFFICIAL_RECIPIENT_SELECTION_INVALID: 'Los datos del destinatario no coinciden con las selecciones permitidas.',
+      OFFICIAL_RECIPIENT_DIRECTORY_UNAVAILABLE: 'No se pudo validar la estructura vigente de la oficina destinataria. No se emitió el documento.',
+      OFFICIAL_RECIPIENT_NOT_ALLOWED: 'La persona seleccionada no pertenece a la oficina autorizada o no puede recibir documentos.',
+      OFFICIAL_RECIPIENT_HIERARCHY_MISMATCH: 'La unidad del destinatario no coincide con su asignación vigente.',
+      OFFICIAL_SPECIFIC_RECIPIENT_NOT_ALLOWED: 'El especialista no pertenece a la estructura del destinatario principal.',
+      OFFICIAL_RECIPIENT_INBOX_NOT_CONFIGURED: 'No se ha configurado la bandeja personal del destinatario seleccionado.',
+      OFFICIAL_RECIPIENT_INBOX_READ_REQUIRED: 'Alfresco no confirma que el destinatario pueda leer su bandeja personal.',
+      OFFICIAL_RECIPIENT_MODEL_REQUIRED: 'El modelo existente gd:tramite/gd:asignaciones no está disponible para registrar la entrega.',
+      OFFICIAL_RECIPIENT_METADATA_UPDATE_FORBIDDEN: 'Alfresco no permite registrar los datos de entrega en el documento emitido.',
+      OFFICIAL_RECIPIENT_METADATA_VERIFY_FAILED: 'No se pudo verificar la persistencia de los destinatarios en Alfresco.',
+      OFFICIAL_RECIPIENT_METADATA_CONFLICT: 'Los metadatos de destinatario ya existen con otros datos. Se requiere revisión antes de reintentar.',
+      OFFICIAL_RECIPIENT_METADATA_SIZE_LIMIT: 'El registro documental alcanzó el límite de tamaño permitido.',
+      OFFICIAL_DELIVERY_MODE_MISMATCH: 'La modalidad de emisión no coincide con las dependencias verificadas.',
       OFFICIAL_RECIPIENT_READ_CONFIGURATION_REQUIRED: 'La configuracion documental no permite compartir este PDF sin cambiar permisos. No se ha emitido.',
       OFFICIAL_RECIPIENT_NODE_READ_REQUIRED: 'El PDF ya está registrado en Emitidos. Falta autorizar la lectura del destinatario sobre ese nodo; conserva el UUID y la misma clave para conciliar, sin volver a emitir.',
       OFFICIAL_NUMBER_RECONCILIATION_REQUIRED: 'Existen documentos incompatibles pendientes de conciliacion administrativa.',

@@ -6,6 +6,18 @@ export function nodeToDocument(node) {
   const rawNumber = properties['gd:numero']
   const validNumber = typeof rawNumber === 'string' && /^[1-9][0-9]*$/.test(rawNumber) && Number.isSafeInteger(Number(rawNumber))
   const identity = documentIdentity(node)
+  let officialDeliveries = []
+  const rawAssignments = properties['gd:asignaciones']
+  if (typeof rawAssignments === 'string' && rawAssignments.length <= 256 * 1024) {
+    try {
+      const envelope = JSON.parse(rawAssignments)
+      if (envelope?.schemaVersion === 1 && envelope.documentId === node.id && Array.isArray(envelope.officialEmissions)) {
+        officialDeliveries = envelope.officialEmissions.filter((item) => item && item.state === 'EMITIDA' &&
+          typeof item.requestKey === 'string' && item.recipient && typeof item.recipient.userId === 'string')
+      }
+    } catch { /* An invalid optional delivery envelope does not make document metadata trusted. */ }
+  }
+  const officialDelivery = officialDeliveries.at(-1) || null
   return {
     id: node.id,
     subject: properties['cm:title'] || node.name,
@@ -27,11 +39,13 @@ export function nodeToDocument(node) {
     prioritySource: 'not-recorded',
     emittedOrigin: node.emittedOrigin || null,
     contentWarning: node.contentWarning || null,
-    recipientName: properties['gd:destinatario'] || '',
+    recipientName: officialDelivery?.specificRecipient?.displayName || officialDelivery?.recipient?.displayName || properties['gd:destinatario'] || '',
     recipientDependencyId: properties['gd:dependenciaDestino'] || '',
+    unitName: officialDelivery?.specificRecipient?.unitName || officialDelivery?.recipient?.unitName || '',
+    specialistName: officialDelivery?.specificRecipient?.displayName || '',
+    officialDeliveries,
+    officialDelivery,
     emissionDate: properties['gd:fechaDocumento'] || '',
-    unitName: '',
-    specialistName: '',
     attachmentName: node.name,
     createdAt: node.createdAt,
     status: properties['gd:estado'] || null,
@@ -39,4 +53,13 @@ export function nodeToDocument(node) {
     mimeType: content.mimeType || '',
     sizeInBytes: content.sizeInBytes || 0,
   }
+}
+
+export function restrictDocumentToInboxRecipient(document, userId) {
+  const deliveries = document.officialDeliveries
+  if (!Array.isArray(deliveries) || !deliveries.length) return document
+  const addressed = deliveries.filter((delivery) =>
+    delivery.recipient?.userId === userId || delivery.specificRecipient?.userId === userId)
+  if (!addressed.length) return null
+  return { ...document, officialDeliveries: undefined, officialDelivery: addressed.at(-1) }
 }

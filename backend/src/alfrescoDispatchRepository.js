@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { buildAlfrescoUrl } from './alfrescoClient.js'
-import { createDocumentQueue } from './documentQueue.js'
+import { documentMutationQueue } from './documentQueue.js'
 import { assertTrialInput, verifyTrialInstitution, verifyTrialStage } from './documentWriteTrial.js'
 import { pilotLeaseIsHeld } from './dispatchPilot.js'
 import { verifyPilotDocumentScope, verifyAttentionDocumentScope, belongsToFolder } from './dispatchPilotScope.js'
@@ -146,7 +146,7 @@ export function projections(envelope) {
 export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args) => globalThis.fetch(...args), { readResponseTimes = responseTimesDefaults, trialTransport } = {}) {
   const trial = settings.documentWriteTrial
   let trialWriteUncertain = false
-  const withDocument = createDocumentQueue()
+  const withDocument = documentMutationQueue
   const pilot = () => settings.dispatchPilot || {}
   const serviceAuthorization = () => {
     const service = settings.distributionService

@@ -112,5 +112,31 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
     return candidates
   }
 
-  return { listCandidates, validateAssignmentCandidate, getConfiguredGroupsForPerson }
+  async function listDependencyCatalog() {
+    return Promise.all(Object.entries(dependencies).map(async ([code, configured]) => {
+      const ids = Array.isArray(configured) ? configured : [configured]
+      const groups = await Promise.all(ids.map((id) => service.getGroupDetails(id)))
+      return { id: code, acronym: code, name: groups.map((group) => group.displayName || group.id).join(' / ') }
+    }))
+  }
+
+  async function listDependencyMembers(dependency) {
+    const code = String(dependency || '').toUpperCase()
+    const mapped = dependencies[code]
+    if (!mapped) throw failure('HIERARCHY_DEPENDENCY_GROUP_NOT_CONFIGURED', 503)
+    const groupIdsForOffice = new Set(Array.isArray(mapped) ? mapped : [mapped])
+    const memberships = await loadMemberships()
+    const result = []
+    const ids = [...memberships.entries()].filter(([, userGroups]) => [...userGroups].some(groupId => groupIdsForOffice.has(groupId))).map(([id]) => id)
+    for (const id of ids.sort((a, b) => a.localeCompare(b))) {
+      const person = await service.getPerson(id)
+      if (person.id !== id || person.enabled !== true || isServiceIdentity(settings, id)) continue
+      const role = resolveRole([...(memberships.get(id) || [])], mappings, id)
+      result.push({ id, displayName: person.displayName || id,
+        functionalRole: role.authorizationStatus === 'active' && role.dependency === code.toLowerCase() ? role.functionalRole : null })
+    }
+    return result
+  }
+
+  return { listCandidates, listDependencyCatalog, listDependencyMembers, validateAssignmentCandidate, getConfiguredGroupsForPerson }
 }

@@ -15,6 +15,8 @@ export function officialFixture(t) {
     officeInboxNodeIds: { DTI: { emitidos: 'DTI-emitted', porAtender: 'DTI-attention', porConocimiento: 'DTI-knowledge' },
       DSA: { emitidos: 'DSA-emitted', porAtender: 'DSA-attention', porConocimiento: 'DSA-knowledge' } },
     officeGroupIds: { DTI: 'GROUP_DTI', DSA: 'GROUP_DSA' },
+    userInboxNodeIds: { 'director-DTI': 'DTI-director-inbox', 'director-DSA': 'DSA-director-inbox',
+      'head-DTI': 'DTI-head-inbox', 'head-DSA': 'DSA-head-inbox', 'specialist-DTI': 'DTI-specialist-inbox', 'specialist-DSA': 'DSA-specialist-inbox' },
     officialEmission: { writesEnabled: true, expectedTarget: 'https://official.invalid', acknowledgement: officialEmissionAck,
       reconciliationPath: path.join(directory, 'reconciliation.json'), leasePath: path.join(directory, 'official.lock') },
   }
@@ -35,6 +37,13 @@ export function officialFixture(t) {
       inherited: ['DTI', 'DSA'].map((d) => ({ authorityId: `GROUP_${d}`, name: 'Consumer', accessStatus: 'ALLOWED' })) } })
     children.set(id, [])
   }
+  for (const [userId, id] of Object.entries(settings.userInboxNodeIds)) {
+    const dependency = userId.endsWith('DTI') ? 'DTI' : 'DSA'
+    nodes.set(id, { id, isFolder: true, allowableOperations: ['create'], permissions: { isInheritanceEnabled: false,
+      locallySet: [{ authorityId: userId, name: 'Consumer', accessStatus: 'ALLOWED' }] } })
+    children.set(id, [])
+    nodes.get(id).officeDependency = dependency
+  }
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const fetch = async (url, options = {}) => {
     const parsed = new URL(url)
@@ -51,6 +60,7 @@ export function officialFixture(t) {
       ...['gd:dependenciaOrigen','gd:dependenciaDestino','gd:remitente','gd:destinatario','gd:fechaDocumento'].map((name) => [name, 'd:text']), ['gd:numero', 'd:text'], ['gd:codigoDocumental', 'd:text'], ['gd:cicloDocumental', 'd:int'], ['gd:identidadEmision', 'd:text'],
     ].map(([name, dataType]) => [name, { dataType, multiValued: false }])) })
     if (parsed.pathname === '/alfresco/service/api/classes/gd_clasificacion') return json({ properties: { 'gd:tipoDocumental': { dataType: 'd:text', multiValued: false } } })
+    if (parsed.pathname === '/alfresco/service/api/classes/gd_tramite') return json({ properties: { 'gd:asignaciones': { dataType: 'd:text', multiValued: false } } })
     const match = parsed.pathname.match(/\/nodes\/([^/]+)(?:\/(.*))?$/)
     if (!match) return json({}, 404)
     const id = decodeURIComponent(match[1]), action = match[2]
@@ -69,6 +79,13 @@ export function officialFixture(t) {
       if (!value) return json({}, 404)
       if (value.isFolder && conditions.noRecipientRead) return json({ entry: { ...value, permissions: { isInheritanceEnabled: true, inherited: [] } } })
       return json({ entry: value })
+    }
+    if (method === 'PUT' && !action) {
+      const body = JSON.parse(options.body)
+      if (!nodes.get(id)?.isFile || typeof body.properties?.['gd:asignaciones'] !== 'string' || !body.aspectNames?.includes('gd:tramite')) throw new Error('invalid official-recipient metadata update')
+      nodes.get(id).properties['gd:asignaciones'] = body.properties['gd:asignaciones']
+      nodes.get(id).aspectNames = body.aspectNames
+      return json({ entry: nodes.get(id) })
     }
     if (method === 'POST' && action === 'children') {
       if (conditions.createDenied) return json({}, 403)
@@ -99,20 +116,35 @@ export function officialFixture(t) {
     return json({}, 405)
   }
   function assertSafe(method, pathname) {
-    if (['PUT', 'DELETE', 'PATCH'].includes(method)) throw new Error('forbidden mutation in official flow')
+    if (['DELETE', 'PATCH'].includes(method)) throw new Error('forbidden mutation in official flow')
+    if (method === 'PUT' && !/^\/alfresco\/api\/-default-\/public\/alfresco\/versions\/1\/nodes\/pdf-[0-9]+$/.test(pathname)) throw new Error('unexpected metadata mutation')
     if (method === 'POST' && !/\/(children|secondary-children)$/.test(pathname)) throw new Error('unexpected mutation')
   }
   const clock = { now: new Date('2026-11-18T12:00:00Z') }
   const cleanupTasks = []
-  let service = createOfficialEmissionService(settings, fetch, () => clock.now)
+  const readRecipientDirectory = async (session, dependency) => {
+    const code = dependency.toUpperCase()
+    return {
+      principals: [
+        { id: `director-${code}`, role: 'direccion', dependency: code, deliveryAvailable: true, unit: null },
+        { id: `head-${code}`, role: 'jefe-unidad', dependency: code, deliveryAvailable: true,
+          unit: { id: `unit-${code}`, name: `Unidad ${code}` } },
+      ],
+      specialists: [{ id: `specialist-${code}`, role: 'especialista', dependency: code, deliveryAvailable: true,
+        unit: { id: `unit-${code}`, name: `Unidad ${code}` }, supervisor: { id: `head-${code}` } }],
+    }
+  }
+  let service = createOfficialEmissionService(settings, fetch, () => clock.now, { readRecipientDirectory })
   const session = (dep = 'DSA', actorId = `director-${dep}`) => ({ alfresco: { id: actorId }, authorization: `actor:${dep}|${actorId}`, dependency: dep,
     functionalRole: 'direccion', authorizationStatus: 'active', capabilities: ['documents:read', 'documents:write'] })
   const input = (key = 'request-1', dep = 'DSA') => ({ requestKey: key, title: 'Test title', description: 'Test description',
-    documentType: 'OFICIO', documentPeriod: '2026 - II', priority: 'Normal', recipientDependency: dep === 'DSA' ? 'DTI' : 'DSA', receiptCategory: 'por-atender', file: Buffer.from('%PDF-1.7\nTest fixture') })
+    documentType: 'OFICIO', documentPeriod: '2026 - II', priority: 'Normal', recipientDependency: dep === 'DSA' ? 'DTI' : 'DSA', receiptCategory: 'por-atender',
+    recipientUserId: `director-${dep === 'DSA' ? 'DTI' : 'DSA'}`, recipientRole: 'direccion', recipientUnitId: '', specificRecipientUserId: '', deliveryMode: 'INTER_OFFICE',
+    file: Buffer.from('%PDF-1.7\nTest fixture') })
   t.after(async () => { for (const task of cleanupTasks) await task(); service.release(); fs.rmSync(directory, { recursive: true, force: true }) })
   return { settings, manifest, writeManifest, nodes, children, calls, conditions, clock, session, input, fetch,
     beforeCleanup(task) { cleanupTasks.push(task) },
     get service() { return service },
-    restart() { service.release(); service = createOfficialEmissionService(settings, fetch, () => clock.now); return service },
+    restart() { service.release(); service = createOfficialEmissionService(settings, fetch, () => clock.now, { readRecipientDirectory }); return service },
   }
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listNodeChildren } from '../api/alfresco'
 import { refreshInboxSources } from '../utils/refreshInbox'
+import { restrictDocumentToInboxRecipient } from '../utils/documentMapping'
 
 const initialState = { documents: [], loading: false, refreshing: false, error: '', lastUpdated: null }
 
@@ -23,7 +24,7 @@ function getSafeLoadError(error) {
   return 'No se pudo conectar con Alfresco DEV. Revisa el proxy local y la configuración de la API.'
 }
 
-export function useAlfrescoInbox({ active, allowed, folderId, folderIds = folderId ? [folderId] : [], folderKinds = [], loadAssignments, refreshKey }) {
+export function useAlfrescoInbox({ active, allowed, folderId, folderIds = folderId ? [folderId] : [], folderKinds = [], loadAssignments, refreshKey, userId = '' }) {
   const [state, setState] = useState(initialState)
   const refreshRef = useRef(null)
   const folderKey = JSON.stringify(folderIds
@@ -56,7 +57,13 @@ export function useAlfrescoInbox({ active, allowed, folderId, folderIds = folder
         if (cancelled) return
         const documentsById = new Map()
         for (const result of folderResults) {
-          for (const document of result.documents.filter(isPdfCandidate)) {
+          for (const sourceDocument of result.documents.filter(isPdfCandidate)) {
+            const document = result.kind === 'personal'
+              ? restrictDocumentToInboxRecipient(sourceDocument, userId)
+              : sourceDocument.officialDeliveries?.length
+                ? { ...sourceDocument, officialDeliveries: undefined, officialDelivery: sourceDocument.officialDeliveries.at(-1) }
+                : sourceDocument
+            if (!document) continue
             const existing = documentsById.get(document.id)
             if (existing) {
               if (!existing.inboxKinds.includes(result.kind)) existing.inboxKinds.push(result.kind)
@@ -103,7 +110,7 @@ export function useAlfrescoInbox({ active, allowed, folderId, folderIds = folder
       window.removeEventListener('uac:alfresco-document-created', refreshAfterSend)
       refreshRef.current = null
     }
-  }, [active, allowed, folderKey, loadAssignments])
+  }, [active, allowed, folderKey, loadAssignments, userId])
   useEffect(() => {
     if (previousPage.current.refreshKey !== refreshKey && previousPage.current.folderKey === folderKey) refreshRef.current?.(false)
     previousPage.current = { refreshKey, folderKey }

@@ -6,8 +6,8 @@ function complete(roleId = 'director-dti') {
   return {
     fields: { documentType: 'Oficio', documentPeriod: '2026 - II', priority: 'Alta', subject: 'Prueba', description: 'Documento de prueba' },
     issuer: { roleId, dependencyId: 'DTI', issuerCode: 'DTI' },
-    dependency: { id: 'dsa', available: true }, unit: { id: 'dsa-direccion' },
-    position: { id: 'dsa-puesto-direccion', available: true },
+    dependency: { id: 'DSA', available: true, currentEmissionFlowSupportsReception: true }, unit: { id: 'dsa-direccion' },
+    position: { id: 'dsa-puesto-direccion', available: true }, recipient: { id: 'director-dsa', role: 'direccion', deliveryAvailable: true }, officialEmission: true,
     counter: { next: '0001' }, counterError: '', mainDocument: { name: 'oficio.pdf' },
   }
 }
@@ -22,21 +22,23 @@ test('an internal issuer configuration error is not reported as empty fields', (
   assert.match(getDocumentSubmissionError(input), /código de emisor/)
 })
 
-test('same-dependency delivery is identified explicitly regardless of letter case', () => {
+test('same-dependency formal delivery is permitted for internal office communications', () => {
   const input = complete()
-  input.dependency.id = 'dti'
-  assert.match(getDocumentSubmissionError(input), /distinta de la emisora/)
+  input.dependency.id = 'DTI'
+  assert.equal(getDocumentSubmissionError(input), '')
 })
 
 test('an individually addressed submission requires the configured recipient inbox', () => {
   const input = complete('jefe-unidad-dti')
-  assert.match(getDocumentSubmissionError(input), /bandeja configurada/)
-  input.recipient = { inboxNodeId: 'recipient-folder' }
+  input.recipient.deliveryAvailable = false
+  assert.match(getDocumentSubmissionError(input), /bandeja personal configurada/)
+  input.recipient.deliveryAvailable = true
   assert.equal(getDocumentSubmissionError(input), '')
 })
 
-test('generic creation requires type but never forces unsupported period or documentary priority', () => {
+test('a non-official generic submission requires its legacy recipient but never forces unsupported period or priority', () => {
   const input = complete('jefe-unidad-dsa')
+  input.officialEmission = false
   input.recipient = { inboxNodeId: 'recipient-folder' }
   input.fields.documentPeriod = ''; input.fields.priority = ''; input.issuer.issuerCode = ''
   assert.equal(getDocumentSubmissionError(input), '')
@@ -56,7 +58,8 @@ for (const role of ['director-dti', 'jefe-unidad-dti', 'especialista-dti']) test
   const i = complete(role); i.officialEmission = true; delete i.dependency; delete i.recipient
   assert.equal(getDocumentSubmissionError(i), '')
 })
-test('own emission never treats an empty destination as distribution authority', () => {
-  const i = complete('especialista-dti'); i.officialEmission = true
-  assert.match(getDocumentSubmissionError(i), /circuito institucional autorizado/)
+test('a selected office requires an explicit primary addressee', () => {
+  const i = complete('especialista-dti')
+  i.recipient = null
+  assert.match(getDocumentSubmissionError(i), /destinatario principal/)
 })

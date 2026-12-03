@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 
 /* eslint-disable react/prop-types */
-export function SearchableSelect({ label, options, value, onChange, placeholder, required = false }) {
+export function SearchableSelect({ label, options, value, onChange, placeholder, required = false, disabled = false }) {
   const listId = useId()
   const [isOpen, setIsOpen] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
@@ -43,6 +43,7 @@ export function SearchableSelect({ label, options, value, onChange, placeholder,
         aria-label={label}
         aria-required={required}
         autoComplete="off"
+        disabled={disabled}
         id={`${listId}-input`}
         onBlur={() => { setIsOpen(false); setIsEditing(false); setQuery('') }}
         onChange={(event) => { setQuery(event.target.value); setIsEditing(true); setIsOpen(true); onChange('') }}
@@ -54,7 +55,7 @@ export function SearchableSelect({ label, options, value, onChange, placeholder,
         value={inputValue}
       />
       {isOpen && <div className="searchable-select__options" id={listId} role="listbox">
-        {filteredOptions.length === 0 ? <p className="searchable-select__empty">No se encontraron dependencias.</p> : filteredOptions.map((option) => (
+        {filteredOptions.length === 0 ? <p className="searchable-select__empty">No se encontraron opciones.</p> : filteredOptions.map((option) => (
           <button
             aria-disabled={option.disabled || undefined}
             aria-selected={option.id === value}

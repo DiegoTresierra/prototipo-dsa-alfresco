@@ -47,9 +47,18 @@ import { assertInterventionMutable } from './closedInterventionPolicy.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
 import { projectDispatchDeadlines } from './assignmentDeadline.js'
 import { listRecipientDependencies, readRecipientDirectory } from './recipientDirectory.js'
+import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession } from './adminGeneralAuthority.js'
+import { readAdminGeneralDirectory } from './adminGeneralDirectory.js'
+import { createAdminGeneralService } from './adminGeneralService.js'
+import { acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralWriteReady } from './adminGeneralPilot.js'
 
 const app = express()
 const trial = config.documentWriteTrial
+let releaseAdminGeneralLease = () => {}
+if (adminGeneralPilotConfigurationReady(config)) {
+  try { releaseAdminGeneralLease = acquireAdminGeneralPilotLease(config) }
+  catch (error) { console.warn('[admin-general-pilot] writes remain unavailable', { code: error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
+}
 const trialTransport = trial && documentTrialTransport(trial, config.alfrescoTarget, globalThis.fetch)
 if (trialTransport) {
   globalThis.fetch = trialTransport.read
@@ -163,7 +172,12 @@ const responseTimesService = createResponseTimesService({
   persistenceConfigurationInvalid: responseTimesPersistenceConfigured && !responseTimesAlfrescoReady,
   onPendingOperation: (operation) => setResponseTimesPilotPendingOperation(config, operation),
 })
-const officialEmissionService = createOfficialEmissionService(config)
+const officialEmissionService = createOfficialEmissionService(config, undefined, undefined, {
+  readRecipientDirectory: async (session, dependency) => {
+    const dependencyCatalog = await hierarchyDirectory.listDependencyCatalog()
+    return readRecipientDirectory({ dependency, session, settings: config, hierarchyReadService, directory: hierarchyDirectory, dependencyCatalog })
+  },
+})
 process.once('exit', officialEmissionService.release)
 const dispatchRepository = createDispatchRepository(config, undefined, {
   readResponseTimes: (dependency) => responseTimesService.read(dependency),
@@ -234,7 +248,7 @@ function publicSession(session) {
     provider: session.provider,
     user: session.user,
     alfresco: session.alfresco,
-    groups: session.groups,
+    groups: session.roleId === 'admin-general' ? [] : session.groups,
     dependency: session.dependency,
     unit: session.unit,
     userInboxNodeId: session.userInboxNodeId,
@@ -248,7 +262,7 @@ function publicSession(session) {
     documentWriteTrialActive: Boolean(trial),
     ...(trial && (dispatchWritesEnabled || attentionWritesEnabled) ? { writeTrialDocumentId: trial.documentId } : {}),
     officialWritesEnabled: officialWritesAvailable,
-    distributionDependencies: Object.keys(config.groupMappings.dependencies || {}).filter(key =>
+    distributionDependencies: session.roleId === 'admin-general' ? [] : Object.keys(config.groupMappings.dependencies || {}).filter(key =>
       ['DTI', 'DSA'].includes(key) && key !== session.dependency && config.officeGroupIds[key] &&
       config.officeInboxNodeIds[key]?.porAtender),
     institutionalDocumentCode: session.functionalRole === 'direccion' && session.authorizationStatus === 'active' ? session.dependency : '',
@@ -279,7 +293,8 @@ async function createAlfrescoSession(provider, authentication, user) {
   if (authentication.identity?.enabled !== true || isServiceIdentity(config, authentication.identity.id)) {
     throw Object.assign(new Error('INSTITUTIONAL_IDENTITY_REJECTED'), { status: 403, category: 'authorization' })
   }
-  const role = resolveRole(authentication.groups, config.groupMappings, authentication.identity.id)
+  const role = await resolveAuthenticatedApplicationRole(config, authentication.identity, authentication.groups)
+  const adminGeneral = role.roleId === 'admin-general'
   const userId = authentication.identity.id
   return createSession({
     provider,
@@ -293,7 +308,7 @@ async function createAlfrescoSession(provider, authentication, user) {
     authorizationStatus: role.authorizationStatus,
     unit: null,
     userInboxNodeId: config.userInboxNodeIds?.[userId] || '',
-    capabilities: role.roleId ? ['documents:read', 'documents:write'] : [],
+    capabilities: adminGeneral ? ['admin:general'] : role.roleId ? ['documents:read', 'documents:write'] : [],
     authorization: authentication.authorization,
     ticket: authentication.ticket,
     accessToken: authentication.accessToken,
@@ -302,10 +317,47 @@ async function createAlfrescoSession(provider, authentication, user) {
   })
 }
 
+async function requireAdminGeneral(request, response, next) {
+  try {
+    await revalidateAdminGeneralSession(config, request.session)
+    return next()
+  } catch (error) {
+    return response.status(error.status || 403).json({ error: error.code || 'ADMIN_GENERAL_FORBIDDEN' })
+  }
+}
+
+function requireAdminGeneralWrite(request, response, next) {
+  if (!adminGeneralWriteReady(config)) return response.status(503).json({ error: 'ADMIN_GENERAL_WRITES_NOT_READY' })
+  return next()
+}
+
+function adminGeneralServiceFor(request) {
+  return createAdminGeneralService({ settings: config, authorization: request.session.authorization,
+    writesReady: adminGeneralWriteReady(config) })
+}
+
 async function getConfiguredRecipients(_session, { requireInbox = true } = {}) {
   const { recipients } = await loadInstitutionalDirectory(config)
   return recipients.map((recipient) => ({ ...recipient, inboxNodeId: config.userInboxNodeIds?.[recipient.id] || '' }))
     .filter((recipient) => !requireInbox || recipient.inboxNodeId)
+}
+
+async function loadRecipientDependencyCatalog() {
+  const configured = await hierarchyDirectory.listDependencyCatalog()
+  if (!config.adminGeneral?.officesContainerNodeId || !config.hierarchyService?.username || !config.hierarchyService?.password) return configured
+  const authorization = `Basic ${Buffer.from(`${config.hierarchyService.username}:${config.hierarchyService.password}`).toString('base64')}`
+  const persisted = await createAdminGeneralService({ settings: config, authorization }).listOffices()
+  const byCode = new Map(configured.map(office => [String(office.id).toUpperCase(), office]))
+  for (const office of persisted) {
+    const code = office.codigoOficina.toUpperCase()
+    const dependencyGroups = config.groupMappings.dependencies?.[code]
+    const mappedGroups = (Array.isArray(dependencyGroups) ? dependencyGroups : [dependencyGroups]).filter(Boolean)
+    const groupStillMatches = mappedGroups.includes(office.grupoOficina) && config.officeGroupIds?.[code] === office.grupoOficina
+    if (!groupStillMatches) continue
+    byCode.set(code, { id: code, acronym: office.siglaOficina, name: office.nombreOficina,
+      description: office.descripcionOficina || '', officeActive: office.oficinaActiva })
+  }
+  return [...byCode.values()]
 }
 
 function sessionFromRequest(request) {
@@ -448,6 +500,72 @@ app.get('/api/auth/me', (request, response) => {
   return response.json(publicSession(session))
 })
 
+app.get('/api/admin/general/capabilities', requireSession, requireAdminGeneral, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try { return response.json({ role: 'admin-general', capabilities: await adminGeneralServiceFor(request).capabilities() }) }
+  catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_CAPABILITIES_UNAVAILABLE' }) }
+})
+
+app.get('/api/admin/general/offices', requireSession, requireAdminGeneral, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  if (Object.keys(request.query).length) return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
+  try { return response.json({ offices: await adminGeneralServiceFor(request).listOffices() }) }
+  catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICES_UNAVAILABLE' }) }
+})
+
+app.get('/api/admin/general/offices/link-plan', requireSession, requireAdminGeneral, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  if (Object.keys(request.query).length) return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
+  try { return response.json({ plan: await adminGeneralServiceFor(request).planExistingOfficeLinks() }) }
+  catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_LINK_PLAN_UNAVAILABLE' }) }
+})
+
+app.get('/api/admin/general/audit', requireSession, requireAdminGeneral, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  if (Object.keys(request.query).length) return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
+  try { return response.json({ events: await adminGeneralServiceFor(request).listAudit() }) }
+  catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_AUDIT_UNAVAILABLE' }) }
+})
+
+app.post('/api/admin/general/offices', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try { return response.status(201).json({ office: await adminGeneralServiceFor(request).createOffice(request.body, request.session.alfresco.id) }) }
+  catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_CREATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+})
+
+app.post('/api/admin/general/offices/link-existing', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try {
+    return response.json({ offices: await adminGeneralServiceFor(request).linkExistingOffices(request.session.alfresco.id, request.body?.codes) })
+  } catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_LINK_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+})
+
+app.put('/api/admin/general/offices/:officeId', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try { return response.json({ office: await adminGeneralServiceFor(request).updateOffice(request.params.officeId, request.body, request.session.alfresco.id) }) }
+  catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_UPDATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+})
+
+app.get('/api/admin/general/directory', requireSession, requireAdminGeneral, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  if (Object.keys(request.query).some(key => key !== 'search') ||
+      typeof request.query.search === 'string' && request.query.search.length > 120) {
+    return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
+  }
+  try {
+    const persistedOffices = await adminGeneralServiceFor(request).listOffices()
+    const result = await readAdminGeneralDirectory({
+      directory: hierarchyDirectory,
+      hierarchyReadService,
+      persistedOffices,
+      search: request.query.search || '',
+    })
+    return response.json(result)
+  } catch (error) {
+    return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_DIRECTORY_UNAVAILABLE' })
+  }
+})
+
 app.get('/api/directory/recipients', requireSession, requireInstitutionalIdentity, async (request, response) => {
   if (request.session.authorizationStatus !== 'active') return response.status(403).json({ error: 'ROLE_NOT_CONFIGURED' })
   if (!Object.keys(config.groupMappings.dependencies || {}).length || !Object.keys(config.groupMappings.functions || {}).length) {
@@ -535,11 +653,12 @@ function requireDeliveryLock(request, response, next) {
 app.get('/api/documents/recipient-directory', requireSession, requireInstitutionalIdentity, async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try {
-    const dependencies = listRecipientDependencies(request.session, config)
+    const dependencyCatalog = await loadRecipientDependencyCatalog()
+    const dependencies = listRecipientDependencies(request.session, config, dependencyCatalog)
     const dependency = request.query.dependency
     if (!dependency) return response.json({ source: 'institutional-configuration', dependencies })
     const result = await readRecipientDirectory({ dependency, session: request.session, settings: config,
-      hierarchyReadService, directory: hierarchyDirectory })
+      hierarchyReadService, directory: hierarchyDirectory, dependencyCatalog })
     return response.json(result)
   } catch (error) {
     const status = error.status || 503
@@ -1353,7 +1472,8 @@ app.post('/api/documents/official-emissions', requireSession, requireCsrf, async
     let form
     try { form = await new Response(body, { headers: { 'Content-Type': request.get('content-type') || '' } }).formData() }
     catch { return response.status(400).json({ error: 'OFFICIAL_INVALID_REQUEST' }) }
-    const allowed = ['filedata', 'requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory']
+    const allowed = ['filedata', 'requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory',
+      'recipientUserId', 'recipientRole', 'recipientUnitId', 'specificRecipientUserId', 'deliveryMode']
     if ([...form.keys()].some((key) => !allowed.includes(key) || form.getAll(key).length !== 1)) return response.status(400).json({ error: 'OFFICIAL_INVALID_REQUEST' })
     const file = form.get('filedata')
     if (!file || typeof file.arrayBuffer !== 'function') return response.status(400).json({ error: 'PDF_UPLOAD_REQUIRED' })
@@ -1648,6 +1768,8 @@ export const server = app.listen(config.port, () => {
 })
 server.once('close', releasePilotLease)
 server.once('close', officialEmissionService.release)
-if (config.dispatchPersistence === 'alfresco' && (config.dispatchPilot.writesEnabled || config.dispatchPilot.attentionWritesEnabled)) {
+server.once('close', releaseAdminGeneralLease)
+process.once('exit', releaseAdminGeneralLease)
+if ((config.dispatchPersistence === 'alfresco' && (config.dispatchPilot.writesEnabled || config.dispatchPilot.attentionWritesEnabled)) || config.adminGeneral?.writesEnabled) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close(() => process.exit(0)))
 }

@@ -124,6 +124,17 @@ export const config = {
       ? process.env.ALFRESCO_DISTRIBUTION_SERVICE_PASSWORD || ''
       : process.env.ALFRESCO_DISTRIBUTION_PASSWORD || '',
   },
+  adminGeneral: {
+    officesContainerNodeId: process.env.ALFRESCO_OFFICES_PARENT_ID || '',
+    auditContainerNodeId: process.env.ALFRESCO_ADMIN_AUDIT_PARENT_ID || '',
+    pilotUserId: process.env.ADMIN_GENERAL_PILOT_USER_ID || '',
+    administratorsGroupId: process.env.ADMIN_GENERAL_ADMINISTRATORS_GROUP_ID || '',
+    writesEnabled: process.env.ADMIN_GENERAL_WRITES_ENABLED === 'true',
+    expectedTarget: process.env.ADMIN_GENERAL_PILOT_EXPECTED_TARGET || '',
+    acknowledgement: process.env.ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT || '',
+    noExternalWritersConfirmed: process.env.ADMIN_GENERAL_PILOT_NO_EXTERNAL_WRITERS_CONFIRMED === 'true',
+    leasePath: process.env.ADMIN_GENERAL_PILOT_LEASE_PATH || path.resolve(projectRoot, '..', '.admin-general-pilot.lock'),
+  },
   hierarchyService: {
     username: process.env.ALFRESCO_HIERARCHY_SERVICE_USERNAME || '',
     password: process.env.ALFRESCO_HIERARCHY_SERVICE_PASSWORD || '',

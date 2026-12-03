@@ -656,6 +656,7 @@ export function HierarchyManagementPage({ office, csrfToken }) {
     setHeadChangeEnabled(result.capabilities?.changeHeads === true)
     setSpecialistAssignmentEnabled(result.capabilities?.assignSpecialists === true)
     setSpecialistReassignmentEnabled(result.capabilities?.reassignSpecialists === true)
+    window.dispatchEvent(new Event('uac:hierarchy-changed'))
   }
 
   const loadOffice = useCallback(async (activeCheck = () => true) => {

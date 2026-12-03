@@ -27,7 +27,9 @@ test('Express official endpoint parses actual multipart, enforces CSRF/role and 
     const input = f.input('http-request')
     const form = new FormData()
     form.set('filedata', new Blob([input.file], { type: 'application/pdf' }), 'original.pdf')
-    for (const key of ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory']) form.set(key, input[key])
+    for (const key of ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority']) form.set(key, input[key])
+    for (const [key, value] of Object.entries({ recipientDependency: '', receiptCategory: '', recipientUserId: '', recipientRole: '',
+      recipientUnitId: '', specificRecipientUserId: '', deliveryMode: 'NO_RECIPIENT' })) form.set(key, value)
     if (extra) form.set(extra, 'forged')
     return form
   }
@@ -40,6 +42,7 @@ test('Express official endpoint parses actual multipart, enforces CSRF/role and 
   assert.equal(first.status, 201, JSON.stringify(await first.clone().json()))
   const result = await first.json()
   assert.equal(result.emittedEntry.properties['gd:numero'], '1')
+  assert.equal(result.distributed, false)
   const repeat = await realFetch(url, { method: 'POST', headers: authenticated, body: makeForm() })
   assert.equal(repeat.status, 201)
   assert.equal((await repeat.json()).emittedEntry.id, result.emittedEntry.id)
@@ -48,17 +51,5 @@ test('Express official endpoint parses actual multipart, enforces CSRF/role and 
   assert.equal(legacy.status, 403)
   assert.equal((await legacy.json()).error, 'OFFICIAL_EMISSION_ENDPOINT_REQUIRED')
   assert.ok(f.calls.every((call) => !['PUT', 'PATCH', 'DELETE'].includes(call.method)))
-  f.conditions.noNodeRecipientRead = true
-  const partialForm = () => { const form = makeForm(); form.set('requestKey', 'partial-node-read'); return form }
-  const partial = await realFetch(url, { method: 'POST', headers: authenticated, body: partialForm() })
-  assert.equal(partial.status, 409)
-  const problem = await partial.json()
-  assert.equal(problem.error, 'OFFICIAL_RECIPIENT_NODE_READ_REQUIRED')
-  assert.equal(problem.emittedNodeId, 'pdf-2')
-  assert.equal(problem.uncertain, true)
-  f.nodes.get('pdf-2').permissions = { isInheritanceEnabled: true, locallySet: [{ authorityId: 'GROUP_DTI', name: 'Consumer', accessStatus: 'ALLOWED' }] }
-  const recovered = await realFetch(url, { method: 'POST', headers: authenticated, body: partialForm() })
-  assert.equal(recovered.status, 201)
-  assert.equal((await recovered.json()).emittedEntry.id, 'pdf-2')
-  assert.equal(f.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/children')).length, 2)
+  assert.equal(f.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/children')).length, 1)
 })

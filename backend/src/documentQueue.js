@@ -13,3 +13,8 @@ export function createDocumentQueue() {
     }
   }
 }
+
+// Shared by all in-process writers that update a document envelope. Pilot
+// leases still provide cross-process exclusivity; this queue prevents two
+// services in the same BFF from overwriting each other's envelope changes.
+export const documentMutationQueue = createDocumentQueue()
