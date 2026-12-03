@@ -1,5 +1,6 @@
+import { assertDocumentType } from './documentTypeCatalog.js'
+
 const allowed = new Set(['filedata', 'name', 'nodeType', 'cm:title', 'cm:description', 'documentType'])
-const documentTypes = new Map(['Oficio', 'Memorando', 'Informe', 'Solicitud', 'Carta'].map((type) => [type.toLowerCase(), type]))
 const fail = (code, status = 400) => Object.assign(new Error(code), { status })
 
 // Generic clients cannot set aspects, ACLs or institutional properties. Only the
@@ -21,6 +22,8 @@ export async function buildGenericPdfForm(body, contentType, { readClassificatio
   form.set('filedata', file, name)
   form.set('name', name)
   form.set('nodeType', 'cm:content')
+  form.set('overwrite', 'false')
+  form.set('autoRename', 'false')
   for (const key of ['cm:title', 'cm:description']) {
     if (!input.has(key)) continue
     const value = input.get(key)
@@ -29,12 +32,16 @@ export async function buildGenericPdfForm(body, contentType, { readClassificatio
   }
   if (input.has('documentType')) {
     const supplied = input.get('documentType')
-    const type = typeof supplied === 'string' ? documentTypes.get(supplied.trim().toLowerCase()) : null
-    if (!type) throw fail('GENERIC_DOCUMENT_TYPE_INVALID')
     const model = await readClassification?.()
-    const property = model?.properties?.['gd:tipoDocumental']
-    if (!property || property.dataType !== 'd:text' || property.multiValued !== false || property.protected === true) {
-      throw fail('GENERIC_DOCUMENT_TYPE_MODEL_REQUIRED', 503)
+    let type
+    try { type = assertDocumentType(model, supplied) }
+    catch (error) {
+      if (error.message === 'DOCUMENT_TYPE_REQUIRED' || error.message === 'DOCUMENT_TYPE_NOT_ALLOWED') {
+        throw fail('GENERIC_DOCUMENT_TYPE_INVALID')
+      }
+      if (error.message === 'DOCUMENT_TYPE_MODEL_REQUIRED') throw fail('GENERIC_DOCUMENT_TYPE_MODEL_REQUIRED', 503)
+      if (error.message.startsWith('DOCUMENT_TYPE_CATALOG_')) throw fail(error.message, 503)
+      throw error
     }
     form.set('aspectnames', JSON.stringify(['gd:clasificacion']))
     form.set('gd:tipoDocumental', type)

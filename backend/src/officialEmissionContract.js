@@ -23,6 +23,7 @@ export function assertEmissionModel(properties) {
 
 export function encodeEmissionMetadata(record) {
   if (typeof record?.documentCode !== 'string' || !record.documentCode.trim() || record.documentCode !== record.documentCode.trim() ||
+      typeof record.documentType !== 'string' || !record.documentType.trim() || record.documentType !== record.documentType.trim() ||
       !Number.isSafeInteger(record.cycle) || record.cycle < 1 || !Number.isSafeInteger(record.number) || record.number < 1 ||
       typeof record.actorId !== 'string' || !record.actorId || typeof record.requestKey !== 'string' || !record.requestKey ||
       !/^[a-f0-9]{64}$/.test(record.payloadHash || '')) throw fail()
@@ -44,6 +45,7 @@ export function decodeEmissionMetadata(node) {
   if (identity?.version !== 1) throw fail()
   const record = {
     documentId: node.id, documentCode: properties[proposedEmissionProperties.documentCode],
+    documentType: properties['gd:tipoDocumental'],
     cycle: properties[proposedEmissionProperties.cycle], number,
     actorId: identity.actorId, requestKey: identity.requestKey, payloadHash: identity.payloadHash,
   }

@@ -14,7 +14,12 @@ function roleIdFor(dependency, functionalRole) {
 
 export function resolveRole(groups = [], groupMappings = {}, userId = null) {
   const normalizedGroups = new Set(groups.filter((group) => typeof group === 'string'))
-  const dependencies = matchingKeys(normalizedGroups, groupMappings.dependencies)
+  const mappedDependencies = matchingKeys(normalizedGroups, groupMappings.dependencies)
+  const inheritedDependencies = [...normalizedGroups].flatMap((group) => {
+    const match = group.match(/^GROUP_GD_(DTI|DSA)_U_[A-Z0-9]+(?:[-_][A-Z0-9]+)*$/)
+    return match ? [match[1]] : []
+  })
+  const dependencies = [...new Set([...mappedDependencies, ...inheritedDependencies])]
   const functions = matchingKeys(normalizedGroups, groupMappings.functions)
   const hasOneDependency = dependencies.length === 1
   const hasOneFunction = functions.length === 1 && ['direccion', 'jefe-unidad', 'especialista'].includes(functions[0])

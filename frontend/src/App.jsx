@@ -22,6 +22,7 @@ import { useEmittedInbox } from './hooks/useEmittedInbox'
 import { ClosureInbox } from './components/ClosureInbox'
 import { getDashboardRoleId } from './auth/authorization'
 import { DocumentForm } from './components/DocumentForm'
+import { OfficialDrafts } from './components/OfficialDrafts'
 import { loadPersonalAttention, personalAttentionKey, personalAttentionDocuments } from './utils/documentViews'
 import { NotificationsPage } from './pages/NotificationsPage'
 import { persistedDocumentNotifications, documentNotificationStorageKey, loadDocumentNotificationState, saveDocumentNotificationState } from './utils/documentNotifications'
@@ -134,6 +135,7 @@ function ApplicationShell({ session, onLogout }) {
     roleId: session.roleId,
     distributionDependencies: session.distributionDependencies || [],
     officialWritesEnabled: session.officialWritesEnabled === true,
+    genericCreationAvailable: session.genericCreationAvailable === true,
     unitAcronym: unit?.acronym || unit?.code || '',
     unitName: unit?.name || '',
     issuerCode: session.institutionalDocumentCode || '',
@@ -320,7 +322,9 @@ function ApplicationShell({ session, onLogout }) {
       const warning = isDirector ? 'Prioridad documental y periodo academico no tienen propiedades verificadas; no se registran como metadatos oficiales.' : ''
       setAlfrescoDocuments((current) => [document, ...current.filter((item) => item.id !== document.id)])
       if (responseContext) {
-        try {
+        if (!session.canLinkOfficialResponse) {
+          setResponseNotice('Documento emitido. La vinculación está deshabilitada y el encargo conserva su estado.')
+        } else try {
           const linked = await linkAssignmentResponse({ ...responseContext, responseDocumentId: entry.id }, session.csrfToken)
           handleAttentionChanged(linked)
           setResponseNotice('Respuesta emitida y vinculada. La asignación sigue pendiente hasta que marques su atención.')
@@ -343,6 +347,7 @@ function ApplicationShell({ session, onLogout }) {
   const ActivePage = rolePages[getDashboardRoleId(session)]
   const attentionProps = { userId: currentOffice.userId, csrfToken: session.csrfToken,
     canReviewOwnAttention: session.canReviewOwnAttention === true,
+    canReviewProposals: isUnitHead,
     writeTrialDocumentId: session.writeTrialDocumentId,
     canAttend: session.canAttendAssignments === true, canLinkResponse: session.canLinkOfficialResponse === true, canIssueResponse: session.canIssueInstitutionalResponse === true,
     onAttentionChanged: handleAttentionChanged, onEmitResponse: handleEmitResponse }
@@ -364,11 +369,15 @@ function ApplicationShell({ session, onLogout }) {
         <main className="main-content">{responseNotice && <p className="form-message" role="status">{responseNotice}</p>}{activePanel === 'notificaciones'
           ? <NotificationsPage notifications={visibleNotifications} onViewDocument={handleViewNotification} />
           : activePanel === 'aprobar-cierres'
-          ? <ClosureInbox allowed={isDirector && canReadAlfresco} csrfToken={session.csrfToken} scopeKey={`${currentOffice.userId}:${session.dependency}`} />
-          : activePanel === 'documentos-enviados' && !isDirector
-          ? <DirectorPage key={activePanel} title="Emitidos" mode="sent" allowAlfresco={canReadAlfresco} inbox={emittedInbox} userId={currentOffice.userId} csrfToken={session.csrfToken} canLinkExisting={session.canLinkOfficialResponse === true} showClosure={false} />
+          ? <ClosureInbox actorId={currentOffice.userId} allowed={isDirector && canReadAlfresco} csrfToken={session.csrfToken} scopeKey={`${currentOffice.userId}:${session.dependency}`} />
+          : activePanel === 'documentos-enviados'
+          ? <DirectorPage key={activePanel} title="Emitidos" mode="sent" allowAlfresco={canReadAlfresco} inbox={emittedInbox} userId={currentOffice.userId}
+              csrfToken={session.csrfToken} canLinkExisting={session.canLinkOfficialResponse === true} showClosure={isDirector}
+              canDispatch={isDirector && canDispatchInternal} dispatchDirectory={dispatchDirectory} recipientRoles={recipientRoles}
+              recipients={recipients} recipientsError={recipientsError} recipientsLoading={recipientsLoading} onDispatch={handleDispatch}
+              writeTrialDocumentId={session.writeTrialDocumentId} />
           : activePanel === 'nuevo-documento'
-          ? <>{responseContext && <p className="form-message">Respuesta al documento {responseContext.documentId}. Emitir no marca la asignación como atendida.</p>}<DocumentForm allowAlfrescoUpload={canUploadDocuments} csrfToken={session.csrfToken} onSubmit={handleDocumentSubmit} panelLabel={`Panel ${role.label} · ${currentOffice.acronym}`} user={currentOffice} /></>
+          ? <>{session.officialDraftsAvailable && !responseContext && <OfficialDrafts writesEnabled={session.officialDraftWritesEnabled === true} formalizationEnabled={session.officialFormalizationEnabled === true} distributionDependencies={isDirector ? currentOffice.distributionDependencies : []} csrfToken={session.csrfToken} />}{responseContext && <p className="form-message">Respuesta al documento {responseContext.documentId}. Emitir no marca la asignación como atendida.</p>}<DocumentForm allowAlfrescoUpload={canUploadDocuments} directorDeliveryRetryAvailable={session.directorDeliveryRetryAvailable === true} csrfToken={session.csrfToken} onSubmit={handleDocumentSubmit} panelLabel={`Panel ${role.label} · ${currentOffice.acronym}`} user={currentOffice} /></>
           : isUnitHead && ['documentos-recibidos', 'derivaciones-enviadas'].includes(activePanel)
             ? <JefeUnidadPage key={activePanel} allowAlfresco={canReadAlfresco} description={activeItem.description} inbox={visibleInbox} title={activeItem.label} userId={currentOffice.userId} mode={activePanel === 'derivaciones-enviadas' ? 'sent' : 'received'} recipientRoles={recipientRoles} recipients={recipients} recipientsLoading={recipientsLoading} recipientsError={recipientsError} onDispatch={handleDispatch} {...attentionProps} />
           : isSpecialist && ['documentos-recibidos', 'mis-asignaciones'].includes(activePanel)

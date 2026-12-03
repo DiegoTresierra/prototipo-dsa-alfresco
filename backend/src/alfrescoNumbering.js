@@ -13,12 +13,14 @@ export function createInstitutionalEmissionReader({ folderId, get, modelProperti
     assertEmissionModel(modelProperties)
     return enumerateIssuedRecords({ rootIds: [folderId], get, decode: (node) => {
       const code = node.properties?.['gd:codigoDocumental']
+      const documentType = node.properties?.['gd:tipoDocumental']
       const cycle = node.properties?.['gd:cicloDocumental']
-      // Explicitly classified other sequences cannot consume this sequence's
-      // numbers. Unknown code/cycle still needs reconciliation, never guessing.
+      // Only fully classified records from other sequences can be excluded.
       const knownCode = typeof code === 'string' && code.trim() && code === code.trim()
-      if (knownCode && code !== scope.documentCode) return null
-      if (knownCode && Number.isSafeInteger(cycle) && cycle > 0 && cycle !== scope.cycle) return null
+      const knownType = typeof documentType === 'string' && documentType.trim() && documentType === documentType.trim()
+      const knownCycle = Number.isSafeInteger(cycle) && cycle > 0
+      if (knownCode && knownType && knownCycle &&
+          (code !== scope.documentCode || documentType !== scope.documentType || cycle !== scope.cycle)) return null
       return decode(node)
     } })
   }
@@ -29,7 +31,7 @@ export function createInstitutionalEmissionReader({ folderId, get, modelProperti
     async verify(expected) {
       assertEmissionModel(modelProperties)
       const record = decodeEmissionMetadata((await get(`/nodes/${encodeURIComponent(expected.documentId)}?include=properties`))?.entry)
-      for (const key of ['documentId', 'documentCode', 'cycle', 'number', 'actorId', 'requestKey', 'payloadHash']) {
+      for (const key of ['documentId', 'documentCode', 'documentType', 'cycle', 'number', 'actorId', 'requestKey', 'payloadHash']) {
         if (record[key] !== expected[key]) throw failure('NUMBERING_EMISSION_MISMATCH')
       }
       if (!(await all(expected)).some((item) => item.documentId === record.documentId)) throw failure('NUMBERING_WRITE_NOT_VISIBLE')
@@ -91,9 +93,23 @@ export async function enumerateIssuedRecords({ rootIds, get, decode }) {
 
 function validateRecord(record) {
   if (typeof record?.documentCode !== 'string' || !record.documentCode.trim() ||
+      typeof record?.documentType !== 'string' || !record.documentType.trim() ||
       !Number.isSafeInteger(record.cycle) || !Number.isSafeInteger(record.number) || record.number < 1) {
     throw failure('NUMBERING_INVALID_OFFICIAL_RECORD')
   }
+}
+
+function issuedNumbers(records, scope) {
+  const used = new Map()
+  let maximum = 0
+  for (const record of records) {
+    validateRecord(record)
+    if (record.documentCode !== scope.documentCode || record.documentType !== scope.documentType || record.cycle !== scope.cycle) continue
+    if (!record.documentId || (used.has(record.number) && used.get(record.number) !== record.documentId)) throw failure('NUMBERING_DUPLICATE_OFFICIAL_RECORD')
+    used.set(record.number, record.documentId)
+    maximum = Math.max(maximum, record.number)
+  }
+  return { used, maximum }
 }
 
 // Shared orchestration used by the controlled REST emitter. Adapter readiness
@@ -102,10 +118,10 @@ function validateRecord(record) {
 export function createAlfrescoNumberedIssuer(adapter) {
   const withSequence = createDocumentQueue()
   const uncertain = new Map()
-  return async ({ documentCode, requestKey, now = new Date(), payload }) => {
+  return async ({ documentCode, documentType, requestKey, now = new Date(), payload }) => {
     if (typeof requestKey !== 'string' || !requestKey.trim()) throw failure('NUMBERING_REQUEST_KEY_REQUIRED')
-    const scope = numberingScope(documentCode, now)
-    const key = JSON.stringify([scope.documentCode, scope.cycle])
+    const scope = numberingScope(documentCode, documentType, now)
+    const key = JSON.stringify([scope.documentType, scope.cycle, scope.documentCode])
     return withSequence(key, async () => {
       await adapter.assertReady(scope)
       // Durable reconciliation is REQUIRED even after a process restart. It must
@@ -113,45 +129,39 @@ export function createAlfrescoNumberedIssuer(adapter) {
       const result = await adapter.reconcile({ ...scope, requestKey, payload })
       if (result?.state === 'completed') {
         validateRecord(result.record)
-        if (result.record.documentCode !== scope.documentCode || result.record.cycle !== scope.cycle) throw failure('NUMBERING_RETRY_CONFLICT')
+        await adapter.pending?.check(scope, payload, result.record)
+        if (result.record.documentCode !== scope.documentCode || result.record.documentType !== scope.documentType ||
+            result.record.cycle !== scope.cycle) throw failure('NUMBERING_RETRY_CONFLICT')
         if (!result.record.documentId) throw failure('NUMBERING_INVALID_OFFICIAL_RECORD')
         await adapter.finalize?.(result.record, payload)
         await adapter.verify(result.record, payload)
-        const visible = await adapter.list(scope, payload)
-        if (!visible.some((record) => record.documentId === result.record.documentId && record.number === result.record.number &&
-            record.documentCode === scope.documentCode && record.cycle === scope.cycle)) throw failure('NUMBERING_WRITE_NOT_VISIBLE')
+        const { used } = issuedNumbers(await adapter.list(scope, payload), scope)
+        if (used.get(result.record.number) !== result.record.documentId) throw failure('NUMBERING_WRITE_NOT_VISIBLE')
+        await adapter.pending?.confirm(scope, payload, result.record)
         if (uncertain.get(key) === requestKey) uncertain.delete(key)
         return result.record
       }
       if (result?.state !== 'absent' || uncertain.has(key)) throw failure('NUMBERING_RESULT_UNCERTAIN')
-      const records = await adapter.list(scope, payload)
-      let maximum = 0
-      const used = new Map()
-      for (const record of records) {
-        validateRecord(record)
-        if (record.documentCode !== scope.documentCode || record.cycle !== scope.cycle) continue
-        if (!record.documentId || (used.has(record.number) && used.get(record.number) !== record.documentId)) throw failure('NUMBERING_DUPLICATE_OFFICIAL_RECORD')
-        used.set(record.number, record.documentId)
-        maximum = Math.max(maximum, record.number)
-      }
+      await adapter.pending?.check(scope, payload)
+      const { maximum } = issuedNumbers(await adapter.list(scope, payload), scope)
       if (!Number.isSafeInteger(maximum + 1)) throw failure('NUMBERING_SEQUENCE_EXHAUSTED')
       const allocation = { ...scope, requestKey, number: maximum + 1 }
-      // Adapter writes a durable attempt identity in Alfresco before an uncertain
-      // creation can be retried. There is no local counter or persistent ledger.
+      await adapter.pending?.begin(scope, payload, allocation)
       uncertain.set(key, requestKey)
       try {
         const emitted = await adapter.emit(allocation, payload)
         validateRecord(emitted)
-        if (!emitted.documentId || emitted.documentCode !== scope.documentCode || emitted.cycle !== scope.cycle || emitted.number !== allocation.number) {
+        if (!emitted.documentId || emitted.documentCode !== scope.documentCode || emitted.documentType !== scope.documentType ||
+            emitted.cycle !== scope.cycle || emitted.number !== allocation.number) {
           throw failure('NUMBERING_EMISSION_MISMATCH')
         }
         await adapter.finalize?.(emitted, payload)
         await adapter.verify(emitted, payload) // direct GET, not the creation response
         // Establish read-after-write visibility under the lock, including secondary
         // associations. Failure quarantines the sequence; never issue another number.
-        const visible = await adapter.list(scope, payload)
-        if (!visible.some((record) => record.documentId === emitted.documentId && record.documentCode === emitted.documentCode &&
-            record.cycle === emitted.cycle && record.number === emitted.number)) throw failure('NUMBERING_WRITE_NOT_VISIBLE')
+        const { used } = issuedNumbers(await adapter.list(scope, payload), scope)
+        if (used.get(emitted.number) !== emitted.documentId) throw failure('NUMBERING_WRITE_NOT_VISIBLE')
+        await adapter.pending?.confirm(scope, payload, emitted)
         uncertain.delete(key)
         return emitted
       } catch (cause) {

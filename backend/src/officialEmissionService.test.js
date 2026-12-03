@@ -4,6 +4,7 @@ import { officialFixture } from './testFixtures/officialEmission.js'
 import { legacyFingerprint, sha256 } from './emissionReconciliation.js'
 import { createOfficialEmissionService } from './officialEmissionService.js'
 import { numberingScope } from './numberingStore.js'
+import fs from 'node:fs'
 
 test('January boundaries use one clock reference and idempotent replays never read the current clock', async (t) => {
   const f = officialFixture(t)
@@ -26,7 +27,7 @@ test('January boundaries use one clock reference and idempotent replays never re
     assert.equal(reads, 1)
     assert.equal(properties['gd:fechaDocumento'], date)
     assert.equal(properties['gd:cicloDocumental'], cycle)
-    assert.equal(numberingScope('DSA', new Date(date + 'T12:00:00Z')).cycle, cycle)
+    assert.equal(numberingScope('DSA', 'Oficio', new Date(date + 'T12:00:00Z')).cycle, cycle)
     const repeat = await service.issue(f.session(), f.input(key))
     assert.equal(reads, 1, 'a replay must use its recorded temporal data')
     assert.equal(repeat.emittedEntry.id, first.emittedEntry.id)
@@ -49,6 +50,20 @@ test('official creation persists verified descriptive fields and replays retain 
   assert.equal(repeat.emittedEntry.id, first.emittedEntry.id)
   assert.equal(repeat.emittedEntry.properties['gd:fechaDocumento'], p['gd:fechaDocumento'])
   assert.deepEqual(first.metadataWarnings, ['DOCUMENT_PRIORITY_NOT_PERSISTED', 'ACADEMIC_PERIOD_NOT_PERSISTED'])
+})
+
+test('resolution issuance is limited to verified Direction membership', async (t) => {
+  for (const role of ['jefe-unidad', 'especialista']) {
+    const f = officialFixture(t)
+    f.conditions.actorRole = role
+    const actor = { ...f.session('DSA'), functionalRole: role }
+    await assert.rejects(f.service.issue(actor, { ...f.input(`resolution-${role}`), documentType: 'RESOLUCION' }),
+      /OFFICIAL_DOCUMENT_TYPE_AUTHORITY_REQUIRED/)
+    assert.equal(f.calls.filter(call => call.method === 'POST').length, 0)
+  }
+  const f = officialFixture(t)
+  const result = await f.service.issue(f.session('DSA'), { ...f.input('direction-resolution'), documentType: 'RESOLUCION' })
+  assert.equal(result.emittedEntry.properties['gd:tipoDocumental'], 'RESOLUCION')
 })
 
 test('real REST adapter creates PDF and metadata atomically, serializes requests, verifies GET and secondary distribution', async (t) => {
@@ -185,3 +200,35 @@ test('legitimate attention changes do not invalidate approved test classificatio
   node.modifiedAt = '2026-11-19T00:00:00Z'
   assert.equal((await f.service.issue(f.session(), f.input())).emittedEntry.properties['gd:numero'], '1')
 })
+
+test('controlled official issuance holds its own lease with dispatch and attention switched off', async t => {
+  const f = officialFixture(t)
+  f.settings.dispatchPilot.writesEnabled = false
+  f.settings.dispatchPilot.attentionWritesEnabled = false
+  const service = f.restart()
+  const result = await service.issue(f.session(), f.input('official-only'))
+  assert.equal(result.emittedEntry.properties['gd:numero'], '1')
+  assert.equal(result.emittedEntry.id, result.receivedEntry.id)
+})
+
+for (const failAt of ['timeoutBeforeCreate', 'timeoutAfterCreate']) {
+  test('numbering intent survives restart and operator recovery of the lease after ' + failAt, async t => {
+    const f = officialFixture(t)
+    f.conditions[failAt] = true
+    const original = f.input('durable-series')
+    await assert.rejects(f.service.issue(f.session(), original), /NUMBERING_RESULT_UNCERTAIN/)
+    // Simulate the prior process being gone and its stale OS lease having been reconciled.
+    fs.unlinkSync(f.settings.officialEmission.leasePath)
+    const service = f.restart()
+    await assert.rejects(service.issue(f.session(), f.input('other-key')), /NUMBERING_RESULT_UNCERTAIN/)
+    if (failAt === 'timeoutAfterCreate') {
+      const recovered = await service.issue(f.session(), original)
+      assert.equal(recovered.emittedEntry.properties['gd:numero'], '1')
+      assert.equal((await service.issue(f.session(), f.input('next-key'))).emittedEntry.properties['gd:numero'], '2')
+    } else {
+      await assert.rejects(service.issue(f.session(), original), /NUMBERING_RESULT_UNCERTAIN/)
+    }
+    const posted = f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children'))
+    assert.equal(posted.length, failAt === 'timeoutAfterCreate' ? 2 : 1)
+  })
+}

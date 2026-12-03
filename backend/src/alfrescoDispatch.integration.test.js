@@ -23,6 +23,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   const localPath = path.join(directory, 'dispatches.json')
   fs.writeFileSync(localPath, 'legacy data must never be read or changed')
   Object.assign(process.env, {
+    ISOLATED_BACKEND_RUNTIME: 'fixture',
     PORT: '0', SESSION_SECRET: 'test-only', ALFRESCO_TARGET: 'https://alfresco.invalid',
     KEYCLOAK_ISSUER: 'https://keycloak.invalid', KEYCLOAK_CLIENT_ID: 'test', KEYCLOAK_REDIRECT_URI: 'http://localhost/callback',
     ALFRESCO_DISTRIBUTION_SERVICE_USERNAME: 'fixture_distribution', ALFRESCO_DISTRIBUTION_SERVICE_PASSWORD: 'test-only',

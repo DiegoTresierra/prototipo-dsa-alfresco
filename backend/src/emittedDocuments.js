@@ -1,4 +1,5 @@
 import { documentIdentity } from './documentIdentity.js'
+import { decodeDispatchNode } from './alfrescoDispatchRepository.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const fail = (code, status = 502) => Object.assign(new Error(code), { status })
@@ -41,7 +42,7 @@ export async function listInstitutionalEmitted(settings, session, fetchImpl = gl
   }
   const root = (await get(`/nodes/${encodeURIComponent(folderId)}`))?.entry
   if (root?.id !== folderId || root.isFolder !== true) throw fail('EMITTED_FOLDER_INVALID')
-  const documents = [], documentErrors = [], seen = new Set()
+  const documents = [], documentErrors = [], dispatchRecords = [], assignmentErrors = [], seen = new Set()
   let skip = 0, total
   for (;;) {
     const list = (await get(`/nodes/${encodeURIComponent(folderId)}/children?where=%28assocType%3D%27cm%3Acontains%27%29&include=association&maxItems=100&skipCount=${skip}`))?.list
@@ -66,8 +67,30 @@ export async function listInstitutionalEmitted(settings, session, fetchImpl = gl
         if (!origin) continue
         const mime = node.content?.mimeType
         if (mime !== 'application/pdf' && !(String(node.name || '').toLowerCase().endsWith('.pdf') && (!mime || mime === 'application/octet-stream'))) continue
-        documents.push({ ...node, documentIdentity: documentIdentity(node, settings), emittedOrigin: origin,
+        const identity = documentIdentity(node, settings)
+        const properties = { ...node.properties }
+        const rawAssignments = properties['gd:asignaciones']
+        delete properties['gd:asignaciones']
+        delete properties['gd:responsablesActuales']
+        delete properties['gd:dependenciasResponsablesActuales']
+        documents.push({ ...node, properties, documentIdentity: identity, emittedOrigin: origin,
           contentWarning: node.content?.sizeInBytes === 0 ? 'EMPTY_PDF_CONTENT' : null })
+        if (rawAssignments !== undefined) {
+          try {
+            const { envelope } = decodeDispatchNode(node, node.id)
+            const actor = session.alfresco.id
+            const formalIssuer = identity.officialIssuer
+            const attributableEmission = formalIssuer?.userId === actor ||
+              session.functionalRole === 'direccion' && formalIssuer?.documentCode === dependency
+            for (const record of envelope.dispatches) {
+              const ownScope = record.senderDependency === dependency.toLowerCase() &&
+                (session.functionalRole === 'direccion' || record.senderUserId === actor)
+              if (ownScope || attributableEmission) dispatchRecords.push({ ...record, persistence: 'alfresco' })
+            }
+          } catch {
+            assignmentErrors.push({ documentId: node.id, error: 'EMITTED_ASSIGNMENTS_UNVERIFIABLE' })
+          }
+        }
       } catch (error) {
         if (![403, 404, 409].includes(error.status)) throw error
         documentErrors.push({ documentId: entry.id, status: error.status, error: error.message })
@@ -77,7 +100,7 @@ export async function listInstitutionalEmitted(settings, session, fetchImpl = gl
     if (skip > total || paging.hasMoreItems !== (skip < total) || (!list.entries.length && paging.hasMoreItems)) throw fail('EMITTED_INVALID_RESPONSE')
     if (!paging.hasMoreItems) break
   }
-  return { dependency, folderId, documents, documentErrors, source: 'alfresco', semantics: 'institutional-originals',
+  return { dependency, folderId, documents, documentErrors, dispatchRecords, assignmentErrors, source: 'alfresco', semantics: 'institutional-originals',
     accessScope: session.functionalRole === 'direccion' ? 'dependency' : 'own',
     scopeNotice: session.functionalRole === 'direccion' ? null : 'UNIT_COMPETENCE_NOT_VERIFIED_OWN_ONLY',
     observedAt: new Date().toISOString() }

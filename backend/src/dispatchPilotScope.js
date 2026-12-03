@@ -42,5 +42,5 @@ async function verifyInstitutionalScope(settings, session, node, request, allowe
   const allowedFolders = institutionalFolders[String(session.dependency).toUpperCase()] || []
   if (!allowedFolders.length || !await belongsToFolder(node.id, allowedFolders, session.authorization, request)) fail('DISPATCH_DOCUMENT_NOT_ALLOWED')
 }
-export const verifyPilotDocumentScope = (settings, session, node, request) => verifyInstitutionalScope(settings, session, node, request, canDispatch(session))
+export const verifyPilotDocumentScope = (settings, session, node, request, operation) => verifyInstitutionalScope(settings, session, node, request, canDispatch(session), operation)
 export const verifyAttentionDocumentScope = (settings, session, node, request, operation = 'attend') => verifyInstitutionalScope(settings, session, node, request, canAttendSession(session), operation)

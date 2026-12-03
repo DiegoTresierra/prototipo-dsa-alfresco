@@ -66,7 +66,9 @@ test('discovers attended and pending interventions, never bare Emitidos; dedupli
   f.add('bare-emitted', ['dsa-emitted'], null)
   const r = await f.read()
   assert.equal(r.source, 'alfresco'); assert.equal(r.documents.length, 2); assert.equal(f.evaluated.length, 2)
-  const a = r.documents.find(d => d.id === 'attended').closure
+  const attended = r.documents.find(d => d.id === 'attended')
+  assert.equal(Object.hasOwn(attended.properties, 'gd:asignaciones'), false)
+  const a = attended.closure
   assert.equal(a.compliance, 'MET'); assert.equal(a.evaluation.summary.attended, 2)
   assert.equal(a.canClose, false); assert.equal(a.responsibleUserIds.length, 2)
   assert.equal(a.category, 'APTAS'); assert.deepEqual(r.counts, { APTAS: 1, PENDIENTES: 1, CERRADAS: 0 })
@@ -111,6 +113,7 @@ test('attended obligations, simulation, response existence and pending operation
     closureReceipt: { schemaVersion: 1, executionMode: 'SIMULATED', documentId: 'original', dependency: 'dsa', at: 'date', actorUserId: 'actor', processId: 'process', operationId: 'op' } }
   assert.equal(closureCategory(simulated), 'PENDIENTES')
   assert.equal(closureCategory({ ...met, uncertain: true }), 'PENDIENTES')
+  assert.equal(closureCategory({ ...met, closureOperationState: 'PREPARED', pendingOperation: null }), 'PENDIENTES')
   assert.equal(closureCategory({ ...met, pendingOperation: { requestKey: 'pending' } }), 'PENDIENTES')
 })
 test('later page timeout rejects the entire discovery instead of a partial empty result', async () => {

@@ -16,6 +16,7 @@ test('institutional hierarchy requires Direction and CSRF but never authorizes h
   let failAlfrescoRead = false
   let emptyAlfrescoContainer = false
   Object.assign(process.env, {
+    ISOLATED_BACKEND_RUNTIME: 'fixture',
     PORT: '0', SESSION_SECRET: 'hierarchy-fixture', ALFRESCO_TARGET: 'https://hierarchy.invalid',
     KEYCLOAK_ISSUER: 'https://keycloak.invalid', KEYCLOAK_CLIENT_ID: 'fixture', KEYCLOAK_REDIRECT_URI: 'http://localhost/callback',
     DISPATCH_PERSISTENCE: 'alfresco', DISPATCH_ALFRESCO_WRITES_ENABLED: 'false', OFFICIAL_EMISSION_WRITES_ENABLED: 'false',
@@ -343,12 +344,15 @@ test('institutional hierarchy requires Direction and CSRF but never authorizes h
   for (const reserved of ['gd:asignaciones', 'gd:responsablesActuales', 'aspectNames', 'permissions', 'properties', 'cm:author', 'gd:identidadEmision']) {
     assert.equal((await realFetch(uploadUrl, { method: 'POST', headers: uploadHeaders, body: form(reserved) })).status, 403)
   }
+  const unsafeDestination = await realFetch(uploadUrl + '?overwrite=true', { method: 'POST', headers: uploadHeaders, body: form() })
+  assert.equal(unsafeDestination.status, 400)
+  assert.equal((await unsafeDestination.json()).error, 'GENERIC_CREATE_QUERY_NOT_ALLOWED')
   assert.equal(creations.length, 0)
   actor.enabled = false
   assert.equal((await realFetch(uploadUrl, { method: 'POST', headers: uploadHeaders, body: form() })).status, 403)
   actor.enabled = true
   assert.equal((await realFetch(uploadUrl, { method: 'POST', headers: uploadHeaders, body: form() })).status, 201)
-  assert.deepEqual(creations[0], ['filedata', 'name', 'nodeType', 'cm:title'])
+  assert.deepEqual(creations[0], ['filedata', 'name', 'nodeType', 'overwrite', 'autoRename', 'cm:title'])
   assert.equal((await realFetch(uploadUrl.replace('upload-folder', 'dsa-emitted'), { method: 'POST', headers: { ...uploadHeaders, 'X-UAC-Recipient-User': 'forbidden' }, body: form() })).status, 403, 'generic upload never bypasses official Emitidos, even when the flag is disabled')
   assert.ok(calls.some(call => call.pathname.endsWith(`/nodes/${containerId}`)), 'the service reader was exercised')
   assert.ok(calls.filter(call => call.pathname.endsWith(`/nodes/${containerId}`)).every(call => call.credentialScope === 'service'))

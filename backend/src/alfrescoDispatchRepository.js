@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { buildAlfrescoUrl } from './alfrescoClient.js'
 import { createDocumentQueue } from './documentQueue.js'
 import { assertTrialInput, verifyTrialInstitution, verifyTrialStage } from './documentWriteTrial.js'
-import { pilotLeaseIsHeld } from './dispatchPilot.js'
+import { pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
+import { isBoundedWriteProfile } from './documentWriteAcceptance.js'
 import { verifyPilotDocumentScope, verifyAttentionDocumentScope, belongsToFolder } from './dispatchPilotScope.js'
 import { mapConcurrent } from './mapConcurrent.js'
 import { assignmentIsActive, canAttendSession, canLinkResponse, ownsAssignment, attentionSummary } from './attentionPolicy.js'
@@ -14,7 +15,8 @@ import { listInstitutionalEmitted } from './emittedDocuments.js'
 import { revalidateInstitutionalIdentity } from './institutionalIdentity.js'
 import { validateProposalJournal } from './responseProposalJournal.js'
 import { assertEnvelopeExtensionsPreserved, validateEnvelopeExtensions } from './envelopeExtensions.js'
-import { assertInterventionMutable } from './closedInterventionPolicy.js'
+import { beginInstitutionalWriteIntent, verifyInstitutionalWriteIntent } from './institutionalDocumentWrite.js'
+import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
 
 import { createDeadlineSnapshot, isValidDeadlineSnapshot } from './assignmentDeadline.js'
 import { responseTimesDefaults } from './responseTimesService.js'
@@ -33,6 +35,24 @@ const unitSnapshotMatches = (unit, unitId, dependency) =>
   unit?.id === unitId && unit.dependency === dependency && text(unit.name)
 const sameProjection = (actual, expected) => actual === undefined && expected.length === 0 ||
   Array.isArray(actual) && JSON.stringify([...actual].sort()) === JSON.stringify(expected)
+const dispatchDocumentSnapshot = node => {
+  const mutableProperties = new Set([assignmentProperty, responsibleProperty, dependencyProperty, 'cm:modified', 'cm:modifier'])
+  const properties = Object.fromEntries(Object.entries(node.properties || {})
+    .filter(([name]) => !mutableProperties.has(name))
+    .sort(([left], [right]) => left.localeCompare(right)))
+  const locallySet = (node.permissions?.locallySet || [])
+    .map(permission => [permission.authorityId, permission.name, permission.accessStatus])
+    .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
+  return reviewHash(JSON.stringify({
+    id: node.id,
+    parentId: node.parentId,
+    content: [node.content?.mimeType, node.content?.sizeInBytes],
+    versionId: node.properties?.['cm:versionLabel'] || null,
+    properties,
+    aspects: (node.aspectNames || []).filter(name => name !== 'gd:tramite').sort(),
+    permissions: { inheritanceEnabled: node.permissions?.isInheritanceEnabled, locallySet },
+  }))
+}
 
 export function parseAssignments(raw, documentId) {
   if (raw === undefined) return { schemaVersion: 1, revision: 0, documentId, dispatches: [], history: [] }
@@ -143,6 +163,16 @@ export function projections(envelope) {
   }
 }
 
+export function decodeDispatchNode(node, documentId, verifyProjections = true) {
+  if (node?.id !== documentId || !node.isFile || node.content?.mimeType !== 'application/pdf') fail('DISPATCH_INVALID_DOCUMENT', 403)
+  const raw = node.properties?.[assignmentProperty]
+  if (raw !== undefined && !node.aspectNames?.includes('gd:tramite')) fail('DISPATCH_INVALID_ASSIGNMENTS')
+  const envelope = parseAssignments(raw, documentId)
+  if (raw !== undefined && verifyProjections && Object.entries(projections(envelope)).some(([name, expected]) =>
+    !sameProjection(node.properties?.[name], expected))) fail('DISPATCH_ASSIGNMENTS_PROJECTION_MISMATCH', 409)
+  return { node, raw, envelope }
+}
+
 export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args) => globalThis.fetch(...args), { readResponseTimes = responseTimesDefaults, trialTransport } = {}) {
   const trial = settings.documentWriteTrial
   let trialWriteUncertain = false
@@ -190,23 +220,19 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     }
   }
   async function read(documentId, authorization, verifyProjections = true) {
-    const payload = await request(`${core}/nodes/${encodeURIComponent(documentId)}`, { authorization, query: '?include=properties,aspectNames,allowableOperations' })
+    const payload = await request(`${core}/nodes/${encodeURIComponent(documentId)}`, {
+      authorization, query: '?include=properties,aspectNames,allowableOperations,permissions',
+    })
     return decodeNode(payload.entry, documentId, verifyProjections)
   }
-  function decodeNode(node, documentId, verifyProjections = true) {
-    if (node?.id !== documentId || !node.isFile || node.content?.mimeType !== 'application/pdf') fail('DISPATCH_INVALID_DOCUMENT', 403)
-    const raw = node.properties?.[assignmentProperty]
-    if (raw !== undefined && !node.aspectNames?.includes('gd:tramite')) fail('DISPATCH_INVALID_ASSIGNMENTS')
-    const envelope = parseAssignments(raw, documentId)
-    if (raw !== undefined && verifyProjections && Object.entries(projections(envelope)).some(([name, expected]) =>
-      !sameProjection(node.properties?.[name], expected))) fail('DISPATCH_ASSIGNMENTS_PROJECTION_MISMATCH', 409)
-    return { node, raw, envelope }
-  }
+  const decodeNode = decodeDispatchNode
   function assertWriteEnabled(operation = 'dispatch') {
-    if (operation === 'attend' ? !pilot().attentionWritesEnabled : !pilot().writesEnabled) {
+    if (operation === 'link') validatePilotEnvironment(settings, 'link')
+    else if (operation === 'attend' ? !pilot().attentionWritesEnabled : !pilot().writesEnabled) {
       fail(operation === 'attend' ? 'ATTENTION_ALFRESCO_WRITES_DISABLED' : 'DISPATCH_ALFRESCO_WRITES_DISABLED')
     }
     if (trial && !pilotLeaseIsHeld(settings)) fail('DOCUMENT_WRITE_TRIAL_LEASE_REQUIRED')
+    if (isBoundedWriteProfile(pilot().writeProfile) && !pilotLeaseIsHeld(settings)) fail('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY')
   }
   async function createDispatch(input, session, { resolveDestination, confirmHeadRecipients } = {}) {
     // Caller holds withDocument throughout business authorization and this R/M/W/verify.
@@ -221,7 +247,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     const actor = await read(input.documentId, session.authorization) // Actor ACL cannot be bypassed by the writer.
     await verifyPilotDocumentScope(settings, session, actor.node, request)
     const { node, envelope, raw } = await read(input.documentId)
-    assertInterventionMutable(envelope, input.senderDependency)
+    await assertObligationWriteAllowed(settings, input.documentId, envelope, input.senderDependency, fetchImpl)
     if (!node.allowableOperations?.includes('update')) fail('DISPATCH_NODE_UPDATE_DENIED', 403)
     const existing = envelope.dispatches.find((record) => record.senderUserId === input.senderUserId && record.requestKey === input.requestKey)
     if (existing) {
@@ -294,6 +320,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     // Best-effort external-change detection, NOT compare-and-swap: a writer can still race after this GET.
     const current = await read(documentId)
     if (current.raw !== raw) fail('DISPATCH_EXTERNAL_MODIFICATION', 409)
+    const beforeSnapshot = dispatchDocumentSnapshot(current.node)
     assertEnvelopeExtensionsPreserved(current.envelope, next)
     if (!current.node.allowableOperations?.includes('update')) fail('DISPATCH_NODE_UPDATE_DENIED', 403)
     if (trial) {
@@ -302,6 +329,8 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       if (trialWriteUncertain) fail('DOCUMENT_WRITE_TRIAL_RECONCILIATION_REQUIRED', 409)
     }
     const expected = { [assignmentProperty]: serialized, ...projections(next) }
+    await verifyInstitutionalWriteIntent(settings, documentId, current.envelope)
+    await beginInstitutionalWriteIntent(settings, documentId, next)
     if (trial) trialWriteUncertain = true
     await request(`${core}/nodes/${encodeURIComponent(documentId)}`, { method: 'PUT', operation, body: {
       ...(current.node.aspectNames?.includes('gd:tramite') ? {} : { aspectNames: [...(current.node.aspectNames || []), 'gd:tramite'] }), properties: expected,
@@ -310,7 +339,9 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     try { verified = await read(documentId, undefined, false) } catch { fail('DISPATCH_WRITE_OUTCOME_UNKNOWN', 502) }
     if (!verified.node.aspectNames?.includes('gd:tramite') || verified.raw !== serialized ||
         Object.entries(projections(next)).some(([key, value]) => !sameProjection(verified.node.properties?.[key], value))) fail('DISPATCH_WRITE_VERIFICATION_FAILED', 409)
+    if (dispatchDocumentSnapshot(verified.node) !== beforeSnapshot) fail('DISPATCH_DOCUMENT_CHANGED_DURING_WRITE', 409)
     trialWriteUncertain = false
+    await verifyInstitutionalWriteIntent(settings, documentId, verified.envelope)
     return verified.envelope
   }
   async function documentRecords(documentId) {
@@ -324,7 +355,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     const actor = await read(input.documentId, session.authorization)
     await verifyAttentionDocumentScope(settings, session, actor.node, request, operation)
     const stored = await read(input.documentId)
-    assertInterventionMutable(stored.envelope, String(session.dependency).toLowerCase())
+    await assertObligationWriteAllowed(settings, input.documentId, stored.envelope, String(session.dependency).toLowerCase(), fetchImpl)
     if (!stored.node.allowableOperations?.includes('update')) fail('DISPATCH_NODE_UPDATE_DENIED', 403)
     const record = stored.envelope.dispatches.find((dispatch) => dispatch.recipients.some((recipient) => recipient.id === input.assignmentId))
     const assignment = record?.recipients.find((recipient) => recipient.id === input.assignmentId)
@@ -443,7 +474,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       next.history.push({ id: randomUUID(), action: 'ASSIGNMENT_ATTENDED', at, actorUserId: assignment.userId,
         dispatchId: value.record.id, assignmentIds: [assignment.id], requestKey: input.requestKey,
         responseDocumentId: input.responseDocumentId, mode: input.responseDocumentId ? 'response' : 'direct' })
-      await persistEnvelope(input.documentId, next, value.raw, trial ? async () => {
+      await persistEnvelope(input.documentId, next, value.raw, trial || isBoundedWriteProfile(pilot().writeProfile) ? async () => {
         await revalidateInstitutionalIdentity(settings, session, fetchImpl)
         assertTrialInput(trial, 'attend', input, session)
         await read(input.documentId, session.authorization)
@@ -452,11 +483,23 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       return attentionResult(value, next)
     })
   }
+  async function reconcileAttention(input, session) {
+    if (!canAttendSession(session)) fail('ATTENTION_REQUIRED', 403)
+    const value = await read(input.documentId, session.authorization)
+    const record = value.envelope.dispatches.find(dispatch => dispatch.recipients.some(a => a.id === input.assignmentId))
+    const assignment = record?.recipients.find(a => a.id === input.assignmentId)
+    if (!assignment || !ownsAssignment(assignment, session)) fail('ATTENTION_ASSIGNMENT_NOT_OWNED', 403)
+    const event = previousOperation(value, input, session, 'ASSIGNMENT_ATTENDED')
+    if (!event || assignment.status !== 'ATENDIDO' || event.at !== assignment.attendedAt ||
+        event.actorUserId !== assignment.attendedByUserId) return { outcome: 'INDETERMINATE' }
+    return { outcome: 'CONFIRMED', ...attentionResult({ ...value, record, assignment, actor: value.node }) }
+  }
   async function linkResponse(input, session) {
     if (trial) fail('DOCUMENT_WRITE_TRIAL_OPERATION_DENIED', 403)
     if (!canLinkResponse(session)) fail('RESPONSE_EMISSION_NOT_ALLOWED', 403)
     if (!input.responseDocumentId || input.responseDocumentId === input.documentId) fail('INVALID_RESPONSE_DOCUMENT', 400)
     // Lock both UUIDs in stable order; never hold the same lock twice.
+    const operation = isBoundedWriteProfile(pilot().writeProfile) ? 'link' : 'dispatch'
     const ids = [input.documentId, input.responseDocumentId].sort()
     return withDocument(ids[0], () => withDocument(ids[1], async () => {
       // An Emitidos user supplies the original UUID, never an assignment owner.
@@ -471,11 +514,11 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         input = { ...input, assignmentId: candidates[0].id }
       }
       let value
-      if (input.assignmentId) value = await prepareAttention(input, session)
+      if (input.assignmentId) value = await prepareAttention(input, session, operation)
       else {
-        assertWriteEnabled(); await assertModel()
+        assertWriteEnabled(operation); await assertModel()
         const actor = await read(input.documentId, session.authorization)
-        await verifyPilotDocumentScope(settings, session, actor.node, request)
+        await verifyPilotDocumentScope(settings, session, actor.node, request, operation)
         value = { ...await read(input.documentId), actor: actor.node }
         if (!value.node.allowableOperations?.includes('update')) fail('DISPATCH_NODE_UPDATE_DENIED', 403)
       }
@@ -487,7 +530,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       }
       if (value.assignment && !assignmentIsActive(value.assignment)) fail('ASSIGNMENT_NOT_ACTIVE', 409)
       assertReviewResponseLink(value.envelope, input.responseDocumentId)
-      assertInterventionMutable(value.envelope, String(session.dependency).toLowerCase())
+      await assertObligationWriteAllowed(settings, input.documentId, value.envelope, String(session.dependency).toLowerCase(), fetchImpl)
       const existing = [...(value.envelope.responses || []), ...value.envelope.dispatches.flatMap((dispatch) => dispatch.recipients).flatMap((assignment) => assignment.responses || [])]
       if (existing.some((response) => response.documentId === input.responseDocumentId)) fail('RESPONSE_ALREADY_LINKED', 409)
       const verified = await validateResponse(input, session)
@@ -507,6 +550,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       if (Buffer.byteLength(serialized) > maxAssignmentBytes) fail('DISPATCH_ASSIGNMENTS_SIZE_LIMIT', 413)
       parseAssignments(serialized, input.documentId)
       await revalidateInstitutionalIdentity(settings, session, fetchImpl)
+      await assertObligationWriteAllowed(settings, response.id, parseAssignments(response.properties?.['gd:asignaciones'], response.id), String(session.dependency).toLowerCase(), fetchImpl)
       await ensureResponseReference(input, session, response)
       try {
         await revalidateInstitutionalIdentity(settings, session, fetchImpl)
@@ -645,7 +689,9 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         }
         const value = decodeNode(actorNodes.get(id), id)
         actorNodes.set(id, value.node)
-        if (receiptFolder && institutionalMemberships.get(id)?.has(receiptFolder)) receiptEnvelopes.set(id, value.envelope)
+        if (includeReceivedAssignmentState && [receiptFolder, office.cerrados].some(folder => folder && institutionalMemberships.get(id)?.has(folder))) {
+          receiptEnvelopes.set(id, value.envelope)
+        }
         return value.envelope.dispatches
       } catch (error) {
         if (error.message === 'DISPATCH_NODE_READ_DENIED' || error.upstreamStatus === 404) {
@@ -665,7 +711,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       }
     })
     const receipts = includeReceivedAssignmentState ? { folder: receiptFolder, emittedFolder: office.emitidos,
-      knowledgeFolder: office.porConocimiento, actorId: session.alfresco?.id || session.user?.id, actorReceipts, envelopes: receiptEnvelopes } : undefined
+      knowledgeFolder: office.porConocimiento, closedFolder: office.cerrados, actorId: session.alfresco?.id || session.user?.id, actorReceipts, envelopes: receiptEnvelopes } : undefined
     return { institutionalMemberships, discoveryErrors, discoveryCoverage, receipts, records: batches.flat().map((record) => ({ ...record, documentIdentity: documentIdentity(actorNodes.get(record.documentId), settings) })), actorNodes }
   }
   async function allRecords(session) {
@@ -681,7 +727,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     record.senderUserId === userId && record.senderDependency === String(dependency).toLowerCase())
   return {
     kind: 'alfresco', withDocument, createDispatch, assertModel, allRecords,
-    attendAssignment, linkResponse, listResponseCandidates, relatedResponses, relatedOriginals,
+    attendAssignment, reconcileAttention, linkResponse, listResponseCandidates, relatedResponses, relatedOriginals,
     loadInbox: async (session, options) => {
       const snapshot = await readSnapshot(session, options)
       const userId = session.alfresco?.id || session.user?.id

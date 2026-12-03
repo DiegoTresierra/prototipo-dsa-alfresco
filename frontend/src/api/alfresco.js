@@ -41,6 +41,7 @@ export async function confirmDocumentClosure(input, csrfToken, reconcile = false
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(input) })
   const body = await r.json()
   if (!r.ok) throw new Error(body.error || 'Resultado no confirmado; consulta y concilia sin crear otra operación.')
+  if (body.aborted === true && ['CLOSURE_STALE_REVISION', 'CLOSURE_STALE_EVALUATION', 'CLOSURE_REQUIREMENTS_NOT_MET'].includes(body.reason)) return body
   if (body.process?.documentId !== input.documentId || body.process?.executionMode !== 'ALFRESCO' || body.process?.state !== 'CERRADA') throw new Error('Resultado de cierre incompleto. Consulta y concilia antes de continuar.')
   return body
 }
@@ -64,6 +65,27 @@ export async function listEligibleDocumentRecipients() {
   const result = await response.json()
   if (!Array.isArray(result?.recipients)) throw new Error('Alfresco devolvió un directorio de destinatarios no válido.')
   return result.recipients
+}
+
+export async function listDocumentTypes() {
+  const response = await apiFetch('/api/document-types', { credentials: 'include', headers: { Accept: 'application/json' } })
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const messages = {
+      DOCUMENT_TYPE_CATALOG_REQUIRED: 'El modelo gd:tipoDocumental de Alfresco no tiene un catálogo institucional configurado.',
+      DOCUMENT_TYPE_CATALOG_INVALID: 'El catálogo de tipos documentales en Alfresco no es válido.',
+      DOCUMENT_TYPE_MODEL_REQUIRED: 'No se puede consultar el modelo documental de Alfresco.',
+      DOCUMENT_TYPE_CATALOG_UNAVAILABLE: 'El catálogo de tipos documentales no está disponible.',
+      401: 'La sesión expiró. Inicia sesión otra vez.',
+      403: 'La sesión no tiene permiso para consultar los tipos documentales.',
+    }
+    throw new Error(messages[body.error] || messages[response.status] || 'No se pudieron consultar los tipos documentales.')
+  }
+  if (!Array.isArray(body.documentTypes) || body.documentTypes.some(type =>
+    !type || typeof type.value !== 'string' || typeof type.label !== 'string')) {
+    throw new Error('Alfresco devolvió un catálogo de tipos documentales no válido.')
+  }
+  return body.documentTypes
 }
 
 export async function listDispatchRecipients() {
@@ -483,6 +505,9 @@ async function attentionRequest(path, body, csrfToken) {
   const result = await response.json().catch(() => ({}))
   if (!response.ok) {
     const messages = {
+      RESPONSE_LINK_WRITES_DISABLED: 'La vinculación de respuestas está deshabilitada para este entorno.',
+      DOCUMENT_WRITE_RECONCILIATION_REQUIRED: 'Existe una escritura pendiente de conciliación para el documento. Consulta el encargo antes de intentar otra atención.',
+      DISPATCH_WRITE_OUTCOME_UNKNOWN: 'Alfresco no confirmó la escritura. Consulta el encargo antes de intentar otra atención.',
       ATTENTION_ASSIGNMENT_NOT_OWNED: 'Solo puedes atender tus propias asignaciones.',
       ATTENTION_REQUIRED: 'Tu sesión no está autorizada para registrar atención individual.',
       INVALID_ATTENTION_REQUEST: 'La solicitud de atención o vinculación no tiene un formato válido.',
@@ -498,11 +523,22 @@ async function attentionRequest(path, body, csrfToken) {
       ATTENTION_RESPONSE_NOT_LINKED: 'La respuesta no tiene un vínculo verificado con el original.',
       ALFRESCO_ATTENTION_REQUIRED: 'La atención individual requiere persistencia Alfresco activa.',
     }
-    throw new Error(dispatchPersistenceError(result.error, messages[result.error] || result.error || 'No se pudo registrar la atención.'))
+    throw Object.assign(new Error(dispatchPersistenceError(result.error, messages[result.error] || result.error || 'No se pudo registrar la atención.')), { code: result.error })
   }
   return result
 }
 export const attendAssignment = (input, csrfToken) => attentionRequest('/api/documents/assignments/attend', input, csrfToken)
+export async function reconcileAssignmentAttention(input) {
+  const query = new URLSearchParams({ documentId: input.documentId, assignmentId: input.assignmentId, requestKey: input.requestKey,
+    ...(input.responseDocumentId ? { responseDocumentId: input.responseDocumentId } : {}) })
+  const result = await attentionRequest(`/api/documents/assignments/attend?${query}`)
+  if (result.persistence !== 'alfresco' || !['CONFIRMED', 'INDETERMINATE'].includes(result.outcome) ||
+      result.outcome === 'CONFIRMED' && (result.assignment?.id !== input.assignmentId || result.assignment?.status !== 'ATENDIDO' ||
+      !result.assignment.attendedAt || result.dispatch?.documentId !== input.documentId)) {
+    throw new Error('La verificación de atención no pudo confirmar el encargo.')
+  }
+  return result
+}
 export const linkAssignmentResponse = (input, csrfToken) => attentionRequest('/api/documents/assignments/response', input, csrfToken)
 export const listResponseCandidates = () => attentionRequest('/api/documents/response-candidates')
 export const getLinkedResponses = (documentId) => attentionRequest(`/api/documents/assignment-responses?documentId=${encodeURIComponent(documentId)}`)
@@ -608,6 +644,7 @@ export async function uploadPdfToDirectorInbox(file, { title, description, recip
     const body = await response.json().catch(() => ({}))
     const knownErrors = {
       DISTRIBUTION_SERVICE_NOT_CONFIGURED: 'Falta configurar la cuenta de distribución en el servidor. El PDF no se ha vuelto a cargar.',
+      DIRECTOR_DELIVERY_RETRY_WRITES_DISABLED: 'El reintento de distribución está deshabilitado hasta verificar el destino y sus permisos.',
       OFFICIAL_EMISSION_ENDPOINT_REQUIRED: 'Las emisiones nuevas deben usar el flujo oficial. No se creó otro PDF.',
       OFFICIAL_RETRY_ENDPOINT_REQUIRED: 'Este documento es una emisión oficial. Reintenta con la misma clave y PDF mediante el flujo oficial.',
       DIRECTOR_RECIPIENT_NODE_READ_REQUIRED: 'El PDF ya existe en Emitidos, pero falta confirmar la lectura institucional del destinatario. Conserva el UUID; no se cambiaron permisos ni se creó otro PDF.',

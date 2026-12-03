@@ -41,12 +41,16 @@ records[0].recipients[0].deadlineSnapshot = { priority: 'NORMAL', value: 1, unit
   method: 'LIMA_BUSINESS_DAYS_V1', dueDate: '2026-11-18', calendar: 'PROVISIONAL' }
 const counters = { assignments: 0, directory: 0, children: 0, closureInbox: 0, mockDispatches: 0, mockAttentions: 0, officialRequests: 0, officialCreated: 0, emitted: 0 }
 let workloadCoverage = 'PARTIAL'
+let officialDraftFixture, formalizations = 0
+const attentionReceipts = new Map()
 let reconciliationMode = 403
+let proposalWrites = false, proposalAttempt, proposalDecisionPosts = 0, proposalConfirmed = false
 const directAck = process.env.DISPATCH_BROWSER_ACK_MODE === 'direct'
 let rejectedKey
 let attemptedPayload
 let officialFixture
 let closureEnabled = false, closureClosed = false, closurePosts = 0
+let preparedClosure = null, closureReconciliations = 0
 let hierarchyConfigurationMissing = false
 const session = { authenticated: true, dispatchWritesEnabled: true, officialWritesEnabled: true, distributionDependencies: ['DTI'], authorizationStatus: 'active', roleId: 'director-dsa', functionalRole: 'direccion', dependency: 'DSA',
   alfresco: { id: 'fixture_director_a', displayName: 'Dirección DSA' }, user: { id: 'fixture_director_a', name: 'Dirección DSA' },
@@ -77,7 +81,7 @@ const server = http.createServer(async (request, response) => {
       })
     }
     if (url.pathname === '/api/hierarchy/audit') return json({ events: [], pagination: { totalItems: 0, totalPages: 0, hasMoreItems: false } })
-    if (url.pathname === '/api/documents/closure') {
+    if (['/api/documents/closure', '/api/documents/closure/reconcile'].includes(url.pathname)) {
       if (request.method === 'GET' && !url.searchParams.has('documentId')) {
         counters.closureInbox++
         const row = (documentId, compliance, reasons, category) => ({ ...node, id: documentId, closure: {
@@ -99,20 +103,67 @@ const server = http.createServer(async (request, response) => {
         assert.equal(request.headers['x-csrf-token'], session.csrfToken)
         assert.deepEqual(Object.keys(input).sort(), ['documentId', 'expectedEnvelopeRevision', 'reason', 'requestKey'])
         if (!closureEnabled) return json({ error: 'CLOSURE_WRITES_DISABLED' }, 503)
-        closureClosed = true; closurePosts++; return json({ process: { documentId: id, executionMode: 'ALFRESCO', state: 'CERRADA' } })
+        if (url.pathname.endsWith('/reconcile')) {
+          assert.deepEqual(input, preparedClosure)
+          closureReconciliations++
+          closureClosed = true
+          preparedClosure = null
+          return json({ process: { documentId: id, executionMode: 'ALFRESCO', state: 'CERRADA' } })
+        }
+        assert.equal(closurePosts, 0)
+        closurePosts++
+        preparedClosure = input
+        return json({ error: 'CLOSURE_RESULT_UNCERTAIN' }, 502)
       }
       return json({ evaluation: { documentId: id, envelopeRevision: 10, preliminaryCompliance: 'MET', blockingReasons: [], knowledgeSummary: { exclusivelyKnowledge: false } },
-        writesEnabled: closureEnabled, closed: closureClosed, canClose: closureEnabled && !closureClosed, pendingOperation: null })
+        writesEnabled: closureEnabled, closed: closureClosed, canClose: closureEnabled && !closureClosed && !preparedClosure,
+        pendingOperation: preparedClosure ? { requestKey: preparedClosure.requestKey, reason: preparedClosure.reason,
+          expectedEnvelopeRevision: preparedClosure.expectedEnvelopeRevision } : null })
     }
     if (url.pathname === '/api/auth/me') return json({ ...session, institutionalDocumentCode: session.functionalRole === 'direccion' ? session.dependency : '', unitVerified: false })
     if (url.pathname === '/api/auth/status') return json({ basicAuthEnabled: true })
+    if (url.pathname === '/api/documents/official-drafts' && request.method === 'GET') {
+      return json({ persistence: 'alfresco', canCreate: true, drafts: officialDraftFixture ? [officialDraftFixture] : [] })
+    }
+    if (url.pathname === '/api/documents/official-drafts' && request.method === 'POST') {
+      assert.equal(request.headers['x-csrf-token'], session.csrfToken)
+      assert.match(request.headers['x-draft-request-key'], /^[a-f0-9-]{36}$/i)
+      const chunks = []
+      for await (const bytes of request) chunks.push(bytes)
+      const form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': request.headers['content-type'] } }).formData()
+      assert.equal(form.get('gd:numero'), null)
+      assert.equal(form.get('filedata').type, 'application/pdf')
+      officialDraftFixture = { id: 'draft-browser-fixture', title: form.get('cm:title'), versionId: '1.0', status: 'DRAFT', canEdit: true, canFormalize: true }
+      return json({ persistence: 'alfresco', draft: officialDraftFixture }, 201)
+    }
+    if (url.pathname === '/api/documents/official-drafts/version') {
+      assert.equal(request.headers['x-csrf-token'], session.csrfToken)
+      assert.equal(request.headers['x-draft-id'], officialDraftFixture.id)
+      assert.equal(request.headers['x-draft-version'], '1.0')
+      for await (const chunk of request) assert.ok(chunk.length)
+      officialDraftFixture = { ...officialDraftFixture, versionId: '1.1' }
+      return json({ persistence: 'alfresco', draft: officialDraftFixture })
+    }
+    if (url.pathname === '/api/documents/official-drafts/formalize') {
+      assert.equal(request.headers['x-csrf-token'], session.csrfToken)
+      const chunks = []
+      for await (const bytes of request) chunks.push(bytes)
+      const intent = JSON.parse(Buffer.concat(chunks).toString())
+      assert.equal(intent.documentId, officialDraftFixture.id)
+      assert.equal(intent.expectedVersionId, officialDraftFixture.versionId)
+      assert.equal(intent.documentPeriod, '2026 - II')
+      formalizations++
+      officialDraftFixture = { ...officialDraftFixture, status: 'NUMBERED' }
+      return json({ officialEmission: true, emittedEntry: { id: officialDraftFixture.id } })
+    }
     if (url.pathname === '/api/documents/emitted') {
       counters.emitted++
       const dependency = session.dependency
       const documents = dependency === 'DTI' ? [{ ...node, parentId: 'dti-emitted',
         emittedOrigin: { dependency: 'DTI', evidence: 'gd:dependenciaOrigen', declared: true } }] : []
       return json({ source: 'alfresco', semantics: 'institutional-originals', dependency,
-        folderId: dependency.toLowerCase() + '-emitted', documents, documentErrors: [] })
+        folderId: dependency.toLowerCase() + '-emitted', documents, documentErrors: [], assignmentErrors: [],
+        dispatchRecords: dependency === 'DTI' ? records.map(record => ({ ...record, persistence: 'alfresco' })) : [] })
     }
     if (url.pathname === '/api/documents/official-emissions' && request.method === 'POST') {
       const chunks = []
@@ -179,6 +230,36 @@ const server = http.createServer(async (request, response) => {
       return json({ list: { entries: url.pathname.includes('dsa-attention') ? [{ entry: node }] : [], pagination: { hasMoreItems: false } } })
     }
     if (url.pathname.endsWith('/content')) { response.writeHead(200, { 'Content-Type': 'application/pdf' }); return response.end('%PDF-1.7\n%local browser fixture') }
+    if (url.pathname === '/api/documents/proposal-reviews') {
+      assert.equal(request.method, 'GET')
+      return json({ persistence: 'alfresco', partial: true, reviews: [{ documentId: id, name: 'Propuesta dirigida a revisión' }] })
+    }
+    if (proposalWrites && url.pathname === '/api/documents/response-proposals') {
+      return json({ persistence: 'alfresco', writesEnabled: true, proposals: [{
+        processId: 'mock-process', status: 'AVAILABLE', title: 'Propuesta verificada', versionId: '1.0', versions: ['1.0'],
+        state: proposalConfirmed ? 'APROBADA' : 'EN_REVISION_DIRECCION', revision: proposalConfirmed ? 5 : 4,
+        actions: proposalConfirmed ? [] : ['RETURN', 'APPROVE'], ...(proposalConfirmed ? { approval: { versionId: '1.0' } } : {}),
+      }] })
+    }
+    if (url.pathname.startsWith('/api/documents/response-proposals/decisions')) {
+      assert.equal(request.method, 'POST')
+      assert.equal(request.headers['x-csrf-token'], 'local-fixture-only')
+      let raw = ''
+      for await (const bytes of request) raw += bytes
+      const input = JSON.parse(raw)
+      if (!url.pathname.endsWith('reconcile')) {
+        proposalDecisionPosts++
+        assert.equal(input.action, 'APPROVE')
+        assert.equal(input.expectedRevision, 4)
+        assert.equal(input.expectedVersionId, '1.0')
+        assert.match(input.requestKey, /^[0-9a-f-]{36}$/i)
+        proposalAttempt = input
+        proposalConfirmed = true
+        return json({ error: 'REVIEW_RESULT_UNCERTAIN' }, 502)
+      }
+      assert.deepEqual(input, proposalAttempt)
+      return json({ persistence: 'alfresco', process: { processId: 'mock-process', state: 'APROBADA', revision: 5, versionId: '1.0' } })
+    }
     if (url.pathname === '/api/documents/response-proposals') return json({ persistence: 'alfresco', writesEnabled: false, proposals: [
       { processId: 'mock-process', status: 'AVAILABLE', title: 'Propuesta verificada', state: 'BORRADOR', revision: 1, versions: ['1.0'] },
       { status: 'INACCESSIBLE' }, { status: 'INVALID_VERSION' },
@@ -195,7 +276,18 @@ const server = http.createServer(async (request, response) => {
       if (!assignment || assignment.userId !== session.alfresco.id) return json({ error: 'ATTENTION_ASSIGNMENT_NOT_OWNED' }, 403)
       assignment.status = 'ATENDIDO'; assignment.attendedByUserId = assignment.userId; assignment.attendedAt = new Date().toISOString()
       counters.mockAttentions++
-      return json({ dispatch, assignment, persistence: 'alfresco' })
+      const receipt = { dispatch, assignment, persistence: 'alfresco' }
+      attentionReceipts.set(input.requestKey, { input, receipt })
+      if (session.functionalRole === 'especialista') return json({ error: 'DISPATCH_WRITE_OUTCOME_UNKNOWN' }, 502)
+      return json(receipt)
+    }
+    if (url.pathname === '/api/documents/assignments/attend' && request.method === 'GET') {
+      const record = attentionReceipts.get(url.searchParams.get('requestKey'))
+      if (!record) return json({ persistence: 'alfresco', outcome: 'INDETERMINATE' })
+      assert.equal(url.searchParams.get('documentId'), record.input.documentId)
+      assert.equal(url.searchParams.get('assignmentId'), record.input.assignmentId)
+      assert.equal(record.receipt.assignment.userId, session.alfresco.id)
+      return json({ ...record.receipt, outcome: 'CONFIRMED' })
     }
     if (url.pathname === '/api/documents/dispatch' && request.method === 'POST') {
       let body = ''
@@ -353,6 +445,7 @@ try {
   await until(() => evaluate("document.querySelector('.dispatch-panel')?.textContent.includes('Unidades excluidas del despacho por relaciones sin validar: 1.')"), 'localized hierarchy warning')
   assert.equal(await evaluate("document.querySelectorAll('.dispatch-panel__recipient').length"), 0)
   await evaluate("(() => { const s = document.querySelector('.dispatch-panel select'); s.selectedIndex = 2; s.dispatchEvent(new Event('change', { bubbles: true })); })()")
+  await until(() => evaluate("document.querySelectorAll('.dispatch-panel__recipient strong').length === 2"), 'recipient list after unit selection')
   const candidates = await evaluate("[...document.querySelectorAll('.dispatch-panel__recipient strong')].map(x => x.textContent)")
   assert.deepEqual(candidates, [people[1].displayName, people[2].displayName])
   await evaluate(`(()=>{for(const label of document.querySelectorAll('.dispatch-panel__recipient')) label.querySelector('input').click(); const t=document.querySelector('.dispatch-panel textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'Prueba de integración local');t.dispatchEvent(new Event('input',{bubbles:true}));})()`)
@@ -468,6 +561,19 @@ try {
   await clickText('Ver versión 1.0')
   await until(() => evaluate("Boolean(document.querySelector('iframe[title=\"Versión de propuesta\"]'))"), 'authorized proposal version preview')
   await clickText('Cerrar propuesta')
+  await clickText('Consultar revisiones pendientes')
+  await until(() => evaluate("document.body.textContent.includes('Propuesta dirigida a revisión') && document.body.textContent.includes('Consulta parcial')"), 'review inbox exposes partial discovery')
+  proposalWrites = true
+  await clickText('Consultar propuestas')
+  await until(() => evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Aprobar versión')"), 'authorized proposal approval')
+  await clickText('Aprobar versión')
+  await clickText('Confirmar aprobar versión')
+  await until(() => evaluate("document.body.textContent.includes('Resultado sin confirmar')"), 'uncertain proposal decision shown')
+  assert.equal(await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Aprobar versión').disabled"), true)
+  await clickText('Verificar operación pendiente')
+  await until(() => evaluate("document.body.textContent.includes('Versión aprobada · 1.0')"), 'same proposal decision reconciled')
+  assert.equal(proposalDecisionPosts, 1, 'the ambiguous proposal approval is never issued again')
+  proposalWrites = false
   await clickText('Responder con documento')
   await until(() => evaluate("Boolean([...document.querySelectorAll('button')].find(x=>x.textContent==='Generar nueva emisión'))"), 'response selection')
   await clickText('Generar nueva emisión')
@@ -530,7 +636,20 @@ try {
     await until(() => evaluate("Boolean(document.querySelector('select option[value=\"\"]'))"), 'official reuse selector')
     assert.equal(await evaluate("[...document.querySelectorAll('button')].some(x=>x.textContent==='Generar nueva emisión')"), false)
     assert.ok(await evaluate("document.body.textContent.includes('Dependencia de origen: DTI') && document.body.textContent.includes('Sin registro de emisión oficial en Alfresco') && document.body.textContent.includes('Despachado por: fixture_director_a')"))
+    const beforeAttend = counters.mockAttentions
     await clickText('Marcar como atendido')
+    if (role === 'especialista') {
+      await until(() => evaluate("document.body.textContent.includes('La atención está pendiente de verificación')"), 'ambiguous attention held')
+      await until(() => evaluate("[...document.querySelectorAll('button')].some(b => b.textContent === 'Marcar como atendido' && b.disabled)"), 'ambiguous attention disables duplicate writes')
+      await command('Page.reload', { ignoreCache: true })
+      await until(() => evaluate("Boolean(document.querySelector('.sidebar__nav'))"), 'reload after lost attention receipt')
+      await clickText(menu)
+      await until(() => evaluate("Boolean(document.querySelector('.received-inbox__subject'))"), 'assignment after ambiguous attention')
+      await evaluate("document.querySelector('.received-inbox__subject').click()")
+      await clickText('Verificar atención en Alfresco')
+      await until(() => evaluate("document.body.textContent.includes('Asignación atendida. Las demás obligaciones conservan su estado.')"), 'read-only attention reconciliation')
+      assert.equal(counters.mockAttentions, beforeAttend + 1)
+    }
     await until(() => evaluate("document.body.textContent.includes('Mi asignación: ATENDIDO')"), 'completed own obligation')
     assert.ok(records.flatMap((record) => record.recipients).some((assignment) => assignment.userId !== userId && assignment.status === 'ASIGNADO'), 'other equivalent responsibilities remain pending')
     await command('Page.reload', { ignoreCache: true })
@@ -555,6 +674,7 @@ try {
   assert.equal(counters.emitted, beforeEmittedRefresh + 1)
   await evaluate("document.querySelector('.received-inbox__subject').click()")
   await until(() => evaluate("document.body.textContent.includes('UUID del original al que responder')"), 'reuse existing Emitidos UUID')
+  await until(() => evaluate("document.body.textContent.includes('Registro de atención') && document.body.textContent.includes('Pendientes 1 · Atendidos 2 · Encargos visibles 3')"), 'issuer reads individual attention across dependencies')
   assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Vincular este documento oficial como respuesta').disabled"), true)
   await clickText('Cerrar vista previa')
   Object.assign(session, { roleId: 'director-dsa', dependency: 'DSA', alfresco: { id: 'fixture_director_a' }, user: { id: 'fixture_director_a', name: 'Direction DSA' } })
@@ -576,7 +696,15 @@ try {
   await evaluate(`(()=>{const field=document.querySelector('section[aria-label="Cierre de intervención"] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Constancia de prueba');field.dispatchEvent(new Event('input',{bubbles:true}));})()`)
   await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Cerrar intervención'&&!b.disabled)"), 'explicit close available')
   await clickText('Cerrar intervención')
+  await until(() => evaluate("document.body.textContent.includes('Hay un intento de cierre registrado')"), 'ambiguous closure retains its intent')
+  await clickText('Cerrar vista previa')
+  await evaluate("document.querySelector('.received-inbox__subject').click()")
+  await clickText('Evaluar cierre de mi intervención')
+  await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Conciliar cierre pendiente'&&!b.disabled)"), 'original closure recoverable after reopening')
+  assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Cerrar intervención')"), false)
+  await clickText('Conciliar cierre pendiente')
   await until(() => evaluate("document.body.textContent.includes('Intervención cerrada definitivamente.')"), 'verified closed UI')
+  assert.equal(closureReconciliations, 1)
   assert.equal(closurePosts, 1)
   closureEnabled = false
   await clickText('Aprobar cierres')
@@ -594,12 +722,47 @@ try {
   await clickText('Abrir y evaluar')
   await until(() => evaluate("Boolean(document.querySelector('section[aria-label=\"Cierre de intervención\"]'))"), 'fresh per-document closure evaluation')
   assert.equal(closurePosts, 1, 'discovery and preview do not create closure writes')
+  session.officialDraftsAvailable = true
+  session.officialDraftWritesEnabled = true
+  session.officialFormalizationEnabled = true
+  await command('Page.reload', { ignoreCache: true })
+  await until(() => evaluate("Boolean(document.querySelector('.sidebar__nav'))"), 'institutional draft capability')
+  await clickText('Nuevo documento')
+  await clickText('Consultar borradores')
+  await until(() => evaluate("Boolean(document.querySelector('form[aria-label=\"Guardar borrador oficial\"]'))"), 'draft creation form')
+  await evaluate(`(() => {
+    const form=document.querySelector('form[aria-label="Guardar borrador oficial"]');
+    form.querySelector('input[name="cm:title"]').value='Borrador de navegador';
+    form.querySelector('select').value='Oficio';
+    const transfer=new DataTransfer(); transfer.items.add(new File(['%PDF-1.7 fixture'],'draft.pdf',{type:'application/pdf'}));
+    form.querySelector('input[type="file"]').files=transfer.files;
+  })()`)
+  await clickText('Guardar borrador sin número')
+  await until(() => evaluate("document.body.textContent.includes('Borrador guardado')"), 'unnumbered browser draft')
+  await clickText('Guardar otra versión')
+  await evaluate(`(() => {
+    const input=document.querySelector('input[name="versionPdf"]');
+    const transfer=new DataTransfer(); transfer.items.add(new File(['%PDF-1.7 revised'],'revised.pdf',{type:'application/pdf'}));
+    input.files=transfer.files;
+  })()`)
+  await clickText('Guardar versión')
+  await until(() => evaluate("document.body.textContent.includes('Nueva versión guardada en el mismo borrador')"), 'versioned without changing UUID')
+  await clickText('Formalizar y registrar en Emitidos')
+  await evaluate(`(() => {
+    const field=document.querySelector('form[aria-label="Formalizar borrador"] input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'2026 - II');
+    field.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`)
+  await clickText('Confirmar formalización')
+  await until(() => evaluate("document.body.textContent.includes('Se conservó el UUID del borrador')"), 'same-node formalization')
+  assert.equal(formalizations, 1)
   const report = { browser: 'Edge headless', application: 'real production bundle', api: 'isolated fixtures; no Alfresco requests',
     hierarchyChecks: ['Alfresco units and relations read-only', 'missing configuration names visible', 'failed reads remove stale structure', 'fresh GET recovery without administrative writes'],
-    closureChecks: ['backend disabled hides close', 'explicit reason and CSRF', 'one mocked close', 'read-after-close refresh', 'closure discovery and refresh without known UUID', 'Aptas/Pendientes/Cerradas tabs', 'pending versus indeterminate', 'real receipt displayed for closed intervention'],
+    closureChecks: ['backend disabled hides close', 'explicit reason and CSRF', 'one mocked decision', 'prepared 502 retains original payload after reopening', 'reconcile the same intent', 'read-after-close refresh', 'closure discovery and refresh without known UUID', 'Aptas/Pendientes/Cerradas tabs', 'pending versus indeterminate', 'real receipt displayed for closed intervention'],
     checks: ['assigned labels by ID', 'refresh loads assignments once', 'selection does not rescan', 'post refresh', 'navigation', 'reload', '11px computed width', 'three distinct equal segments', 'desktop/mobile capture',
       'Dirección reuses existing emission form', 'draft does not attend', 'formal emission timeout reuses key and PDF', 'one formal UUID after retry', 'emission and link do not attend', 'Jefatura attends own assignment', 'Especialista attends own assignment', 'attended history survives reload', 'DTI original issuer separated from DSA dispatcher', 'official response issuance remains Direction-only', 'DTI Emitidos loads without browser cache', 'Emitidos refreshes repository', 'DSA never lists received DTI original as its own emission'],
-    proposalChecks: ['available/inaccessible/invalid versions', 'verified version preview', 'no mutation buttons'], visual, counters }
+    draftChecks: ['draft created without a number', 'formalization sends its existing UUID and exact version'],
+    proposalChecks: ['available/inaccessible/invalid versions', 'verified version preview', 'no mutation buttons in read-only mode', 'uncertain approval reconciles without repeating the decision'], visual, counters }
   fs.writeFileSync(path.join(artifacts, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report, null, 2))
 } finally {

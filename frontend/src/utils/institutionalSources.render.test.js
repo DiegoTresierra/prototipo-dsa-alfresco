@@ -65,7 +65,15 @@ test('generic frontend contract sends a business type and exact recipient select
     assert.ok(html.match(/<select[^>]*name="documentType"[^>]*>/)[0].includes('required'))
     // Generic API remains compatible, but the institutional form now uses own
     // official emission for Head/Specialist, with the existing official inputs.
-    for (const name of ['documentPeriod', 'priority']) assert.ok(html.match(new RegExp('<select[^>]*name="' + name + '"[^>]*>'))[0].includes('required'))
+    assert.match(
+      html,
+      /<input(?=[^>]*name="documentPeriod")(?=[^>]*readonly="")(?=[^>]*value="\d{4}")[^>]*>/
+    )
+
+    assert.match(
+      html,
+      /<select[^>]*name="priority"[^>]*required/
+    )
   } finally {
     globalThis.fetch = realFetch
     if (originalWindow === undefined) delete globalThis.window; else globalThis.window = originalWindow

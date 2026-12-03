@@ -27,6 +27,14 @@ test('resolves each dependency and function combination', () => {
   assert.equal(resolve(['GROUP_GD_DSA', 'GROUP_GD_ESPECIALISTA']).roleId, 'especialista-dsa')
 })
 
+test('unit group membership supplies inherited dependency without a fixed user mapping', () => {
+  const result = resolve(['GROUP_GD_DTI_U_UNIDAD_01', 'GROUP_GD_ESPECIALISTA'])
+  assert.equal(result.authorizationStatus, 'active')
+  assert.equal(result.dependency, 'DTI')
+  assert.equal(result.roleId, 'especialista-dti')
+  assert.equal(resolve(['GROUP_GD_DTI_U_A', 'GROUP_GD_DSA_U_B', 'GROUP_GD_ESPECIALISTA']).authorizationStatus, 'ambiguous')
+})
+
 test('requires exactly one dependency and one function', () => {
   assert.equal(resolve(['GROUP_GD_DTI']).authorizationStatus, 'incomplete')
   assert.equal(resolve(['GROUP_GD_ESPECIALISTA']).authorizationStatus, 'incomplete')

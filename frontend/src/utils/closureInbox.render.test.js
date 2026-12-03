@@ -74,9 +74,11 @@ test('existing official response has its own composer; active Head/Specialist ca
   try {
     const { ResponseComposer } = await server.ssrLoadModule('/src/components/ResponseComposer.jsx')
     const { AttentionActions } = await server.ssrLoadModule('/src/components/AttentionActions.jsx')
-    const html = renderToStaticMarkup(createElement(ResponseComposer, { existingResponseDocumentId: 'official-fixture', csrfToken: 'fixture' }))
+    const html = renderToStaticMarkup(createElement(ResponseComposer, { existingResponseDocumentId: 'official-fixture', csrfToken: 'fixture', canLink: true }))
     assert.ok(html.includes('UUID del original')); assert.ok(html.includes('Vincular este documento oficial como respuesta'))
     assert.ok(!html.includes('Generar nueva emisión')); assert.ok(html.includes('borrador'))
+    const disabled = renderToStaticMarkup(createElement(ResponseComposer, { existingResponseDocumentId: 'official-fixture', csrfToken: 'fixture' }))
+    assert.ok(!disabled.includes('Vincular este documento oficial como respuesta'))
     const props = { documentId: 'original-fixture', assignment: { id: 'assignment-fixture', status: 'ASIGNADO' }, canLink: true, canIssue: false, canAttend: true }
     assert.ok(renderToStaticMarkup(createElement(AttentionActions, props)).includes('Responder con documento'))
     assert.ok(!renderToStaticMarkup(createElement(AttentionActions, { ...props, assignment: { ...props.assignment, status: 'ATENDIDO' } })).includes('Responder con documento'))

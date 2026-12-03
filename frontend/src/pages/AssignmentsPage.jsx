@@ -7,13 +7,14 @@ import { assignmentBackground, documentResponsibilities } from '../utils/dispatc
 import { responsibilityBadges } from '../utils/responsibleColors'
 import { ResponsibilityIndicator } from '../components/ResponsibilityIndicator'
 import { AttentionActions } from '../components/AttentionActions'
+import { ProposalReviewInbox } from '../components/ResponseProposals'
 import { identityForDisplay } from '../utils/documentIdentity'
 import { useDeadlineClock } from '../hooks/useDeadlineClock'
 import { DeliveryDeadlineCells } from '../components/DeliveryDeadlineCells'
 import { DocumentIdentityFields, DocumentIdentitySummary } from '../components/DocumentIdentitySummary'
 
 /* eslint-disable react/prop-types */
-export function AssignmentsPage({ title, description, allowAlfresco, inbox, userId, mode = 'received', recipientRoles = [], recipients = [], recipientsLoading, recipientsError, onDispatch, csrfToken, canAttend = false, canReviewOwnAttention = canAttend, canIssueResponse = false, canLinkResponse = false, writeTrialDocumentId, onAttentionChanged, onEmitResponse }) {
+export function AssignmentsPage({ title, description, allowAlfresco, inbox, userId, mode = 'received', recipientRoles = [], recipients = [], recipientsLoading, recipientsError, onDispatch, csrfToken, canAttend = false, canReviewOwnAttention = canAttend, canIssueResponse = false, canLinkResponse = false, writeTrialDocumentId, onAttentionChanged, onEmitResponse, canReviewProposals = false }) {
   const [selectedId, setSelectedId] = useState('')
   const now = useDeadlineClock()
   const [readOnlyId, setReadOnlyId] = useState('')
@@ -33,6 +34,7 @@ export function AssignmentsPage({ title, description, allowAlfresco, inbox, user
     <header className="received-inbox__header"><div><p className="breadcrumb">Despacho interno</p><h1 id="assignments-title">{title}</h1><p className="received-inbox__intro">{sent ? 'Derivaciones realizadas, con un encargo individual por destinatario.' : 'Tus encargos sobre el documento original, sin copias del PDF.'}</p></div>
       <div className="received-inbox__refresh"><button className="button-secondary" disabled={inbox.loading || inbox.refreshing} onClick={inbox.refresh} type="button">{inbox.refreshing ? 'Actualizando...' : 'Actualizar bandeja'}</button></div>
     </header>
+    {!sent && canReviewProposals && <ProposalReviewInbox csrfToken={csrfToken} />}
     {inbox.error && <p className="form-message form-message--error" role="alert">{inbox.error}</p>}
     {Boolean(inbox.documentErrors?.length) && <p className="form-message form-message--error" role="alert">La consulta es parcial: no se pudieron verificar algunos documentos o fuentes. No interpretes las ausencias como falta de encargos; actualiza la bandeja o verifica el permiso de lectura.</p>}
     <div className="table-scroll received-inbox__table-scroll" role="region" aria-label={title} tabIndex={0} aria-busy={inbox.loading || inbox.refreshing}>

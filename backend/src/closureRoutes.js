@@ -1,34 +1,59 @@
 import { createClosureAuthority } from './closureAuthority.js'
 import { createClosurePreflight } from './closurePreflight.js'
 import { createAlfrescoClosureStore, assertClosureWritesEnabled } from './alfrescoClosureStore.js'
+import { independentClosureProcess } from './independentClosureEngine.js'
 import { createAlfrescoOrdinaryClosureEngine } from './ordinaryClosureEngine.js'
+import { closureFolders, createClosurePlacement } from './closurePlacement.js'
+import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
+import { independentClosureRepository } from './independentClosureRepository.js'
 import { listClosureInbox } from './closureInbox.js'
 import { evidenceHash } from './closureEvidenceContract.js'
 export function installClosureRoutes(app, settings, { repository, requireSession, requireCsrf, fetchImpl = (...args) => globalThis.fetch(...args) }) {
   const provider = createClosureAuthority(settings, fetchImpl)
   const preflight = createClosurePreflight(settings, { fetchImpl, institutionalProvider: provider })
   const store = createAlfrescoClosureStore(settings, { withDocument: repository.withDocument, fetchImpl })
-  const engine = createAlfrescoOrdinaryClosureEngine(settings, { store, fetchImpl, institutionalProvider: provider })
+  const records = independentClosureRepository(settings, fetchImpl)
+  const placement = createClosurePlacement(settings, fetchImpl)
+  const engine = createAlfrescoOrdinaryClosureEngine(settings, { store, fetchImpl, institutionalProvider: provider, placement, beforePrepare: (id, envelope, dependency) => assertObligationWriteAllowed(settings, id, envelope, dependency, fetchImpl) })
   const error = (response, e) => response.status(e.status || 503).json({ error: /^[A-Z_]+$/.test(e.message) ? e.message : 'CLOSURE_UNAVAILABLE', uncertain: e.message === 'CLOSURE_RESULT_UNCERTAIN' })
   async function evaluate(documentId, session) {
       const scope = { type: 'dependency', dependency: String(session.dependency).toLowerCase() }
       const evaluation = await preflight({ documentId, scope }, session)
-      const current = await store.forSession(session).read(evaluation.documentId)
+      const sessionStore = store.forSession(session)
+      const current = await sessionStore.readForReconciliation(evaluation.documentId)
       if (current.envelope.revision !== evaluation.envelopeRevision) throw Object.assign(new Error('CLOSURE_STALE_EVALUATION'), { status: 409 })
       await provider.authorizeOrdinaryClosure({ documentId: evaluation.documentId, dependency: scope.dependency, actorUserId: session.alfresco.id,
         authorization: session.authorization, action: 'CLOSE_INTERVENTION', envelopeRevision: current.envelope.revision })
-      let enabled = false
-      try { assertClosureWritesEnabled(settings); enabled = true } catch { /* read-only evaluation */ }
-      const closed = current.envelope.closureProcesses?.find(p => p.schemaVersion === 2 && p.executionMode === 'ALFRESCO' && p.state === 'CERRADA' && p.dependency === scope.dependency)
+      let writeBlockReason = null
+      try { assertClosureWritesEnabled(settings); closureFolders(settings, scope.dependency) }
+      catch (error) { writeBlockReason = /^CLOSURE_[A-Z_]+$/.test(error.message) ? error.message : 'CLOSURE_WRITE_ENVIRONMENT_UNAVAILABLE' }
+      const enabled = writeBlockReason === null
+      const independent = await records?.read(evaluation.documentId, scope.dependency)
+      const historical = current.envelope.closureProcesses?.find(p => p.schemaVersion === 2 && p.executionMode === 'ALFRESCO' && p.state === 'CERRADA' && p.dependency === scope.dependency)
       const pending = current.envelope.closureOperations?.filter(o => o.phase !== 'COMMITTED') || []
-      const own = pending.find(o => o.dependency === scope.dependency && o.actorUserId === session.alfresco.id)
-      const verifiedClosure = closed && !store.hasUncertain(evaluation.documentId) && !pending.some(o => o.dependency === scope.dependency)
-      return { evaluation, sourcePropertiesHash: evidenceHash(current.node.properties || {}),
-        writesEnabled: enabled, uncertain: store.hasUncertain(evaluation.documentId), closed: Boolean(verifiedClosure), closedAt: verifiedClosure ? closed.at : null,
+      if (historical && independent?.prepared || pending.length && independent?.prepared) throw Object.assign(new Error('CLOSURE_REGISTER_CONFLICT'), { status: 409 })
+      const closed = independent?.state === 'COMMITTED' ? independentClosureProcess(independent) : historical
+      const own = pending.find(o => o.placement && o.actorUserId === session.alfresco.id && o.dependency === scope.dependency)
+      const closedOperation = current.envelope.closureOperations?.find(o => o.id === closed?.events[0]?.operationId)
+      const placementUnverified = closedOperation?.placement && !await placement.verify(documentId, closedOperation.placement, session.authorization, {
+        verifyBaseline: current.envelope.revision === closedOperation.expectedEnvelopeRevision + 2,
+      })
+      const uncertain = Boolean(store.hasUncertain(evaluation.documentId) || independent?.state === 'UNCERTAIN' || placementUnverified)
+      const verifiedClosure = closed && !uncertain && !pending.some(o => o.dependency === scope.dependency)
+      const closureOperationState = verifiedClosure ? 'COMMITTED' : uncertain ? 'UNCERTAIN' : pending.length ? 'PREPARED' : independent?.state || 'NO_RECORD_OBSERVED'
+      const eligible = enabled && closureOperationState === 'NO_RECORD_OBSERVED' && evaluation.preliminaryCompliance === 'MET' && !evaluation.blockingReasons.length && !evaluation.knowledgeSummary.exclusivelyKnowledge
+      let placementBlockReason = null
+      if (eligible) {
+        try { await placement.prepare(documentId, scope.dependency, current.envelope, session.authorization) }
+        catch (error) { placementBlockReason = /^CLOSURE_[A-Z_]+$/.test(error.message) ? error.message : 'CLOSURE_PLACEMENT_UNAVAILABLE' }
+      }
+      return { evaluation, closureOperationState, placementBlockReason, sourcePropertiesHash: evidenceHash(current.node.properties || {}),
+        writesEnabled: enabled, writeBlockReason, uncertain, closed: Boolean(verifiedClosure), closedAt: verifiedClosure ? closed.at : null,
         closedBy: verifiedClosure ? closed.authority.userId : null, closureProcessId: verifiedClosure ? closed.id : null,
         closureReceipt: verifiedClosure ? { schemaVersion: 2, executionMode: 'ALFRESCO', processId: closed.id, documentId: closed.documentId,
           dependency: closed.dependency, actorUserId: closed.authority.userId, at: closed.at, operationId: closed.events[0].operationId } : null,
-        canClose: enabled && !store.hasUncertain(evaluation.documentId) && !closed && !pending.length && evaluation.preliminaryCompliance === 'MET' && !evaluation.blockingReasons.length && !evaluation.knowledgeSummary.exclusivelyKnowledge,
+        canClose: eligible && !placementBlockReason,
+        resolutionReason: independent?.state === 'ABORTED' ? independent.outcome.evidence : null,
         pendingOperation: own ? { requestKey: own.requestKey, reason: own.reason, expectedEnvelopeRevision: own.expectedEnvelopeRevision } : null }
   }
   app.get('/api/documents/closure', requireSession, async (request, response) => {

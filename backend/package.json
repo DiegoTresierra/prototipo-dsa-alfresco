@@ -7,6 +7,7 @@
     "test": "node --test src/*.test.js",
     "dev": "node --watch-path=src src/index.js",
     "start": "node src/index.js",
+    "start:institutional": "node scripts/start-institutional.mjs",
     "hierarchy:check": "node scripts/check-hierarchy-service.mjs",
     "hierarchy:pilot:check": "node scripts/check-hierarchy-pilot.mjs",
     "hierarchy:migration:plan": "node scripts/plan-hierarchy-migration.mjs",

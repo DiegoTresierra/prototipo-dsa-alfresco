@@ -1,4 +1,5 @@
 import { parseDocumentWriteTrial } from './documentWriteTrial.js'
+import { devAcceptanceAcknowledgement, isBoundedWriteProfile, parseDocumentWriteAcceptance } from './documentWriteAcceptance.js'
 import { parseGroupMappings, distributionGroupIds } from './groupMappings.js'
 import dotenv from 'dotenv'
 import fs from 'node:fs'
@@ -7,12 +8,17 @@ import { fileURLToPath } from 'node:url'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const backendRoot = path.join(projectRoot, 'backend')
-for (const environmentPath of [
-  path.join(backendRoot, '.env.local'),
-  path.join(projectRoot, '.env.local'),
-  path.join(backendRoot, '.env'),
-  path.join(projectRoot, '.env'),
-]) {
+const environmentPaths = process.env.ISOLATED_BACKEND_RUNTIME === 'true'
+  ? [path.join(backendRoot, '.env.local')]
+  : process.env.ISOLATED_BACKEND_RUNTIME === 'fixture'
+    ? []
+    : [
+        path.join(backendRoot, '.env.local'),
+        path.join(projectRoot, '.env.local'),
+        path.join(backendRoot, '.env'),
+        path.join(projectRoot, '.env'),
+      ]
+for (const environmentPath of environmentPaths) {
   if (fs.existsSync(environmentPath)) dotenv.config({ path: environmentPath, override: false })
 }
 
@@ -36,9 +42,18 @@ export function dispatchPilotSettings(environment = process.env) {
   return {
     writesEnabled: environment.DISPATCH_ALFRESCO_WRITES_ENABLED === 'true',
     attentionWritesEnabled: environment.ATTENTION_ALFRESCO_WRITES_ENABLED === 'true',
+    proposalWritesEnabled: environment.DOCUMENT_PROPOSAL_WRITES_ENABLED === 'true',
+    responseLinkWritesEnabled: environment.DOCUMENT_RESPONSE_LINK_WRITES_ENABLED === 'true',
+    writeProfile: environment.DOCUMENT_WRITE_PROFILE || '',
+    externalWritersFenced: environment.DOCUMENT_EXTERNAL_WRITERS_FENCED === 'true',
     trialExternalWritersPaused: environment.DOCUMENT_WRITE_TRIAL_NO_EXTERNAL_WRITERS_CONFIRMED === 'true',
     environment: environment.DISPATCH_PILOT_ENVIRONMENT || '',
     environments: {
+      institutional: {
+        enabled: environment.DOCUMENT_INSTITUTIONAL_WRITES_ENABLED === 'true',
+        acknowledgement: environment.DOCUMENT_INSTITUTIONAL_WRITER_ACK || '',
+        expectedTarget: environment.DOCUMENT_INSTITUTIONAL_ALFRESCO_TARGET || '',
+      },
       dev: {
         enabled: true,
         acknowledgement: environment.DISPATCH_PILOT_ACK || '',
@@ -60,16 +75,57 @@ if (!Array.isArray(technicalUserIds) || technicalUserIds.some(id => typeof id !=
 }
 const groupMappings = parseGroupMappings()
 const documentWriteTrial = parseDocumentWriteTrial(process.env.DOCUMENT_WRITE_TRIAL_SCOPE_JSON)
-if (process.env.ATTENTION_ALFRESCO_WRITES_ENABLED === 'true' && !documentWriteTrial) {
+const officeInboxNodeIds = parseJson('ALFRESCO_OFFICE_INBOX_NODE_IDS_JSON', {})
+const proposalFolderNodeIds = parseJson('ALFRESCO_PROPOSAL_FOLDER_NODE_IDS_JSON', {})
+const officialDraftFolders = parseJson('ALFRESCO_OFFICIAL_DRAFT_FOLDERS_JSON', {})
+const writeProfile = process.env.DOCUMENT_WRITE_PROFILE || ''
+const documentWriteAcceptance = writeProfile === 'dev-acceptance'
+  ? parseDocumentWriteAcceptance(process.env.DOCUMENT_DEV_ACCEPTANCE_SCOPE_JSON, {
+      officeInboxNodeIds,
+      draftFolders: officialDraftFolders,
+      proposalFolderNodeIds,
+      additionalFolderIds: [process.env.DOCUMENT_CLOSURE_INDEPENDENT_FOLDER_ID].filter(Boolean),
+    })
+  : null
+if (writeProfile === 'dev-acceptance' && process.env.OFFICIAL_EMISSION_WRITES_ENABLED === 'true' &&
+    (!documentWriteAcceptance || documentWriteAcceptance.allowedEmissionCodes.size === 0)) {
+  throw new Error('DOCUMENT_DEV_ACCEPTANCE_EMISSION_CODE_REQUIRED')
+}
+if (writeProfile === 'dev-acceptance') {
+  const target = process.env.ALFRESCO_TARGET?.replace(/\/+$/, '')
+  const expectedTarget = process.env.DISPATCH_PILOT_ALFRESCO_TARGET?.replace(/\/+$/, '')
+  if (process.env.DOCUMENT_DEV_ACCEPTANCE_WRITES_ENABLED !== 'true' ||
+      process.env.DOCUMENT_DEV_ACCEPTANCE_ACK !== devAcceptanceAcknowledgement ||
+      process.env.DISPATCH_PILOT_ENVIRONMENT !== 'dev' ||
+      process.env.DOCUMENT_EXTERNAL_WRITERS_FENCED !== 'false' ||
+      !path.isAbsolute(process.env.DISPATCH_PILOT_LEASE_PATH || '') ||
+      !process.env.DISPATCH_PILOT_ACK || target !== expectedTarget || !documentWriteAcceptance) {
+    throw new Error('DOCUMENT_DEV_ACCEPTANCE_PREFLIGHT_REQUIRED')
+  }
+}
+if (process.env.DOCUMENT_PROPOSAL_WRITES_ENABLED === 'true' && !isBoundedWriteProfile(writeProfile)) {
+  throw new Error('DOCUMENT_PROPOSAL_WRITE_PROFILE_REQUIRED')
+}
+if (process.env.DOCUMENT_RESPONSE_LINK_WRITES_ENABLED === 'true' && !isBoundedWriteProfile(writeProfile)) {
+  throw new Error('DOCUMENT_RESPONSE_LINK_PROFILE_REQUIRED')
+}
+if (documentWriteTrial && isBoundedWriteProfile(writeProfile)) {
+  throw new Error('DOCUMENT_FENCED_PROFILE_TRIAL_CONFLICT')
+}
+if (process.env.ATTENTION_ALFRESCO_WRITES_ENABLED === 'true' && !documentWriteTrial && !isBoundedWriteProfile(writeProfile)) {
   throw new Error('DOCUMENT_WRITE_TRIAL_SCOPE_REQUIRED')
 }
 if (documentWriteTrial && (process.env.DISPATCH_PILOT_ENVIRONMENT !== 'dev' ||
     !path.isAbsolute(process.env.DISPATCH_PILOT_LEASE_PATH || ''))) {
   throw new Error('DOCUMENT_WRITE_TRIAL_DEV_LEASE_REQUIRED')
 }
+if (process.env.DOCUMENT_WRITE_PROFILE === 'institutional' && !path.isAbsolute(process.env.DISPATCH_PILOT_LEASE_PATH || '')) {
+  throw new Error('DOCUMENT_INSTITUTIONAL_LEASE_PATH_REQUIRED')
+}
 export const config = {
   documentWriteTrial,
   port: Number(process.env.PORT || 3000),
+  bindAddress: process.env.BIND_ADDRESS || '',
   sessionSecret: required('SESSION_SECRET'),
   cookieSecure: process.env.COOKIE_SECURE === 'true',
   alfrescoTarget: required('ALFRESCO_TARGET').replace(/\/+$/, ''),
@@ -78,8 +134,11 @@ export const config = {
   ssoAuthMode: process.env.ALFRESCO_SSO_AUTH_MODE || 'bearer',
   groupMappings,
   userInboxNodeIds: parseJson('ALFRESCO_USER_INBOX_NODE_IDS_JSON', {}),
-  officeInboxNodeIds: parseJson('ALFRESCO_OFFICE_INBOX_NODE_IDS_JSON', {}),
+  proposalFolderNodeIds,
+  officeInboxNodeIds,
+  documentWriteAcceptance,
   documentClosure: {
+    independentFolderId: process.env.DOCUMENT_CLOSURE_INDEPENDENT_FOLDER_ID || '',
     writesEnabled: process.env.DOCUMENT_CLOSURE_WRITES_ENABLED === 'true',
     environment: process.env.DOCUMENT_CLOSURE_ENVIRONMENT || '',
     expectedTarget: process.env.DOCUMENT_CLOSURE_EXPECTED_TARGET || '',
@@ -89,13 +148,18 @@ export const config = {
   dispatchPersistence: process.env.DISPATCH_PERSISTENCE || 'alfresco',
   dispatchPilot: dispatchPilotSettings(),
   officialEmission: {
+    directWritesEnabled:process.env.OFFICIAL_DIRECT_EMISSION_WRITES_ENABLED === 'true',
     writesEnabled: process.env.OFFICIAL_EMISSION_WRITES_ENABLED === 'true',
     expectedTarget: process.env.OFFICIAL_EMISSION_EXPECTED_TARGET || '',
     acknowledgement: process.env.OFFICIAL_EMISSION_ACK || '',
     leasePath: process.env.OFFICIAL_EMISSION_LEASE_PATH || path.join(backendRoot, 'data', 'official-emission.lock'),
+    draftWritesEnabled: process.env.OFFICIAL_DRAFT_WRITES_ENABLED === 'true',
+    draftFolders: officialDraftFolders,
+    directTypes: parseJson('ALFRESCO_DIRECT_FORMALIZATION_TYPES_JSON', {}),
     reconciliationPath: process.env.OFFICIAL_EMISSION_RECONCILIATION_FILE || '',
     reconciliationSha256: process.env.OFFICIAL_EMISSION_RECONCILIATION_SHA256 || '',
   },
+  directorDeliveryRetryWritesEnabled: process.env.DIRECTOR_DELIVERY_RETRY_WRITES_ENABLED === 'true',
   hierarchyReadStorage: process.env.HIERARCHY_READ_STORAGE || 'alfresco',
     hierarchyPilot: {
       expectedContainers: [process.env.ALFRESCO_HIERARCHY_PILOT_EXPECTED_CONTAINER, process.env.ALFRESCO_HIERARCHY_PILOT_EXPECTED_AUDIT, process.env.ALFRESCO_HIERARCHY_PILOT_EXPECTED_LAB],
@@ -139,7 +203,6 @@ export const config = {
     specialistReassignmentsEnabled: process.env.ALFRESCO_HIERARCHY_SPECIALIST_REASSIGNMENTS_ENABLED === 'true',
   },
   technicalUserIds,
-  documentIssuerAssignments: parseJson('ALFRESCO_DOCUMENT_ISSUER_ASSIGNMENTS_JSON', {}),
   keycloak: {
     issuer: required('KEYCLOAK_ISSUER'),
     clientId: required('KEYCLOAK_CLIENT_ID'),

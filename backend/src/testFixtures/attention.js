@@ -115,7 +115,8 @@ export function attentionFixture() {
   const addResponse = () => {
     const node = pdf(responseId, 'director', 'dsa-emitted', 'DSA')
     Object.assign(node.properties, { 'gd:numero': '1', 'gd:codigoDocumental': 'DSA', 'gd:cicloDocumental': 2026,
-      'gd:fechaDocumento': '2026-11-23', 'gd:identidadEmision': JSON.stringify({ version: 1, actorId: 'director', requestKey: 'official-fixture', payloadHash: 'a'.repeat(64) }) })
+      'gd:tipoDocumental': 'OFICIO', 'gd:fechaDocumento': '2026-11-23',
+      'gd:identidadEmision': JSON.stringify({ version: 1, actorId: 'director', requestKey: 'official-fixture', payloadHash: 'a'.repeat(64) }) })
     nodes.set(responseId, node); folders.get('dsa-emitted').add(responseId)
   }
   return { settings, nodes, folders, references, state, fetchImpl, repository, seed, envelope, seedDirectionOwnAssignment, addResponse }

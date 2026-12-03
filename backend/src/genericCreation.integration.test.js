@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { identityResponse } from './testFixtures/institutionalIdentity.js'
 
 test('generic creation revalidates the exact current recipient, constructs type metadata and verifies the resulting node', async (t) => {
-  Object.assign(process.env, { PORT: '0', SESSION_SECRET: 'generic-fixture', ALFRESCO_TARGET: 'https://generic.invalid',
+  Object.assign(process.env, { ISOLATED_BACKEND_RUNTIME: 'fixture', PORT: '0', SESSION_SECRET: 'generic-fixture', ALFRESCO_TARGET: 'https://generic.invalid',
     KEYCLOAK_ISSUER: 'https://keycloak.invalid', KEYCLOAK_CLIENT_ID: 'fixture', KEYCLOAK_REDIRECT_URI: 'http://localhost/callback',
     DISPATCH_PERSISTENCE: 'alfresco', DISPATCH_ALFRESCO_WRITES_ENABLED: 'false', OFFICIAL_EMISSION_WRITES_ENABLED: 'false',
     ALFRESCO_DISTRIBUTION_SERVICE_USERNAME: 'directory', ALFRESCO_DISTRIBUTION_SERVICE_PASSWORD: 'fixture-only',
@@ -48,7 +48,10 @@ test('generic creation revalidates the exact current recipient, constructs type 
       return Response.json({ entry: { id: 'target', enabled: state.enabled } })
     }
     if (p.endsWith('/people/sender')) return Response.json({ entry: { id: 'sender', enabled: true } })
-    if (p.endsWith('/classes/gd_clasificacion')) return Response.json({ properties: state.mismatchModel ? {} : { 'gd:tipoDocumental': { dataType: 'd:text', multiValued: false, protected: false } } })
+    if (p.endsWith('/classes/gd_clasificacion')) return Response.json({ properties: state.mismatchModel ? {} : { 'gd:tipoDocumental': {
+      dataType: 'd:text', multiValued: false, protected: false,
+      constraints: [{ type: 'LIST', parameters: { allowedValues: ['Oficio'] } }],
+    } } })
     if (p.endsWith('/nodes/target-folder')) return Response.json({ entry: { id: state.mismatchFolder ? 'other-folder' : 'target-folder', isFolder: true, allowableOperations: state.folderAllowed ? ['create'] : [] } })
     if (p.endsWith('/nodes/target-folder/children') && options.method === 'POST') {
       assert.ok(options.body instanceof FormData)

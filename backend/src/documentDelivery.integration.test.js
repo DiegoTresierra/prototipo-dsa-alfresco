@@ -1,12 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
+import os from 'node:os'
+import path from 'node:path'
 import { once } from 'node:events'
 import { identityResponse } from './testFixtures/institutionalIdentity.js'
 
 test('legacy creation cannot bypass official emission; recovery only associates an authorized original without ACL changes', async (t) => {
   Object.assign(process.env, {
     DISPATCH_PERSISTENCE: 'alfresco', DISPATCH_ALFRESCO_WRITES_ENABLED: 'false', OFFICIAL_EMISSION_WRITES_ENABLED: 'false',
+    DIRECTOR_DELIVERY_RETRY_WRITES_ENABLED: 'true',
+    DOCUMENT_WRITE_PROFILE: 'institutional',
+    DOCUMENT_INSTITUTIONAL_WRITES_ENABLED: 'true',
+    DOCUMENT_INSTITUTIONAL_WRITER_ACK: 'exclusive-writer-institutional-documents',
+    DOCUMENT_INSTITUTIONAL_ALFRESCO_TARGET: 'https://alfresco.invalid',
+    DOCUMENT_EXTERNAL_WRITERS_FENCED: 'true',
+    DISPATCH_PILOT_LEASE_PATH: path.join(os.tmpdir(), `delivery-${process.pid}.lock`),
+    DISPATCH_PILOT_ENVIRONMENT: 'institutional',
+    DISPATCH_PREPROD_ALFRESCO_TARGET: 'https://preprod.invalid',
     PORT: '0', SESSION_SECRET: 'delivery-fixture', ALFRESCO_TARGET: 'https://alfresco.invalid',
     KEYCLOAK_ISSUER: 'https://keycloak.invalid', KEYCLOAK_CLIENT_ID: 'test', KEYCLOAK_REDIRECT_URI: 'http://localhost/callback',
     ALFRESCO_GROUP_MAPPINGS_JSON: JSON.stringify({ dependencies: { DTI: 'GROUP_DTI', DSA: 'GROUP_DSA' }, functions: { direccion: 'GROUP_DIRECTORS' } }),
@@ -63,6 +74,12 @@ test('legacy creation cannot bypass official emission; recovery only associates 
   const retry = () => realFetch(base + '/api/documents/retry-director-delivery', options())
   assert.equal((await realFetch(base + '/api/documents/send-to-director', options())).status, 403)
   assert.equal(calls.length, 0, 'no new PDF or service write when official emission is disabled')
+  config.directorDeliveryRetryWritesEnabled = false
+  const disabled = await retry()
+  assert.equal(disabled.status, 503)
+  assert.equal((await disabled.json()).error, 'DIRECTOR_DELIVERY_RETRY_WRITES_DISABLED')
+  assert.equal(calls.length, 0, 'disabled recovery must not contact Alfresco')
+  config.directorDeliveryRetryWritesEnabled = true
   const missing = await retry()
   assert.equal(missing.status, 409)
   assert.equal((await missing.json()).error, 'DIRECTOR_RECIPIENT_NODE_READ_REQUIRED')

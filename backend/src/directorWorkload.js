@@ -22,13 +22,19 @@ function receivedAssignmentState(dependency, snapshot) {
   const items = []
   const excludedFolders = [receipts?.emittedFolder, receipts?.knowledgeFolder].filter(Boolean)
   if (receipts?.folder) for (const [id, memberships] of snapshot.institutionalMemberships) {
-    if (!memberships.has(receipts.folder)) continue
+    const received = memberships.has(receipts.folder)
+    const filed = Boolean(receipts.closedFolder && memberships.has(receipts.closedFolder))
+    if (!received && !filed) continue
     const node = snapshot.actorNodes.get(id)
     if (!node || node.id !== id) continue // No identity or metadata from a technically discovered node is exposed.
     const origin = text(node.properties?.['gd:dependenciaOrigen'])
-    if (excludedFolders.some(folder => folder === node.parentId || memberships.has(folder)) ||
-        (receipts.actorId && node.createdByUser?.id === receipts.actorId) || origin?.toLowerCase() === dependency) continue
-    const assignmentStatus = classifyReceivedAssignment(node, receipts.envelopes.get(id), dependency, receipts.actorReceipts.has(id))
+    if (!filed && (excludedFolders.some(folder => folder === node.parentId || memberships.has(folder)) ||
+        (receipts.actorId && node.createdByUser?.id === receipts.actorId) || origin?.toLowerCase() === dependency)) continue
+    const envelope = receipts.envelopes.get(id)
+    const receipt = envelope?.closureOperations?.find(op => op.dependency === dependency && op.executionMode === 'ALFRESCO' &&
+      op.phase === 'COMMITTED' && op.placement?.destination === receipts.closedFolder)
+    const assignmentStatus = filed ? (!received && receipt && (!receipt.placement.updateState || node.properties?.['gd:estado'] === 'ATENDIDO')
+      ? 'CLOSED' : 'UNVERIFIABLE') : classifyReceivedAssignment(node, envelope, dependency, receipts.actorReceipts.has(id))
     counts[assignmentStatus]++
     items.push({ document: visibleDocument(node), assignmentStatus, receivedAt: null })
   }
@@ -102,4 +108,25 @@ export function buildDirectorWorkload(dependency, hierarchy, snapshot, evaluated
     receivedDocuments,
     assignments: [...assignments.values()].sort((a, b) => Date.parse(b.assignedAt) - Date.parse(a.assignedAt) || a.id.localeCompare(b.id)),
   }
+}
+
+export async function annotateWorkloadClosures(workload, readStates) {
+  const byDocument = new Map()
+  for (const row of workload.receivedDocuments.items) byDocument.set(row.document.id, row)
+  const ids = new Set([...byDocument.keys(), ...workload.assignments.map(row => row.document.id)])
+  let statuses
+  try { statuses = await readStates([...ids]) }
+  catch { statuses = new Map([...ids].map(id => [id, 'UNCERTAIN'])) }
+  for (const documentId of ids) {
+    const state = statuses.get(documentId)
+    const row = byDocument.get(documentId)
+    if (!row || row.assignmentStatus === 'CLOSED') continue
+    const status = state === 'COMMITTED' ? 'CLOSED' : ['PREPARED', 'UNCERTAIN'].includes(state) ? 'UNVERIFIABLE' : row.assignmentStatus
+    workload.receivedDocuments.counts[row.assignmentStatus]--
+    row.assignmentStatus = status
+    workload.receivedDocuments.counts[status]++
+  }
+  workload.assignments = workload.assignments.filter(row => statuses.get(row.document.id) !== 'COMMITTED')
+  if ([...statuses.values()].includes('UNCERTAIN')) workload.coverage.status = 'PARTIAL'
+  return workload
 }

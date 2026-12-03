@@ -1,0 +1,8 @@
+[
+  { "value": "OFICIO", "label": "Oficio" },
+  { "value": "MEMORANDO", "label": "Memorando" },
+  { "value": "INFORME", "label": "Informe" },
+  { "value": "CARTA", "label": "Carta" },
+  { "value": "PROVEIDO", "label": "Proveído" },
+  { "value": "RESOLUCION", "label": "Resolución" }
+]

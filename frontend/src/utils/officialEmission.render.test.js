@@ -23,7 +23,7 @@ test('official form restores same key and parameters after reload, including a p
     assert.ok(html.includes('same-original-key'))
     assert.ok(html.includes('Original subject'))
     assert.ok(html.includes('Original description'))
-    assert.match(html, /value="2025 - II" selected=""/)
+    assert.match(html, /<input[^>]*name="documentPeriod"[^>]*readonly=""[^>]*value="2025 - II"/)
     assert.ok(html.includes('Conciliar emisión pendiente'))
     assert.ok(html.includes('Se determina al emitir'))
   } finally {

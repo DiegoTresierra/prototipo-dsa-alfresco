@@ -47,7 +47,8 @@ export function createApprovedResponseEmission({ alfrescoAdapter, officialEmitte
       const hash = officialEmissionPayloadHash(actor, context.identity.dependency, payload, binding)
       const payloadHash = reviewHash(stableJson([binding, hash, input.expectedRevision, input.expectedVersionId]))
       if (op && op.payloadHash !== payloadHash) fail('REVIEW_IDEMPOTENCY_CONFLICT')
-      const expected = { requestKey: officialKey, payloadHash: hash, contentSha256: binding.contentSha256, metadataSha256: binding.metadataSha256,
+      const expected = { requestKey: officialKey, payloadHash: hash, proposalDocumentId: p.proposalDocumentId,
+        contentSha256: binding.contentSha256, metadataSha256: binding.metadataSha256,
         recipientDependency: options.recipientDependency, receiptCategory: options.receiptCategory }
       const receipt = async (documentId, options = {}) => {
         const r = { schemaVersion: 1, ...binding, record: await context.officialReceipt(documentId, expected, options) }
@@ -115,7 +116,7 @@ export function createApprovedResponseEmission({ alfrescoAdapter, officialEmitte
       } catch (error) {
         try {
           stored = await context.read()
-          const found = await context.findOfficial(officialKey)
+          const found = await context.findOfficial(officialKey, p.proposalDocumentId)
           let evidence = op.emission
           if (found) {
             const observed = await receipt(found, { requireDelivery: false })

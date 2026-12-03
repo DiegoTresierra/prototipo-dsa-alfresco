@@ -11,7 +11,8 @@ function fixture() {
   const process = applyReviewEvent({ schemaVersion: 1, id: 'process', originalDocumentId: 'original', proposalDocumentId: 'secret-proposal',
     authorUserId: 'author', authorRole: 'direccion', dependency: 'dsa', assignmentId: null, revision: 0, state: 'BORRADOR', snapshot: null, events: [], approval: null, emissionDocumentId: null }, event, { verified: true })
   const state = { denied: false, originalDenied: false, foreignDenied: false, bytes, relation: true, version, processes: [process], actorHeaders: [] }
-  const envelope = () => ({ schemaVersion: 1, revision: 0, documentId: 'original', dispatches: [], history: [], reviewProcesses: state.processes })
+  const envelope = () => ({ schemaVersion: 1, revision: 0, documentId: 'original', dispatches: [], history: [],
+    reviewProcesses: state.processes, reviewOperations: state.operations || [] })
   const page = (entries) => ({ list: { pagination: { skipCount: 0, hasMoreItems: false }, entries: entries.map((entry) => ({ entry })) } })
   const fetch = async (url, options) => {
     assert.equal(options.method, 'GET'); assert.equal(options.redirect, 'error'); state.actorHeaders.push(options.headers.Authorization)
@@ -25,7 +26,7 @@ function fixture() {
     if (path.endsWith('/versions/1.0/content')) return new Response(state.bytes)
     throw new Error('Unexpected GET')
   }
-  return { state, reader: createResponseProposalReader({ alfrescoTarget: 'https://mock.invalid' }, fetch) }
+  return { state, fetch, reader: createResponseProposalReader({ alfrescoTarget: 'https://mock.invalid' }, fetch) }
 }
 
 test('reader returns empty for legacy documents, verifies persisted version with actor identity only', async () => {
@@ -68,4 +69,39 @@ test('empty PDF, forged bytes, missing relation and version metadata are explici
     const { state, reader } = fixture(); mutate(state)
     assert.equal((await reader.list('original', { authorization: 'actor' })).proposals[0].status, expected)
   }
+})
+
+test('only the original authorized director can recover a pending approved-proposal emission', async () => {
+  const { state, fetch } = fixture()
+  let process = state.processes[0]
+  const review = (recipient) => ({ schemaVersion: 1, processId: process.id, affectedRevision: process.revision,
+    snapshot: structuredClone(process.snapshot), recipient })
+  process = applyReviewEvent(process, { id: 'submit', requestKey: 'submit', action: 'SUBMIT', actorUserId: 'author',
+    actorRole: 'direccion', dependency: 'dsa', at: '2026-11-19T15:01:00Z', expectedRevision: process.revision,
+    snapshot: null, reason: '', emissionDocumentId: null,
+    review: review({ userId: 'reviewer', functionalRole: 'direccion', dependency: 'dsa' }) }, { verified: true, reviewerVerified: true })
+  process = applyReviewEvent(process, { id: 'approve', requestKey: 'approve', action: 'APPROVE', actorUserId: 'reviewer',
+    actorRole: 'direccion', dependency: 'dsa', at: '2026-11-19T15:02:00Z', expectedRevision: process.revision,
+    snapshot: null, reason: '', emissionDocumentId: null, review: review(null) }, { verified: true, reviewerVerified: true })
+  state.processes = [process]
+  const requestKey = 'emit-pending'
+  state.operations = [{
+    schemaVersion: 1, id: reviewHash(JSON.stringify(['original', 'reviewer', requestKey])), requestKey, actorUserId: 'reviewer',
+    dependency: 'dsa', action: 'EMIT', payloadHash: reviewHash('payload'), expectedRevision: process.revision,
+    processId: process.id, proposalDocumentId: process.proposalDocumentId, previousVersionIds: ['1.0'],
+    phase: 'UNCERTAIN', at: '2026-11-19T15:03:00Z', snapshot: process.snapshot, emission: null,
+    emissionOptions: { documentPeriod: '2026 - II', priority: 'Normal', recipientDependency: 'DTI', receiptCategory: 'por-atender' },
+  }]
+  const settings = { alfrescoTarget: 'https://mock.invalid', organizationalHierarchyProvider: {
+    async resolveReviewers() { return { verified: true, reviewers: [{ userId: 'reviewer' }] } },
+  } }
+  const authorized = { authorization: 'actor', dependency: 'DSA', functionalRole: 'direccion',
+    authorizationStatus: 'active', capabilities: ['documents:write'], alfresco: { id: 'reviewer' } }
+  const result = createResponseProposalReader(settings, fetch)
+  const pending = await result.list('original', authorized)
+  assert.deepEqual(pending.proposals[0].pendingEmission, {
+    processId: process.id, requestKey, expectedRevision: process.revision, expectedVersionId: '1.0',
+    documentPeriod: '2026 - II', priority: 'Normal', recipientDependency: 'DTI', receiptCategory: 'por-atender',
+  })
+  assert.equal(pending.proposals[0].dependency, 'DSA')
 })

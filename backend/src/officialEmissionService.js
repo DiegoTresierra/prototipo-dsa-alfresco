@@ -7,12 +7,18 @@ import { validatePilotEnvironment, acquirePilotLease } from './dispatchPilot.js'
 import { revalidateInstitutionalIdentity } from './institutionalIdentity.js'
 import { stableJson, sha256, validateReconciliation } from './emissionReconciliation.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
-import { assertInterventionMutable } from './closedInterventionPolicy.js'
-import { resolveDocumentIssuer } from './documentIssuer.js'
+import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
+import { resolveDocumentIssuerWithService } from './documentIssuer.js'
+import { assertNoPendingDraftVersion, readOfficialDraft, verifyOfficialDraft, fileOfficialDraft, officialDraftPolicy } from './officialDrafts.js'
+import { createOfficialNumberingIntent } from './officialNumberingIntent.js'
+import { isBoundedWriteProfile, isEmissionCodeAllowed } from './documentWriteAcceptance.js'
+import { assertDocumentType } from './documentTypeCatalog.js'
+import { proposalMetadataHash, verifyProposalPdf } from './responseReview.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const fail = (code, status = 503) => Object.assign(new Error(code), { status })
-export const officialEmissionAck = 'single-instance-exclusive-writer-official-emission-dev'
+export const officialEmissionAck = 'owner-authorized-dev-scoped-official-emission'
+export const officialInstitutionalEmissionAck = 'exclusive-writer-institutional-official-emission'
 export const officialEmissionMetadataWarnings = Object.freeze(['DOCUMENT_PRIORITY_NOT_PERSISTED', 'ACADEMIC_PERIOD_NOT_PERSISTED'])
 export const officialEmissionName = (actorId, requestKey) => `emission-${sha256(stableJson({ actorId, requestKey }))}.pdf`
 export const reviewedEmissionKey = (originalId, processId, approvalEventId) => `review-${sha256(stableJson([originalId, processId, approvalEventId]))}`
@@ -23,7 +29,7 @@ export function officialEmissionPayload(actorId, code, input, review = null) {
 }
 export const officialEmissionPayloadHash = (actorId, code, input, review = null) => sha256(stableJson(officialEmissionPayload(actorId, code, input, review)))
 
-export function createOfficialEmissionService(settings, fetchImpl = (...args) => globalThis.fetch(...args), clock = () => new Date()) {
+export function createOfficialEmissionService(settings, fetchImpl = (...args) => globalThis.fetch(...args), clock = () => new Date(), withDocument) {
   const pilot = settings.officialEmission || {}
   let active = 0
   const uncertain = new Set()
@@ -33,8 +39,10 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
   let releaseLease = () => {}
   let exclusion = async () => false
   if (pilot.writesEnabled) {
-    validatePilotEnvironment(settings)
-    if (settings.dispatchPilot.environment !== 'dev' || pilot.expectedTarget !== settings.alfrescoTarget || pilot.acknowledgement !== officialEmissionAck) throw fail('OFFICIAL_ENVIRONMENT_CONFIRMATION_REQUIRED')
+    validatePilotEnvironment(settings, 'emit')
+    if (settings.documentWriteTrial) throw fail('DOCUMENT_WRITE_TRIAL_OPERATION_DENIED', 403)
+    const acknowledgement = { dev: officialEmissionAck, institutional: officialInstitutionalEmissionAck }[settings.dispatchPilot.environment]
+    if (!acknowledgement || pilot.expectedTarget !== settings.alfrescoTarget || pilot.acknowledgement !== acknowledgement) throw fail('OFFICIAL_ENVIRONMENT_CONFIRMATION_REQUIRED')
     if (pilot.reconciliationPath || pilot.reconciliationSha256) {
       let raw
       try { raw = fs.readFileSync(pilot.reconciliationPath) } catch { throw fail('OFFICIAL_RECONCILIATION_APPROVAL_REQUIRED') }
@@ -49,11 +57,12 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
         return Buffer.from(await response.arrayBuffer())
       })
     }
-    releaseLease = acquirePilotLease({ ...settings, dispatchPersistence: 'alfresco', dispatchPilot: { ...settings.dispatchPilot, leasePath: pilot.leasePath } })
+    releaseLease = acquirePilotLease({ ...settings, dispatchPersistence: 'alfresco', dispatchPilot: { ...settings.dispatchPilot, leasePath: pilot.leasePath } }, 'emit')
   }
   const withRequest = createDocumentQueue()
   // One issuer/queue shared by ALL sessions. Context is supplied in payload.
   const issuer = createAlfrescoNumberedIssuer({
+    pending: pilot.writesEnabled ? createOfficialNumberingIntent(settings.alfrescoTarget, pilot.leasePath) : undefined,
     assertReady: async () => {}, // per-request model/ACL/preflight below, no activation bypass
     reconcile: async ({ payload, requestKey }) => {
       const { context } = payload
@@ -69,6 +78,20 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
       await c.assertReview?.()
       uncertain.add(c.name)
       const properties = encodeEmissionMetadata({ ...allocation, actorId: c.actorId, payloadHash: c.hash })
+      if (c.draft) {
+        const current = await c.verifyDraft()
+        if (['gd:numero', 'gd:cicloDocumental', 'gd:identidadEmision', 'gd:codigoDocumental'].some(key => current.properties?.[key] != null)) throw fail('NUMBERING_RETRY_CONFLICT', 409)
+        await c.request('/nodes/' + encodeURIComponent(c.draft.id), c.authorization, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+            aspectNames: [...new Set([...c.draft.aspectNames, 'gd:identificacion', 'gd:clasificacion'])],
+            properties: { ...properties, ...c.descriptive },
+          }),
+        })
+        const stored = await c.verifyDraft()
+        const record = decodeEmissionMetadata(stored)
+        if (record.actorId !== c.actorId || record.requestKey !== allocation.requestKey || record.payloadHash !== c.hash) throw fail('NUMBERING_RETRY_CONFLICT', 409)
+        return record
+      }
       const form = new FormData()
       form.set('filedata', new Blob([payload.file], { type: 'application/pdf' }), c.name)
       form.set('name', c.name)
@@ -89,7 +112,15 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
       if (record.actorId !== c.actorId || record.requestKey !== allocation.requestKey || record.payloadHash !== c.hash) throw fail('NUMBERING_RETRY_CONFLICT', 409)
       return record
     },
-    finalize: async (record, payload) => payload.context.distribute(record),
+    finalize: async (record, payload) => {
+      const context = payload.context
+      if (context.draft) {
+        await context.assertReview()
+        await context.verifyDraft()
+        await fileOfficialDraft(context.request, context.authorization, context.folder, record.documentId)
+      }
+      await context.distribute(record)
+    },
     verify: async (record, payload) => {
       await payload.context.assertReview?.()
       await payload.context.reader.verify(record)
@@ -98,10 +129,19 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
       await payload.context.verifyContent(record)
     },
   })
-  async function issue(session, input, reviewed = null) {
+  async function issue(session, input, reviewed = null, draftInput = null) {
     if (session?.authorizationStatus !== 'active' || !['direccion', 'jefe-unidad', 'especialista'].includes(session.functionalRole) ||
         !session.capabilities?.includes('documents:write') || !session.capabilities?.includes('documents:read')) throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
     if (!pilot.writesEnabled) throw fail('OFFICIAL_EMISSION_WRITES_DISABLED')
+    if (
+        !draftInput &&
+        !reviewed &&
+        isBoundedWriteProfile(settings.dispatchPilot.writeProfile) &&
+        pilot.draftFolders?.[session.dependency] &&
+        pilot.directWritesEnabled !== true
+      ) {
+        throw fail('OFFICIAL_DRAFT_REQUIRED', 409)
+      }
     if (!reviewed && Object.keys(input).some((k) => /review|approv|proposal|originalDocument|responseDocument/i.test(k))) throw fail('OFFICIAL_REVIEW_SERVICE_REQUIRED', 403)
     if (Object.keys(input).some((k) => !['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory', 'file'].includes(k))) throw fail('OFFICIAL_INVALID_REQUEST', 400)
     const actorId = session.alfresco?.id
@@ -128,9 +168,16 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
         ['admin', 'administrator'].includes(service.username.toLowerCase())) throw fail('OFFICIAL_SERVICE_IDENTITY_REJECTED', 403)
     const dependency = String(session.dependency || '').toUpperCase()
     if (identity.authorizationStatus !== 'active' || identity.dependency !== dependency || !['DTI', 'DSA'].includes(dependency)) throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
+    if (input.documentType === 'RESOLUCION' && identity.functionalRole !== 'direccion') {
+      throw fail('OFFICIAL_DOCUMENT_TYPE_AUTHORITY_REQUIRED', 403)
+    }
     if (reviewed && identity.functionalRole !== 'direccion') throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
-    const issuerIdentity = await resolveDocumentIssuer(settings, identity, path => request(path, authorization))
+    const issuerIdentity = await resolveDocumentIssuerWithService(settings, identity, fetchImpl)
     const code = issuerIdentity.code
+    if (settings.dispatchPilot.writeProfile === 'dev-acceptance' &&
+        !isEmissionCodeAllowed(settings.documentWriteAcceptance, dependency, code)) {
+      throw fail('OFFICIAL_EMISSION_SCOPE_NOT_ALLOWED', 403)
+    }
     const folder = settings.officeInboxNodeIds?.[dependency]?.emitidos
     const recipientDependency = String(input.recipientDependency || '').toUpperCase()
     const category = input.receiptCategory
@@ -140,7 +187,65 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     if (!folder || distributing && (!['DTI', 'DSA'].includes(recipientDependency) || recipientDependency === dependency || !['por-atender', 'por-conocimiento'].includes(category) || !recipientFolder || !recipientGroup) || !distributing && category) throw fail('DIRECTOR_RECIPIENT_NOT_ALLOWED', 403)
     // Non-Direction own emission does not authorize bypassing the response review circuit.
     if (identity.functionalRole !== 'direccion' && distributing) throw fail('DOCUMENT_DISTRIBUTION_AUTHORITY_PENDING', 403)
-    const canonical = officialEmissionPayload(actorId, code, input, reviewed?.binding)
+    let draft = null
+    let verifyDraft
+    if (draftInput) {
+      const policy = officialDraftPolicy(settings, dependency)
+      draft = await readOfficialDraft(settings, session, draftInput.documentId, policy, fetchImpl)
+      if (draft.versionId !== draftInput.expectedVersionId || draft.contentSha256 !== sha256(input.file) ||
+          draft.title !== input.title || draft.description !== input.description || !policy.directTypes.includes(input.documentType)) {
+        throw fail('OFFICIAL_DRAFT_POLICY_OR_VERSION_CHANGED', 409)
+      }
+      verifyDraft = () => verifyOfficialDraft(settings, session, draft, fetchImpl)
+    } else if (reviewed) {
+      const proposalFolder = settings.proposalFolderNodeIds?.[dependency]
+      const proposalId = reviewed.binding?.proposalDocumentId
+      if (!proposalFolder || typeof proposalId !== 'string' || !/^[A-Za-z0-9-]{1,250}$/.test(proposalId)) {
+        throw fail('OFFICIAL_REVIEW_PROPOSAL_FOLDER_REQUIRED', 503)
+      }
+      const readProposalNode = async () => {
+        const { entry } = await request(`/nodes/${encodeURIComponent(proposalId)}?include=properties,permissions,allowableOperations,aspectNames`, authorization)
+        const p = entry?.properties
+        if (entry?.id !== proposalId || entry.parentId !== proposalFolder || entry.nodeType !== 'cm:content' || entry.isFile !== true ||
+            entry.content?.mimeType !== 'application/pdf' || !entry.allowableOperations?.includes('update') ||
+            !entry.permissions || !entry.aspectNames?.includes('cm:versionable') ||
+            p?.['cm:versionLabel'] !== reviewed.binding.versionId ||
+            proposalMetadataHash(entry) !== reviewed.binding.metadataSha256 ||
+            p?.['cm:title'] !== input.title || (p?.['cm:description'] || '') !== input.description ||
+            p?.['gd:tipoDocumental'] !== input.documentType) throw fail('OFFICIAL_REVIEW_PROPOSAL_CHANGED', 409)
+        const readPdf = async suffix => {
+          let result
+          try {
+            result = await fetchImpl(settings.alfrescoTarget + core + `/nodes/${encodeURIComponent(proposalId)}${suffix}`, {
+              method: 'GET', redirect: 'error', signal: AbortSignal.timeout(20000),
+              headers: { Authorization: authorization, Accept: 'application/pdf' },
+            })
+          } catch { throw fail('OFFICIAL_REVIEW_PROPOSAL_READ_UNCERTAIN', 502) }
+          if (!result.ok) throw fail('OFFICIAL_REVIEW_PROPOSAL_READ_DENIED', result.status)
+          const bytes = Buffer.from(await result.arrayBuffer())
+          if (bytes.length > 20 * 1024 * 1024) throw fail('OFFICIAL_REVIEW_PROPOSAL_SIZE_LIMIT', 413)
+          verifyProposalPdf(bytes, reviewed.binding.contentSha256)
+        }
+        await readPdf('/content')
+        await readPdf(`/versions/${encodeURIComponent(reviewed.binding.versionId)}/content`)
+        return entry
+      }
+      const source = await readProposalNode()
+      draft = { id: proposalId, parentId: source.parentId, aspectNames: source.aspectNames,
+        binding: { id: proposalId, parentId: source.parentId, versionId: reviewed.binding.versionId,
+          contentSha256: reviewed.binding.contentSha256, permissionsHash: sha256(stableJson(source.permissions)) } }
+      verifyDraft = async () => {
+        const current = await readProposalNode()
+        const permissionsHash = sha256(stableJson(current.permissions))
+        if (current.parentId !== draft.binding.parentId || permissionsHash !== draft.binding.permissionsHash) {
+          throw fail('OFFICIAL_REVIEW_PROPOSAL_CHANGED', 409)
+        }
+        return current
+      }
+      if (sha256(input.file) !== reviewed.binding.contentSha256) throw fail('OFFICIAL_REVIEW_PROPOSAL_CHANGED', 409)
+    }
+    const canonical = { ...officialEmissionPayload(actorId, code, input, reviewed?.binding),
+      ...(draft && !reviewed ? { draft: draft.binding } : {}) }
     const hash = sha256(stableJson(canonical))
     const name = officialEmissionName(actorId, input.requestKey)
     return withRequest(name, async () => {
@@ -161,11 +266,56 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
         assertEmissionModel(model.properties)
         const classificationResponse = await fetchImpl(settings.alfrescoTarget + '/alfresco/service/api/classes/gd_clasificacion', { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000), headers: { Accept: 'application/json', Authorization: serviceAuthorization } })
         if (!classificationResponse.ok) throw fail('OFFICIAL_DESCRIPTIVE_MODEL_REQUIRED')
-        assertDescriptiveModel(model, await classificationResponse.json())
+        const classification = await classificationResponse.json()
+        assertDescriptiveModel(model, classification)
+        
+        const catalogResponse = await fetchImpl(
+          settings.alfrescoTarget + '/alfresco/api/-default-/private/alfresco/versions/1/cmm/gd_uac/aspects/clasificacion',
+          {
+            method: 'GET',
+            redirect: 'error',
+            signal: AbortSignal.timeout(15000),
+            headers: {
+              Accept: 'application/json',
+              Authorization: serviceAuthorization,
+            },
+          }
+        )
+
+        if (!catalogResponse.ok) {
+          throw fail('DOCUMENT_TYPE_CATALOG_UNAVAILABLE')
+        }
+
+        const catalogAspect = (await catalogResponse.json()).entry
+        const typeProperties = catalogAspect?.properties?.filter(
+          property => property.name === 'tipoDocumental'
+        )
+
+        if (typeProperties?.length !== 1) {
+          throw fail('DOCUMENT_TYPE_MODEL_REQUIRED')
+        }
+
+        try {
+          assertDocumentType({
+            properties: {
+              'gd:tipoDocumental': typeProperties[0],
+            },
+          }, input.documentType)
+        } catch (error) {
+          if (error.message.startsWith('DOCUMENT_TYPE_')) {
+            throw fail(error.message, error.status)
+          }
+          throw error
+        }
+
         const reader = createInstitutionalEmissionReader({ folderId: folder, get: (path) => request(path, serviceAuthorization), modelProperties: model.properties,
           decode: async (node) => await exclusion(node) ? null : decodeEmissionMetadata(node) })
         const lookup = async () => {
           const matches = new Map()
+          if (draft) {
+            const node = await verifyDraft()
+            if (['gd:numero', 'gd:cicloDocumental', 'gd:identidadEmision', 'gd:codigoDocumental'].some(key => node.properties?.[key] != null)) matches.set(node.id, node)
+          }
           // Actor/key identity is global to institutional Emitidos, even if the
           // actor later changes dependency. Any failed GET blocks reconciliation.
           for (const dep of ['DTI', 'DSA']) {
@@ -210,7 +360,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
                 if (n?.id !== entry.id) throw fail('OFFICIAL_REVIEW_CLASSIFICATION_REQUIRED')
                 if (!n.isFile) continue
                 const envelope = parseAssignments(n.properties?.['gd:asignaciones'], n.id)
-                if (reviewed?.binding.originalDocumentId === n.id) assertInterventionMutable(envelope, dependency.toLowerCase())
+                if (reviewed?.binding.originalDocumentId === n.id) await assertObligationWriteAllowed(settings, n.id, envelope, dependency.toLowerCase(), fetchImpl)
                 for (const o of envelope.reviewOperations || []) {
                   if (o.phase === 'COMMITTED') continue
                   if (!reviewed) throw fail('OFFICIAL_REVIEW_CLASSIFICATION_REQUIRED')
@@ -238,10 +388,10 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
         // A single reference instant drives all temporal fields of a new issue.
         // Replays use their persisted cycle/date, never the current clock.
         const referenceTime = previous ? null : clock()
-        const context = { actorId, code, folder, name, hash, authorization, request, reader, lookup,
+        const context = { actorId, code, folder, name, hash, authorization, request, reader, lookup, draft, verifyDraft,
           assertReview: async () => {
             const live = await revalidateInstitutionalIdentity(settings, session, fetchImpl)
-            if (stableJson(await resolveDocumentIssuer(settings, live, path => request(path, authorization))) !== stableJson(issuerIdentity)) throw fail('DOCUMENT_ISSUER_CODE_CONFLICT', 409)
+            if (stableJson(await resolveDocumentIssuerWithService(settings, live, fetchImpl)) !== stableJson(issuerIdentity)) throw fail('DOCUMENT_ISSUER_CODE_CONFLICT', 409)
             if (reviewed && stableJson(await reviewed.authorize()) !== stableJson(reviewed.binding)) throw fail('OFFICIAL_APPROVAL_CHANGED', 409)
           },
           descriptive: descriptiveMetadata({ ...canonical, dependency }, previous ? existing.properties?.['gd:fechaDocumento'] : emissionDate(referenceTime)),
@@ -253,30 +403,37 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
             if (!response.ok || sha256(Buffer.from(await response.arrayBuffer())) !== canonical.pdfSha256) throw fail('OFFICIAL_CONTENT_VERIFICATION_FAILED', 502)
           },
           distribute: async (record) => {
-            const actual = (await request(`/nodes/${encodeURIComponent(record.documentId)}?include=properties,permissions`, authorization)).entry
-            if (actual?.id !== record.documentId || actual.parentId !== folder || actual.createdByUser?.id !== actorId) throw fail('OFFICIAL_CREATED_NODE_SCOPE_REJECTED', 403)
-            if (!distributing) return
-            if (!hasInstitutionalRead(actual.permissions, recipientGroup)) throw Object.assign(fail('OFFICIAL_RECIPIENT_NODE_READ_REQUIRED', 409), { emittedNodeId: record.documentId })
-            const contains = async () => {
-              let count = 0
-              for (;;) {
-                const list = (await request(`/nodes/${encodeURIComponent(recipientFolder)}/children?where=%28assocType%3D%27cm%3Acontains%27%29&include=association&maxItems=100&skipCount=${count}`, serviceAuthorization)).list
-                if (!Array.isArray(list?.entries) || typeof list.pagination?.hasMoreItems !== 'boolean') throw fail('OFFICIAL_INVALID_RESPONSE', 502)
-                if (list.entries.some(({ entry }) => entry.id === record.documentId && entry.association?.assocType === 'cm:contains')) return true
-                if (!list.pagination.hasMoreItems) return false
-                if (!list.entries.length) throw fail('OFFICIAL_INVALID_RESPONSE', 502)
-                count += list.entries.length
+            const distribute = async () => {
+              const actual = (await request(`/nodes/${encodeURIComponent(record.documentId)}?include=properties,permissions`, authorization)).entry
+              if (actual?.id !== record.documentId || actual.parentId !== (draft?.parentId || folder) ||
+                  !reviewed && actual.createdByUser?.id !== actorId) throw fail('OFFICIAL_CREATED_NODE_SCOPE_REJECTED', 403)
+              await assertObligationWriteAllowed(settings, actual.id, parseAssignments(actual.properties?.['gd:asignaciones'], actual.id), recipientDependency.toLowerCase(), fetchImpl)
+              if (!hasInstitutionalRead(actual.permissions, recipientGroup)) throw Object.assign(fail('OFFICIAL_RECIPIENT_NODE_READ_REQUIRED', 409), { emittedNodeId: record.documentId })
+              const contains = async () => {
+                let count = 0
+                for (;;) {
+                  const list = (await request(`/nodes/${encodeURIComponent(recipientFolder)}/children?where=%28assocType%3D%27cm%3Acontains%27%29&include=association&maxItems=100&skipCount=${count}`, serviceAuthorization)).list
+                  if (!Array.isArray(list?.entries) || typeof list.pagination?.hasMoreItems !== 'boolean') throw fail('OFFICIAL_INVALID_RESPONSE', 502)
+                  if (list.entries.some(({ entry }) => entry.id === record.documentId && entry.association?.assocType === 'cm:contains')) return true
+                  if (!list.pagination.hasMoreItems) return false
+                  if (!list.entries.length) throw fail('OFFICIAL_INVALID_RESPONSE', 502)
+                  count += list.entries.length
+                }
               }
+              if (!await contains()) {
+                try { await request(`/nodes/${encodeURIComponent(recipientFolder)}/secondary-children`, serviceAuthorization, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ childId: record.documentId, assocType: 'cm:contains' }) }) }
+                catch (error) { if (error.status !== 409) throw error }
+              }
+              if (!await contains()) throw fail('DIRECTOR_MULTIFILING_PARTIAL', 502)
             }
-            if (!await contains()) {
-              try { await request(`/nodes/${encodeURIComponent(recipientFolder)}/secondary-children`, serviceAuthorization, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ childId: record.documentId, assocType: 'cm:contains' }) }) }
-              catch (error) { if (error.status !== 409) throw error }
-            }
-            if (!await contains()) throw fail('DIRECTOR_MULTIFILING_PARTIAL', 502)
+            if (!distributing) return
+            if (settings.documentClosure?.independentFolderId && withDocument && !reviewed && !draft) return withDocument(record.documentId, distribute)
+            // Proposal updates and emission share the original document queue.
+            return distribute()
           } }
         const payload = { ...canonical, file: input.file, context }
         // Replays retain their recorded cycle even across the January 2 boundary.
-        const result = await issuer({ documentCode: code, requestKey: input.requestKey, payload,
+        const result = await issuer({ documentCode: code, documentType: input.documentType, requestKey: input.requestKey, payload,
           now: previous ? new Date(Date.UTC(previous.cycle, 6, 1)) : referenceTime })
         const entry = (await request(`/nodes/${encodeURIComponent(result.documentId)}?include=properties`, authorization)).entry
         uncertain.delete(name)
@@ -294,6 +451,17 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     })
   }
   return { issue: (session, input) => issue(session, input),
+    formalizeDraft: async (session, input) => {
+      if (!withDocument || !input?.documentId) throw fail('OFFICIAL_DRAFT_WRITE_REQUIRES_SHARED_QUEUE')
+      return withDocument(input.documentId, async () => {
+        await assertNoPendingDraftVersion(settings, input.documentId)
+        const policy = officialDraftPolicy(settings, session.dependency)
+        const draft = await readOfficialDraft(settings, session, input.documentId, policy, fetchImpl)
+        return issue(session, { requestKey: input.requestKey, title: draft.title, description: draft.description,
+          documentType: draft.documentType, documentPeriod: input.documentPeriod, priority: input.priority,
+          recipientDependency: input.recipientDependency || '', receiptCategory: input.receiptCategory || '', file: draft.bytes }, null, input)
+      })
+    },
     // Internal function capability, never a JSON flag or HTTP argument.
     issueReviewed: async (session, input, authorize, { existingOnly = false } = {}) => {
       if (typeof authorize !== 'function') throw fail('OFFICIAL_REVIEW_SERVICE_REQUIRED', 403)
