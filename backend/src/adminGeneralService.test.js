@@ -42,6 +42,12 @@ test('office creation writes only through the injected Alfresco mock and appends
     [auditContainer, { id: auditContainer, name: 'Auditoria_Administrativa', nodeType: 'cm:folder', isFolder: true, allowableOperations: ['create'] }],
   ])
   const byParent = new Map([[officeContainer, []], [auditContainer, []]])
+  let createdGroup
+  let groupPosts = 0
+  let loseCreatedOfficeResponse = false
+  let otherOffice = false
+  const participants = []
+  let membershipPosts = 0
   const model = name => ({ properties: (name === 'gdo_oficina' ? modelProperties : auditProperties).map(property => ({ name: `gdo:${property}` })) })
   const fetchImpl = async (url, options = {}) => {
     const path = new URL(url).pathname
@@ -58,24 +64,104 @@ test('office creation writes only through the injected Alfresco mock and appends
       return node ? json({ entry: node }) : json({}, 404)
     }
     if (path.endsWith('/groups/GROUP_GD_TST')) return json({ entry: { id: 'GROUP_GD_TST' } })
+    if (path.endsWith('/groups/GROUP_GD_NEW')) return createdGroup ? json({ entry: createdGroup }) : json({}, 404)
+    const fixturePerson = { id: 'fixture-person', firstName: 'Fixture', lastName: 'Account', enabled: true, capabilities: { isAdmin: false } }
+    const page = entries => json({ list: { entries: entries.map(entry => ({ entry })), pagination: { hasMoreItems: false } } })
+    if (path.endsWith('/people/fixture-person')) return json({ entry: fixturePerson })
+    if (path.endsWith('/people/fixture-person/groups')) return page(otherOffice ? [{ id: 'GROUP_GD_DSA' }] : participants.length ? [{ id: 'GROUP_GD_NEW' }] : [])
+    if (path.endsWith('/queries/people')) return page([fixturePerson])
+    if (path.endsWith('/groups/GROUP_GD_NEW/members')) {
+      if (options.method === 'POST') {
+        membershipPosts += 1
+        assert.deepEqual(JSON.parse(options.body), { id: 'fixture-person', memberType: 'PERSON' })
+        participants.push({ id: 'fixture-person', memberType: 'PERSON' })
+        throw new Error('membership response lost')
+      }
+      assert.equal(options.method, 'GET')
+      return page(participants)
+    }
+    if (path.endsWith('/groups') && options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      assert.equal(body.id, 'GD_NEW')
+      assert.equal(body.parentIds, undefined)
+      assert.equal(byParent.get(auditContainer).at(-1).properties['gdo:resultadoOperacion'], 'INICIADA')
+      groupPosts += 1
+      createdGroup = { id: 'GROUP_GD_NEW', displayName: body.displayName, zones: ['APP.DEFAULT', 'AUTH.ALF'], parentIds: [] }
+      throw new Error('group creation response lost')
+    }
     if (childMatch && options.method === 'POST') {
       const parent = decodeURIComponent(childMatch[1])
       const body = JSON.parse(options.body)
-      const entry = { id: parent === officeContainer ? '11111111-1111-4111-8111-111111111111' : `22222222-2222-4222-8222-${String((byParent.get(parent) || []).length + 1).padStart(12, '0')}`,
+      const entry = { id: parent === officeContainer ? (body.name.endsWith('_NEW') ? '33333333-3333-4333-8333-333333333333' : '11111111-1111-4111-8111-111111111111') : `22222222-2222-4222-8222-${String((byParent.get(parent) || []).length + 1).padStart(12, '0')}`,
         parentId: parent, name: body.name, nodeType: body.nodeType, isFolder: body.nodeType === 'gdo:oficina',
         properties: body.properties, allowableOperations: ['update'] }
       nodes.set(entry.id, entry)
       byParent.get(parent).push(entry)
+      if (parent === officeContainer && loseCreatedOfficeResponse) {
+        loseCreatedOfficeResponse = false
+        throw new Error('office creation response lost')
+      }
       return json({ entry }, 201)
     }
     throw new Error(`unexpected mock request ${options.method || 'GET'} ${path}`)
   }
   const service = createAdminGeneralService({ settings: { ...settings, groupMappings: { dependencies: { TST: 'GROUP_GD_TST' } } }, authorization: 'Basic test', fetchImpl, writesReady: true })
-  const created = await service.createOffice({ operationId: 'op-test-1', codigoOficina: 'TST', siglaOficina: 'TST', nombreOficina: 'Oficina de prueba', grupoOficina: 'GROUP_GD_TST' }, 'pilot-admin-test')
+  const actor = 'pilot-admin-test'
+  const input = { nombreOficina: 'Oficina de prueba' }
+  await assert.rejects(service.createOffice({ ...input, siglaOficina: ' ' }, actor), /ADMIN_GENERAL_OFFICE_ACRONYM_INVALID/)
+  await assert.rejects(service.createOffice({ ...input, siglaOficina: 'TS/T' }, actor), /ADMIN_GENERAL_OFFICE_ACRONYM_INVALID/)
+  const unauthorized = createAdminGeneralService({ settings, authorization: 'Basic test', fetchImpl, writesReady: true })
+  await assert.rejects(unauthorized.createOffice({ ...input, siglaOficina: 'tst' }, actor), /ADMIN_GENERAL_GROUP_NOT_APPROVED_FOR_LINKING/)
+  assert.equal(byParent.get(officeContainer).length, 0)
+  assert.equal(byParent.get(auditContainer).length, 0)
+  const created = await service.createOffice({ operationId: 'op-test-1', codigoOficina: 'OTHER', siglaOficina: ' tst ', nombreOficina: 'Oficina de prueba', grupoOficina: 'GROUP_GD_OTHER' }, 'pilot-admin-test')
   assert.equal(created.codigoOficina, 'TST')
+  assert.equal(created.siglaOficina, 'TST')
+  assert.equal(created.grupoOficina, 'GROUP_GD_TST')
   assert.equal(created.oficinaActiva, false)
+  await assert.rejects(service.createOffice({ ...input, siglaOficina: 'tst' }, actor), /ADMIN_GENERAL_OFFICE_DUPLICATE/)
+  await assert.rejects(service.updateOffice(created.id, { siglaOficina: 'NEW' }, actor), /ADMIN_GENERAL_OFFICE_IDENTITY_CHANGE_NOT_SUPPORTED/)
   assert.equal(byParent.get(auditContainer).length, 2)
   assert.deepEqual(byParent.get(auditContainer).map(entry => entry.properties['gdo:resultadoOperacion']), ['INICIADA', 'COMPLETADA'])
+  const newOffice = { ...input, siglaOficina: 'new', operationId: 'op-new-office' }
+  await assert.rejects(service.createOffice(newOffice, actor), /ADMIN_GENERAL_ALFRESCO_UNAVAILABLE/)
+  assert.equal(groupPosts, 1)
+  assert.equal(byParent.get(officeContainer).length, 1)
+  await assert.rejects(service.createOffice({ ...newOffice, operationId: 'other-office-operation' }, actor), /ADMIN_GENERAL_GROUP_NOT_APPROVED_FOR_LINKING/)
+  loseCreatedOfficeResponse = true
+  await assert.rejects(service.createOffice(newOffice, actor), /ADMIN_GENERAL_ALFRESCO_UNAVAILABLE/)
+  const recovered = await service.createOffice(newOffice, actor)
+  assert.equal(recovered.grupoOficina, 'GROUP_GD_NEW')
+  assert.equal(recovered.oficinaActiva, false)
+  assert.equal(groupPosts, 1)
+  assert.equal(byParent.get(officeContainer).length, 2)
+  const phases = byParent.get(auditContainer).filter(entry => entry.properties['gdo:oficinaAfectada'] === 'NEW')
+  assert.deepEqual(phases.map(entry => entry.properties['gdo:accionAdministrativa']),
+    ['CREAR_OFICINA:INICIADA', 'CREAR_OFICINA:PARCIAL', 'CREAR_OFICINA:GRUPO_CREADO', 'CREAR_OFICINA:COMPLETADA'])
+  assert.ok(phases[2].properties['gdo:detalleOperacion'].includes(createdGroup.displayName))
+  const participant = { userId: 'fixture-person', operationId: 'op-add-member' }
+  assert.equal((await service.officeMembers('NEW')).canAdd, true)
+  assert.deepEqual((await service.participantCandidates('NEW', 'fixture')).map(person => person.id), ['fixture-person'])
+  otherOffice = true
+  const crossOfficeService = createAdminGeneralService({ settings, authorization: 'Basic test', fetchImpl, writesReady: true })
+  await assert.rejects(crossOfficeService.addParticipant('NEW', participant, actor), /ADMIN_GENERAL_PARTICIPANT_OTHER_OFFICE/)
+  otherOffice = false
+  await assert.rejects(service.addParticipant('NEW', participant, actor), /ADMIN_GENERAL_ALFRESCO_UNAVAILABLE/)
+  assert.equal((await service.addParticipant('NEW', participant, actor)).id, 'fixture-person')
+  assert.deepEqual((await service.officeMembers('NEW')).members,
+    [{ id: 'fixture-person', name: 'Fixture Account', enabled: true }])
+  assert.equal((await service.officeMembers('NEW', { summary: true })).count, 1)
+  assert.deepEqual(await service.participantCandidates('NEW', 'fixture'), [])
+  await assert.rejects(service.addParticipant('NEW', { ...participant, operationId: 'op-duplicate' }, actor), /ADMIN_GENERAL_PARTICIPANT_DUPLICATE/)
+  assert.equal(membershipPosts, 1)
+  assert.deepEqual(await service.officeRemovalStatus('NEW', 'fixture-person', async () => [{ userId: 'fixture-person' }]),
+    { allowed: false, reason: 'ADMIN_GENERAL_PARTICIPANT_RESPONSIBILITIES' })
+  assert.deepEqual(await service.officeRemovalStatus('NEW', 'fixture-person', async () => []),
+    { allowed: false, reason: 'ADMIN_GENERAL_DOCUMENT_COVERAGE_REQUIRED' })
+  assert.deepEqual(await service.officeRemovalStatus('NEW'), { allowed: false, reason: 'ADMIN_GENERAL_RELATION_INVENTORY_REQUIRED' })
+  const membershipAudit = byParent.get(auditContainer).filter(entry => entry.properties['gdo:usuarioAfectado'] === 'fixture-person')
+  assert.deepEqual(membershipAudit.map(entry => entry.properties['gdo:accionAdministrativa']),
+    ['INCORPORAR_PARTICIPANTE:INICIADA', 'INCORPORAR_PARTICIPANTE:PARCIAL', 'INCORPORAR_PARTICIPANTE:COMPLETADA'])
 })
 
 test('existing DSA link is previewed from configured folders and persists only catalog plus audit nodes', async () => {

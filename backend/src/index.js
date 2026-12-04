@@ -546,6 +546,65 @@ app.put('/api/admin/general/offices/:officeId', requireSession, requireCsrf, req
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_UPDATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
 })
 
+app.get('/api/admin/general/users', requireSession, requireAdminGeneral,
+  officeManagementResponse((service, request) => service.listUsers(request.query, async () => {
+    const [units, assignments] = await Promise.all([
+      hierarchyRepository.listUnits({ includeInactive: false }),
+      hierarchyRepository.listAssignments({ includeInactive: false }),
+    ])
+    return { units: units.units, assignments: assignments.assignments }
+  })))
+app.get('/api/admin/general/users/local/offices', requireSession, requireAdminGeneral,
+  officeManagementResponse(async service => ({ offices: await service.localUserOffices() })))
+app.post('/api/admin/general/users/local', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try {
+    const result = await adminGeneralServiceFor(request).createLocalUser(request.body, request.session.alfresco.id)
+    return response.status(result.result === 'COMPLETADA' ? 201 : 202).json(result)
+  } catch (error) {
+    return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_USER_OUTCOME_UNKNOWN' })
+  }
+})
+
+const officeManagementPath = '/api/admin/general/offices/:code'
+function officeManagementResponse(handler) {
+  return async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    try { return response.json(await handler(adminGeneralServiceFor(request), request)) }
+    catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_MANAGEMENT_UNAVAILABLE' }) }
+  }
+}
+
+app.get(officeManagementPath + '/members', requireSession, requireAdminGeneral,
+  officeManagementResponse((service, request) => service.officeMembers(request.params.code, { summary: request.query.summary === 'true' })))
+app.get(officeManagementPath + '/candidates', requireSession, requireAdminGeneral,
+  officeManagementResponse(async (service, request) => ({ candidates: await service.participantCandidates(request.params.code, request.query.search) })))
+app.post(officeManagementPath + '/members', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  officeManagementResponse(async (service, request) => ({ member: await service.addParticipant(request.params.code, request.body, request.session.alfresco.id) })))
+app.get(officeManagementPath + '/removal-status', requireSession, requireAdminGeneral,
+  officeManagementResponse((service, request) => service.officeRemovalStatus(request.params.code, request.query.userId,
+    async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments)))
+app.get(officeManagementPath + '/structure', requireSession, requireAdminGeneral,
+  officeManagementResponse(async (_service, request) => {
+    const code = request.params.code.toUpperCase()
+    const mapped = Object.keys(config.groupMappings.dependencies).some(key => key.toUpperCase() === code)
+    if (!mapped && !(await adminGeneralServiceFor(request).listOffices()).some(office => office.codigoOficina.toUpperCase() === code)) {
+      throw Object.assign(new Error('ADMIN_GENERAL_OFFICE_NOT_FOUND'), { code: 'ADMIN_GENERAL_OFFICE_NOT_FOUND', status: 404 })
+    }
+    if (mapped) {
+      const [structure, directors] = await Promise.all([
+        hierarchyReadService.readDependency(code.toLowerCase()),
+        hierarchyDirectory.listCandidates({ dependency: code, role: 'direccion' }),
+      ])
+      return { units: structure.units, assignments: structure.assignments, directors }
+    }
+    const [units, assignments] = await Promise.all([
+      hierarchyRepository.listUnits({ dependency: code.toLowerCase(), includeInactive: false }),
+      hierarchyRepository.listAssignments({ dependency: code.toLowerCase(), includeInactive: false }),
+    ])
+    return { units: units.units, assignments: assignments.assignments, directors: [] }
+  }))
+
 app.get('/api/admin/general/directory', requireSession, requireAdminGeneral, async (request, response) => {
   response.set('Cache-Control', 'no-store')
   if (Object.keys(request.query).some(key => key !== 'search') ||
@@ -558,6 +617,7 @@ app.get('/api/admin/general/directory', requireSession, requireAdminGeneral, asy
       directory: hierarchyDirectory,
       hierarchyReadService,
       persistedOffices,
+      officeGroupIds: config.officeGroupIds,
       search: request.query.search || '',
     })
     return response.json(result)
@@ -1464,6 +1524,12 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
       request.deliveryRelease()
     }
   })
+app.get('/api/documents/official-emissions/numbering', requireSession, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try { return response.json(await officialEmissionService.preview(request.session, request.query)) }
+  catch (error) { return response.status(error.status || 503).json({ error: error.message || 'OFFICIAL_NUMBERING_READ_UNAVAILABLE' }) }
+})
+
 app.post('/api/documents/official-emissions', requireSession, requireCsrf, async (request, response) => {
   try {
     if (!['direccion', 'jefe-unidad', 'especialista'].includes(request.session.functionalRole)) return response.status(403).json({ error: 'OFFICIAL_DIRECTION_REQUIRED' })

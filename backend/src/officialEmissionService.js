@@ -1,7 +1,8 @@
 import { assertDescriptiveModel, descriptiveMetadata, emissionDate, verifyDescriptiveMetadata } from './emissionDescriptiveMetadata.js'
 import fs from 'node:fs'
-import { createAlfrescoNumberedIssuer, createInstitutionalEmissionReader } from './alfrescoNumbering.js'
-import { decodeEmissionMetadata, encodeEmissionMetadata, assertEmissionModel } from './officialEmissionContract.js'
+import { createAlfrescoNumberedIssuer, createInstitutionalEmissionReader, nextOfficialNumber } from './alfrescoNumbering.js'
+import { decodeEmissionMetadata, encodeEmissionMetadata, assertEmissionModel, validOrganizationalSequence, canonicalSequenceType } from './officialEmissionContract.js'
+import { numberingScope } from './numberingStore.js'
 import { createDocumentQueue, documentMutationQueue } from './documentQueue.js'
 import { validatePilotEnvironment, acquirePilotLease } from './dispatchPilot.js'
 import { revalidateInstitutionalIdentity } from './institutionalIdentity.js'
@@ -105,9 +106,52 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
       await payload.context.verifyContent(record)
     },
   })
-  async function issue(session, input, reviewed = null) {
+  function assertOfficialActor(session) {
     if (session?.authorizationStatus !== 'active' || !['direccion', 'jefe-unidad', 'especialista'].includes(session.functionalRole) ||
         !session.capabilities?.includes('documents:write') || !session.capabilities?.includes('documents:read')) throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
+  }
+
+  function seriesFor(issuer, input) {
+    const sequence = { dependency: issuer.dependency, unitId: issuer.unitId,
+      documentType: canonicalSequenceType(input.documentType), period: input.documentPeriod.trim() }
+    if (!validOrganizationalSequence(sequence, issuer.code)) throw fail('OFFICIAL_NUMBERING_SCOPE_INVALID', 400)
+    return sequence
+  }
+
+  async function preview(session, input = {}) {
+    assertOfficialActor(session)
+    const identity = await revalidateInstitutionalIdentity(settings, session, fetchImpl)
+    if (!['DTI', 'DSA'].includes(identity.dependency)) throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
+    const request = async (url, authorization) => {
+      const response = await fetchImpl(settings.alfrescoTarget + url, { method: 'GET', redirect: 'error',
+        signal: AbortSignal.timeout(15000), headers: { Accept: 'application/json', Authorization: authorization } })
+      if (!response.ok) throw fail('OFFICIAL_NUMBERING_READ_UNAVAILABLE', response.status)
+      return response.json()
+    }
+    const issuer = await resolveDocumentIssuer(settings, identity, path => request(core + path, session.authorization), { organizational: true })
+    const proposal = !pilot.writesEnabled && !pilot.organizationalSeries
+    const organizationalSeries = Boolean(pilot.organizationalSeries || proposal)
+    const documentCode = organizationalSeries ? issuer.code : issuer.legacyCode
+    const output = { issuerGroup: issuer.code, officeCode: issuer.dependency, unitCode: issuer.unitCode, documentCode,
+      organizationalSeries, proposal, cycle: numberingScope(documentCode, clock()).cycle }
+    if (!input.documentType || !input.documentPeriod) return output
+    if (typeof input.documentType !== 'string' || typeof input.documentPeriod !== 'string') throw fail('OFFICIAL_NUMBERING_SCOPE_INVALID', 400)
+    const sequence = seriesFor(issuer, input)
+    const service = settings.distributionService
+    const folderId = settings.officeInboxNodeIds?.[issuer.dependency]?.emitidos
+    if (!service?.username || !service.password || !folderId) throw fail('OFFICIAL_NUMBERING_READ_UNAVAILABLE')
+    const authorization = 'Basic ' + Buffer.from(service.username + ':' + service.password).toString('base64')
+    const serviceMe = (await request(core + '/people/-me-', authorization)).entry
+    if (serviceMe?.id !== service.username || serviceMe.enabled !== true || serviceMe.capabilities?.isAdmin !== false) throw fail('OFFICIAL_SERVICE_IDENTITY_REJECTED', 403)
+    const model = await request('/alfresco/service/api/classes/gd_identificacion', authorization)
+    const reader = createInstitutionalEmissionReader({ folderId, modelProperties: model.properties, get: path => request(core + path, authorization),
+      decode: async node => await exclusion(node) ? null : decodeEmissionMetadata(node) })
+    const scope = { documentCode, cycle: output.cycle, ...(organizationalSeries ? { sequence } : {}) }
+    return { ...output, ...nextOfficialNumber(await reader.list(scope), scope) }
+  }
+
+  async function issue(session, input, reviewed = null) {
+    assertOfficialActor(session)
     if (!pilot.writesEnabled) throw fail('OFFICIAL_EMISSION_WRITES_DISABLED')
     if (!reviewed && Object.keys(input).some((k) => /review|approv|proposal|originalDocument|responseDocument/i.test(k))) throw fail('OFFICIAL_REVIEW_SERVICE_REQUIRED', 403)
     if (Object.keys(input).some((k) => !['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory',
@@ -137,8 +181,10 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     const dependency = String(session.dependency || '').toUpperCase()
     if (identity.authorizationStatus !== 'active' || identity.dependency !== dependency || !['DTI', 'DSA'].includes(dependency)) throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
     if (reviewed && identity.functionalRole !== 'direccion') throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
-    const issuerIdentity = await resolveDocumentIssuer(settings, identity, path => request(path, authorization))
-    const code = issuerIdentity.code
+    const issuerOptions = { organizational: pilot.organizationalSeries === true }
+    const issuerIdentity = await resolveDocumentIssuer(settings, identity, path => request(path, authorization), issuerOptions)
+    let code = issuerIdentity.code
+    let sequence = issuerOptions.organizational ? seriesFor(issuerIdentity, input) : undefined
     const folder = settings.officeInboxNodeIds?.[dependency]?.emitidos
     if (!folder) throw fail('DIRECTOR_RECIPIENT_NOT_ALLOWED', 403)
     const recipientSelection = await resolveOfficialEmissionRecipients({ input, session: identity, settings, readDirectory: readRecipientDirectory })
@@ -146,8 +192,8 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     const recipientGroup = recipientSelection.officeGroupId
     const distributing = recipientSelection.mode !== 'NO_RECIPIENT'
     const recipientFolders = distributing ? [...new Set([recipientFolder, ...recipientSelection.userFolderTargets.map(target => target.id)])] : []
-    const canonical = officialEmissionPayload(actorId, code, input, reviewed?.binding)
-    const hash = sha256(stableJson(canonical))
+    let canonical = officialEmissionPayload(actorId, code, input, reviewed?.binding)
+    let hash = sha256(stableJson(canonical))
     const name = officialEmissionName(actorId, input.requestKey)
     return withRequest(name, async () => {
       active++
@@ -202,6 +248,12 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
         let previous
         if (existing) {
           previous = decodeEmissionMetadata(existing)
+          if (!previous.sequence && issuerOptions.organizational && previous.documentCode === issuerIdentity.legacyCode) {
+            code = previous.documentCode
+            sequence = undefined
+            canonical = officialEmissionPayload(actorId, code, input, reviewed?.binding)
+            hash = sha256(stableJson(canonical))
+          }
           if (previous.actorId !== actorId || previous.requestKey !== input.requestKey || previous.payloadHash !== hash || previous.documentCode !== code) throw fail('NUMBERING_RETRY_CONFLICT', 409)
         }
         if (reviewed?.existingOnly && !existing) throw fail('OFFICIAL_RECONCILIATION_REQUIRED', 409)
@@ -300,7 +352,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
           },
           assertReview: async () => {
             const live = await revalidateInstitutionalIdentity(settings, session, fetchImpl)
-            if (stableJson(await resolveDocumentIssuer(settings, live, path => request(path, authorization))) !== stableJson(issuerIdentity)) throw fail('DOCUMENT_ISSUER_CODE_CONFLICT', 409)
+            if (stableJson(await resolveDocumentIssuer(settings, live, path => request(path, authorization), issuerOptions)) !== stableJson(issuerIdentity)) throw fail('DOCUMENT_ISSUER_CODE_CONFLICT', 409)
             if (reviewed && stableJson(await reviewed.authorize()) !== stableJson(reviewed.binding)) throw fail('OFFICIAL_APPROVAL_CHANGED', 409)
           },
           descriptive: descriptiveMetadata({ ...canonical, dependency }, previous ? existing.properties?.['gd:fechaDocumento'] : emissionDate(referenceTime)),
@@ -337,11 +389,11 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
           } }
         const payload = { ...canonical, file: input.file, context }
         // Replays retain their recorded cycle even across the January 2 boundary.
-        const result = await issuer({ documentCode: code, requestKey: input.requestKey, payload,
+        const result = await issuer({ documentCode: code, sequence, requestKey: input.requestKey, payload,
           now: previous ? new Date(Date.UTC(previous.cycle, 6, 1)) : referenceTime })
         const entry = (await request(`/nodes/${encodeURIComponent(result.documentId)}?include=properties`, authorization)).entry
         uncertain.delete(name)
-        return { emittedEntry: entry, receivedEntry: distributing ? entry : null, distributed: distributing, officialEmission: true, metadataWarnings: [...officialEmissionMetadataWarnings] }
+        return { emittedEntry: entry, receivedEntry: distributing ? entry : null, distributed: distributing, officialEmission: true, metadataWarnings: officialEmissionMetadataWarnings.filter(warning => !sequence || warning !== 'ACADEMIC_PERIOD_NOT_PERSISTED') }
       } catch (error) {
         if (error.cause?.message === 'OFFICIAL_RECIPIENT_NODE_READ_REQUIRED') {
           error.message = error.cause.message
@@ -354,7 +406,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
       } finally { active-- }
     })
   }
-  return { issue: (session, input) => issue(session, input),
+  return { preview, issue: (session, input) => issue(session, input),
     // Internal function capability, never a JSON flag or HTTP argument.
     issueReviewed: async (session, input, authorize, { existingOnly = false } = {}) => {
       if (typeof authorize !== 'function') throw fail('OFFICIAL_REVIEW_SERVICE_REQUIRED', 403)

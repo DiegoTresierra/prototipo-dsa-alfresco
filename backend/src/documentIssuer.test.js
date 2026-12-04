@@ -91,3 +91,21 @@ test('own emission timeout reconciles the same UUID and simultaneous retries do 
   assert.equal((await f.service.issue(actor, request)).emittedEntry.id, a.emittedEntry.id)
   assert.equal(f.calls.filter(c => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
 })
+
+test('authorized head and specialist resolve the same organizational issuer', async () => {
+  const identity = { dependency: 'DSA', person: { id: 'fixture-user' } }
+  for (const role of ['jefe-unidad', 'especialista']) {
+    const settings = { documentIssuerAssignments: { 'fixture-user': {
+      unitId, documentCode: role === 'especialista' ? 'DSA-UPSI-TEST' : 'DSA-UPSI', signatoryCode: 'TEST',
+    } } }
+    const get = async path => path.includes('/children') ? { list: {
+      entries: [{ entry: { nodeType: 'gdo:asignacion', properties: { 'gdo:estadoAsignacion': 'ACTIVA', 'gdo:idUsuario': 'fixture-user',
+        'gdo:idUnidad': unitId, 'gdo:rolAsignacion': role, 'gdo:dependenciaAsignacion': 'DSA' } } }],
+      pagination: { count: 1, totalItems: 1, skipCount: 0, hasMoreItems: false },
+    } } : { entry: { id: unitId, nodeType: 'gdo:unidad', properties: { 'gdo:estadoUnidad': 'ACTIVA', 'gdo:codigoUnidad': 'UPSI', 'gdo:codigoDependencia': 'DSA' } } }
+    const issuer = await resolveDocumentIssuer(settings, { ...identity, functionalRole: role }, get, { organizational: true })
+    assert.equal(issuer.code, 'gd_dsa_u_UPSI')
+    assert.equal(issuer.unitId, unitId)
+    await assert.rejects(resolveDocumentIssuer(settings, { ...identity, functionalRole: role, person: { id: 'unapproved' } }, get, { organizational: true }), /CONFIGURATION_REQUIRED/)
+  }
+})

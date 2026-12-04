@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Sidebar } from '../components/Sidebar'
 import { TopBar } from '../components/TopBar'
+import { AdminOfficeManagement } from './AdminOfficeManagement'
+import { AdminUsersPage } from './AdminUsersPage'
 import { apiFetch } from '../api/client'
 
 const menu = [
@@ -34,7 +36,6 @@ export function AdminGeneralPage({ session, onLogout }) {
   const [officeDraft, setOfficeDraft] = useState(null)
   const [editingOffice, setEditingOffice] = useState('')
   const [savingOffice, setSavingOffice] = useState(false)
-  const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -121,13 +122,23 @@ export function AdminGeneralPage({ session, onLogout }) {
         body: JSON.stringify(officeDraft),
       })
       const body = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(body.error || 'No se pudo guardar la oficina.')
+      if (!response.ok) {
+        const messages = {
+          ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED: 'No se pudo verificar el origen del grupo. Revisa la auditoría antes de continuar.',
+          ADMIN_GENERAL_ALFRESCO_UNAVAILABLE: 'Se interrumpió la comunicación con Alfresco. Para recuperar el alta, vuelve a guardar desde este formulario con los mismos datos.',
+          ADMIN_GENERAL_GROUP_NOT_EMPTY: 'El grupo creado contiene miembros. Revisa la auditoría antes de continuar.',
+          ADMIN_GENERAL_GROUP_NOT_APPROVED_FOR_LINKING: 'El grupo institucional existe, pero su vinculación con esta oficina requiere autorización.',
+          ADMIN_GENERAL_OFFICE_ACRONYM_INVALID: 'Ingresa una sigla de hasta 16 caracteres con letras, números, guiones o guiones bajos.',
+        }
+        throw new Error(messages[body.error] || body.error || 'No se pudo guardar la oficina.')
+      }
       setOfficeDraft(null); setEditingOffice(''); setError('')
       await loadOfficeCatalog()
     } catch (reason) { setError(reason.message) }
     finally { setSavingOffice(false) }
   }
 
+  const generatedCode = officeDraft?.siglaOficina.trim().toUpperCase() || ''
   const section = sections[activePanel] || sections.inicio
   const user = {
     acronym: 'ADM', office: 'Administración general', name: session.user?.name || 'Administrador general',
@@ -158,10 +169,10 @@ export function AdminGeneralPage({ session, onLogout }) {
             </div>
           </div>}
           {loading && <p role="status">Consultando el directorio de Alfresco…</p>}
-          {activePanel === 'oficinas' && directory && <div className="admin-general-page__offices">
+          {activePanel === 'oficinas' && capabilities && <div className="admin-general-page__offices">
             <div className="admin-general-page__office-toolbar">
-              <button className="button-primary" disabled={!capabilities?.capabilities?.officeCreate} onClick={() => { setEditingOffice(''); setOfficeDraft({ codigoOficina: '', siglaOficina: '', nombreOficina: '', descripcionOficina: '', grupoOficina: '', oficinaActiva: false, operationId: crypto.randomUUID() }) }} type="button">Crear oficina</button>
               <button className="button-secondary" onClick={loadExistingOfficeLinkPlan} type="button">Revisar vínculo DSA / DTI</button>
+              <button className="button-primary" disabled={!capabilities?.capabilities?.officeCreate} onClick={() => { setEditingOffice(''); setOfficeDraft({ siglaOficina: '', nombreOficina: '', descripcionOficina: '', operationId: crypto.randomUUID() }) }} type="button">Crear oficina</button>
               {!capabilities?.capabilities?.officeCreate && <small>Las escrituras esperan autorización de la sesión, permisos del contenedor y exclusividad del piloto.</small>}
             </div>
             {linkPlan.length > 0 && <section className="panel-card admin-general-page__office-form" aria-label="Vinculación de oficinas existentes">
@@ -176,49 +187,35 @@ export function AdminGeneralPage({ session, onLogout }) {
             {officeDraft && activePanel === 'oficinas' && <form className="panel-card admin-general-page__office-form" onSubmit={saveOffice}>
               <h2>{editingOffice ? 'Editar oficina' : 'Registrar oficina'}</h2>
               <div className="admin-general-page__office-fields">
-                {[
-                  ['codigoOficina', 'Código institucional'], ['siglaOficina', 'Sigla'], ['nombreOficina', 'Nombre de la oficina'],
-                  ['grupoOficina', 'Grupo institucional existente'], ['descripcionOficina', 'Descripción y funciones'],
-                ].map(([key, label]) => <label className="form-field" key={key}><span>{label}</span>
-                  {key === 'grupoOficina' ? <input disabled={Boolean(editingOffice)} onChange={event => setOfficeDraft(value => ({ ...value, [key]: event.target.value }))} placeholder="GROUP_GD_... configurado para este código" required value={officeDraft[key]} />
-                    : key === 'descripcionOficina' ? <textarea onChange={event => setOfficeDraft(value => ({ ...value, [key]: event.target.value }))} value={officeDraft[key]} />
-                    : <input disabled={Boolean(editingOffice) && ['codigoOficina', 'siglaOficina'].includes(key)} onChange={event => setOfficeDraft(value => ({ ...value, [key]: event.target.value }))} required={key !== 'descripcionOficina'} value={officeDraft[key]} />}
-                </label>)}
+                <label className="form-field"><span>Nombre de la oficina</span>
+                  <input required maxLength={160} value={officeDraft.nombreOficina} onChange={event => setOfficeDraft(value => ({ ...value, nombreOficina: event.target.value }))} />
+                </label>
+                <label className="form-field"><span>Sigla</span>
+                  <input required readOnly={Boolean(editingOffice)} maxLength={16} pattern={'[A-Za-z0-9_\\-]+'} value={officeDraft.siglaOficina} onChange={event => setOfficeDraft(value => ({ ...value, siglaOficina: event.target.value.toUpperCase() }))} />
+                </label>
+                <label className="form-field"><span>Descripción y funciones</span>
+                  <textarea maxLength={2000} value={officeDraft.descripcionOficina} onChange={event => setOfficeDraft(value => ({ ...value, descripcionOficina: event.target.value }))} />
+                </label>
+                <label className="form-field"><span>Código institucional{!editingOffice && ' (automático)'}</span>
+                  <input readOnly value={editingOffice ? officeDraft.codigoOficina : generatedCode} />
+                </label>
+                <label className="form-field"><span>Grupo institucional{!editingOffice && ' (automático)'}</span>
+                  <input readOnly value={editingOffice ? officeDraft.grupoOficina : generatedCode && 'GROUP_GD_' + generatedCode} />
+                </label>
               </div>
-              <p className="admin-general-page__detail">El registro se crea inactivo y solo acepta un grupo configurado para el mismo código de oficina. La creación de grupos y la asignación de Director aún no están habilitadas.</p>
+              {!editingOffice && <p className="admin-general-page__detail">La oficina se registra inactiva. Si el grupo generado no existe, se crea sin miembros.</p>}
               <div className="admin-general-page__office-actions"><button className="button-secondary" onClick={() => { setOfficeDraft(null); setEditingOffice('') }} type="button">Cancelar</button><button className="button-primary" disabled={!(editingOffice ? capabilities?.capabilities?.officeEdit : capabilities?.capabilities?.officeCreate) || savingOffice} type="submit">{savingOffice ? 'Guardando…' : 'Guardar oficina'}</button></div>
             </form>}
-            {offices.map(office => <article className="panel-card admin-general-page__office" key={office.id}>
-              <div className="panel-card__text"><h2>{office.nombreOficina} ({office.siglaOficina})</h2><p>{office.descripcionOficina || 'Sin descripción registrada.'}</p><p>Código: {office.codigoOficina} · Grupo: {office.grupoOficina} · {office.oficinaActiva ? 'Activa' : 'Inactiva'}</p>
-                <button className="button-secondary" disabled={!capabilities?.capabilities?.officeEdit || !office.allowableOperations?.includes('update')} onClick={() => {
-                  setEditingOffice(office.id)
-                  setOfficeDraft({ ...Object.fromEntries(['codigoOficina','siglaOficina','nombreOficina','descripcionOficina','grupoOficina','oficinaActiva'].map(key => [key, office[key] ?? ''])), operationId: crypto.randomUUID() })
-                }} type="button">Editar oficina</button>
-              </div>
-            </article>)}
-            {directory.offices.filter(item => !offices.some(persisted => persisted.codigoOficina.toUpperCase() === item.id.toUpperCase())).map(office => <article className="panel-card admin-general-page__office" key={office.id}>
-              <div className="panel-card__text">
-                <h2>{office.name} ({office.acronym})</h2>
-                <p>{office.description || 'Descripción institucional no registrada en la fuente consultada.'}</p>
-                <p>Dirección: {office.directorResolution === 'UNIQUE' ? office.directors[0]?.displayName : office.directorResolution === 'AMBIGUOUS' ? 'Titular no determinado: hay varias personas con función de Dirección.' : 'Sin titular identificado.'}</p>
-                <p>{office.units.length} unidades activas · {office.members.length} miembros con función documental identificada</p>
-                <p>Catálogo de directorio: {office.source === 'CONFIGURED_ALFRESCO_GROUP' ? 'grupo institucional configurado' : 'registro persistido en Alfresco'}.</p>
-              </div>
-            </article>)}
-            {!directory.offices.length && <p>No hay oficinas en el catálogo configurado de Alfresco.</p>}
+            <AdminOfficeManagement offices={offices} directory={directory?.offices || []} csrfToken={session.csrfToken}
+              canEdit={capabilities?.capabilities?.officeEdit} onEdit={office => {
+                setEditingOffice(office.id)
+                setOfficeDraft({ ...Object.fromEntries(['codigoOficina', 'siglaOficina', 'nombreOficina', 'descripcionOficina', 'grupoOficina', 'oficinaActiva'].map(key => [key, office[key] ?? ''])), operationId: crypto.randomUUID() })
+              }} onMembershipSaved={loadOfficeCatalog} />
           </div>}
-          {activePanel === 'usuarios' && directory && <>
-            <label className="form-field admin-general-page__search"><span>Buscar por nombre, usuario u oficina</span>
-              <input onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') loadDirectory(search) }} value={search} />
-            </label>
-            <div className="table-scroll"><table className="document-table"><thead><tr><th>Usuario</th><th>Nombre</th><th>Oficina</th><th>Función</th><th>Unidad</th><th>Estado</th></tr></thead>
-              <tbody>{directory.users.map(person => <tr key={`${person.officeCode}:${person.id}`}><td>{person.id}</td><td>{person.displayName}</td><td>{person.officeName}</td><td>{person.role}</td><td>{person.unit?.name || 'Sin asignación a unidad'}</td><td>Activo</td></tr>)}</tbody>
-            </table></div>
-            {!directory.users.length && <p>No hay miembros que coincidan con la búsqueda.</p>}
-            <p className="admin-general-page__detail">El listado usa grupos y asignaciones configurados actualmente. No permite cambiar membresías.</p>
-          </>}
+          {activePanel === 'usuarios' && capabilities && <AdminUsersPage csrfToken={session.csrfToken}
+            canCreate={capabilities.capabilities?.pilotLeaseReady && capabilities.capabilities?.auditAppendAllowed}
+            onAuditRefresh={loadOfficeCatalog} />}
           {activePanel === 'oficinas' && capabilities && <p className="admin-general-page__detail">Las oficinas se consultan desde Alfresco. La creación o edición solo se habilita cuando el backend confirma permisos y las condiciones del piloto; la activación y los cambios de grupo siguen sujetos a sus controles específicos.</p>}
-          {activePanel === 'usuarios' && capabilities && <p className="admin-general-page__detail">No se modifican cuentas institucionales ni grupos sincronizados.</p>}
           {activePanel === 'historial-administrativo' && capabilities && <div className="table-scroll"><table className="document-table"><thead><tr><th>Fecha</th><th>Operación</th><th>Responsable</th><th>Oficina</th><th>Resultado</th></tr></thead><tbody>{auditEvents.map(event => <tr key={event.id}><td>{event.properties['gdo:fechaOperacion'] || '—'}</td><td>{event.properties['gdo:accionAdministrativa'] || '—'}</td><td>{event.properties['gdo:usuarioResponsable'] || '—'}</td><td>{event.properties['gdo:oficinaAfectada'] || '—'}</td><td>{event.properties['gdo:resultadoOperacion'] || '—'}</td></tr>)}</tbody></table>{!auditEvents.length && <p>No hay eventos administrativos registrados.</p>}</div>}
           {activePanel === 'ajustes' && capabilities && <p className="admin-general-page__detail">Los ajustes no modifican las capacidades de Dirección, Jefatura ni Especialista.</p>}
         </section>

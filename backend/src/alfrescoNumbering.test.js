@@ -105,3 +105,29 @@ test('direct enumeration paginates cm:contains, includes secondary and cancelled
   await assert.rejects(enumerateIssuedRecords({ rootIds: [], get }), /NUMBERING_COVERAGE_NOT_VERIFIED/)
   await assert.rejects(enumerateIssuedRecords({ rootIds: ['root'], get: async () => ({}) , decode: () => null }), /NUMBERING_INVALID_REPOSITORY_RESPONSE/)
 })
+
+test('organizational series separates offices, units, document types and periods under concurrency', async () => {
+  const { adapter, records } = fixture()
+  const issue = createAlfrescoNumberedIssuer(adapter)
+  const one = '00000000-0000-4000-8000-000000000091'
+  const two = '00000000-0000-4000-8000-000000000092'
+  const series = (key, dependency, unitId = null, documentType = 'Oficio', period = '2026 - II', acronym = 'UPSI') => ({
+    ...request(key, 'gd_' + dependency.toLowerCase() + (unitId ? '_u_' + acronym : '')),
+    sequence: { dependency, unitId, documentType, period },
+  })
+  const oldDirection = { documentId: 'old-direction', documentCode: 'DSA', cycle: 2026, number: 10 }
+  const oldUnit = { documentId: 'old-unit', documentCode: 'DSA-UPSI-OLD', cycle: 2026, number: 6 }
+  records.push(oldDirection, oldUnit)
+  const [direction, unit1, unit2, otherOffice, otherType, otherPeriod, sameGroup] = await Promise.all([
+    issue(series('dir', 'DSA')),
+    issue(series('u1', 'DSA', one)),
+    issue(series('u2', 'DSA', two, 'Oficio', '2026 - II', 'UPSA')),
+    issue(series('dti', 'DTI')),
+    issue(series('type', 'DSA', one, 'Informe')),
+    issue(series('period', 'DSA', one, 'Oficio', '2026 - I')),
+    issue(series('new-head', 'DSA', one)),
+  ])
+  assert.deepEqual([direction, unit1, unit2, otherOffice, otherType, otherPeriod, sameGroup].map(r => r.number), [11, 7, 7, 1, 7, 7, 8])
+  assert.equal((await issue(series('renamed-unit', 'DSA', one, 'Oficio', '2026 - II', 'UPSI_NEW'))).number, 9)
+  assert.deepEqual(records.slice(0, 2), [oldDirection, oldUnit])
+})

@@ -21,16 +21,30 @@ export function assertEmissionModel(properties) {
   }
 }
 
+export function canonicalSequenceType(value) {
+  return ['Oficio', 'Memorando', 'Informe', 'Solicitud', 'Carta'].find(type => type.toLowerCase() === String(value || '').trim().toLowerCase())
+}
+
+export function validOrganizationalSequence(sequence, documentCode) {
+  return Boolean(sequence && typeof sequence.dependency === 'string' && /^[A-Z][A-Z0-9_-]*$/.test(sequence.dependency) &&
+    (sequence.unitId === null ? documentCode === 'gd_' + sequence.dependency.toLowerCase()
+      : typeof sequence.unitId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(sequence.unitId) &&
+        documentCode.startsWith('gd_' + sequence.dependency.toLowerCase() + '_u_') && /_u_[A-Z][A-Z0-9_-]*$/.test(documentCode)) &&
+    ['Oficio', 'Memorando', 'Informe', 'Solicitud', 'Carta'].includes(sequence.documentType) &&
+    typeof sequence.period === 'string' && /^\d{4}(?: - (?:I|II))?$/.test(sequence.period))
+}
+
 export function encodeEmissionMetadata(record) {
   if (typeof record?.documentCode !== 'string' || !record.documentCode.trim() || record.documentCode !== record.documentCode.trim() ||
       !Number.isSafeInteger(record.cycle) || record.cycle < 1 || !Number.isSafeInteger(record.number) || record.number < 1 ||
       typeof record.actorId !== 'string' || !record.actorId || typeof record.requestKey !== 'string' || !record.requestKey ||
       !/^[a-f0-9]{64}$/.test(record.payloadHash || '')) throw fail()
+  if (record.sequence && !validOrganizationalSequence(record.sequence, record.documentCode)) throw fail()
   return {
     [proposedEmissionProperties.documentCode]: record.documentCode,
     [proposedEmissionProperties.cycle]: record.cycle,
     [proposedEmissionProperties.number]: String(record.number),
-    [proposedEmissionProperties.identity]: JSON.stringify({ version: 1, actorId: record.actorId, requestKey: record.requestKey, payloadHash: record.payloadHash }),
+    [proposedEmissionProperties.identity]: JSON.stringify({ version: record.sequence ? 2 : 1, actorId: record.actorId, requestKey: record.requestKey, payloadHash: record.payloadHash, ...(record.sequence ? { sequence: record.sequence } : {}) }),
   }
 }
 
@@ -41,11 +55,12 @@ export function decodeEmissionMetadata(node) {
   const number = parseOfficialNumber(properties[proposedEmissionProperties.number])
   let identity
   try { identity = JSON.parse(properties[proposedEmissionProperties.identity]) } catch { throw fail() }
-  if (identity?.version !== 1) throw fail()
+  if (![1, 2].includes(identity?.version) || (identity.version === 2 && !validOrganizationalSequence(identity.sequence, properties[proposedEmissionProperties.documentCode]))) throw fail()
   const record = {
     documentId: node.id, documentCode: properties[proposedEmissionProperties.documentCode],
     cycle: properties[proposedEmissionProperties.cycle], number,
     actorId: identity.actorId, requestKey: identity.requestKey, payloadHash: identity.payloadHash,
+    ...(identity.version === 2 ? { sequence: identity.sequence } : {}),
   }
   if (!record.documentId || node.nodeType !== 'cm:content' || node.isFile !== true || node.content?.mimeType !== 'application/pdf') throw fail()
   encodeEmissionMetadata(record)

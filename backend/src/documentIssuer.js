@@ -2,17 +2,22 @@ const fail = code => { throw Object.assign(new Error(code), { status: 503 }) }
 const code = v => typeof v === 'string' && /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/.test(v)
 // Code configuration is NOT membership or approval authority. Unit affiliation
 // must independently exist as an active gdo assignment readable by the real actor.
-export async function resolveDocumentIssuer(settings, identity, get) {
+export async function resolveDocumentIssuer(settings, identity, get, { organizational = false } = {}) {
   const dependency = identity.dependency
-  if (identity.functionalRole === 'direccion') return { code: dependency, dependency, unitId: null }
+  if (!/^[A-Z][A-Z0-9_-]*$/.test(dependency || '')) fail('DOCUMENT_ISSUER_CODE_CONFLICT')
+  const officeGroup = 'gd_' + dependency.toLowerCase()
+  if (identity.functionalRole === 'direccion') return organizational
+    ? { code: officeGroup, legacyCode: dependency, dependency, unitId: null, unitCode: null }
+    : { code: dependency, dependency, unitId: null }
   if (!['jefe-unidad', 'especialista'].includes(identity.functionalRole)) fail('DOCUMENT_ISSUER_ROLE_NOT_ALLOWED')
   const configured = settings.documentIssuerAssignments?.[identity.person.id]
-  if (!configured?.unitId || !/^[a-f0-9-]{36}$/i.test(configured.unitId) || !code(configured.documentCode)) fail('DOCUMENT_ISSUER_CONFIGURATION_REQUIRED')
+  const validCode = organizational ? value => typeof value === 'string' && /^[A-Z][A-Z0-9_-]*$/.test(value) : code
+  if (!configured?.unitId || !/^[a-f0-9-]{36}$/i.test(configured.unitId) || !validCode(configured.documentCode)) fail('DOCUMENT_ISSUER_CONFIGURATION_REQUIRED')
   const unit = (await get(`/nodes/${encodeURIComponent(configured.unitId)}?include=properties`)).entry
   const p = unit?.properties
   if (unit?.id !== configured.unitId || unit.nodeType !== 'gdo:unidad' || p?.['gdo:estadoUnidad'] !== 'ACTIVA' ||
-      String(p['gdo:codigoDependencia']).toUpperCase() !== dependency || !code(p['gdo:codigoUnidad'])) fail('DOCUMENT_ISSUER_UNIT_NOT_VERIFIED')
-  const unitCode = p['gdo:codigoUnidad']
+      String(p['gdo:codigoDependencia']).toUpperCase() !== dependency || !validCode(organizational ? String(p['gdo:codigoUnidad'] || '').trim().toUpperCase() : p['gdo:codigoUnidad'])) fail('DOCUMENT_ISSUER_UNIT_NOT_VERIFIED')
+  const unitCode = organizational ? p['gdo:codigoUnidad'].trim().toUpperCase() : p['gdo:codigoUnidad']
   if (/^(DTI|DSA)-/.test(unitCode) && !unitCode.startsWith(dependency + '-')) fail('DOCUMENT_ISSUER_CODE_CONFLICT')
   const base = unitCode.startsWith(dependency + '-') ? unitCode : `${dependency}-${unitCode}`
   const expected = identity.functionalRole === 'especialista' && code(configured.signatoryCode) ? `${base}-${configured.signatoryCode}` : base
@@ -42,5 +47,9 @@ export async function resolveDocumentIssuer(settings, identity, get) {
     if (!page.hasMoreItems) break
   }
   if (matches !== 1 || actorRecords !== 1 || identity.functionalRole === 'jefe-unidad' && activeHeads !== 1) fail('DOCUMENT_ISSUER_MEMBERSHIP_NOT_VERIFIED')
+  if (organizational) {
+    const unitAcronym = unitCode.startsWith(dependency + '-') ? unitCode.slice(dependency.length + 1) : unitCode
+    return { code: officeGroup + '_u_' + unitAcronym, legacyCode: expected, dependency, unitId: unit.id, unitCode: unitAcronym }
+  }
   return { code: expected, dependency, unitId: unit.id }
 }

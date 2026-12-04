@@ -17,14 +17,18 @@ export function createInstitutionalEmissionReader({ folderId, get, modelProperti
       // Explicitly classified other sequences cannot consume this sequence's
       // numbers. Unknown code/cycle still needs reconciliation, never guessing.
       const knownCode = typeof code === 'string' && code.trim() && code === code.trim()
-      if (knownCode && code !== scope.documentCode) return null
+      if (!scope.sequence && knownCode && code !== scope.documentCode) return null
       if (knownCode && Number.isSafeInteger(cycle) && cycle > 0 && cycle !== scope.cycle) return null
       return decode(node)
     } })
   }
   return {
     async list(scope) {
-      return (await all(scope)).filter((record) => record.documentCode === scope.documentCode && record.cycle === scope.cycle)
+      const records = await all(scope)
+      if (scope.sequence && records.some(record => !record.sequence && !/^(DSA|DTI)(?:-[A-Z0-9_-]+)?$/.test(record.documentCode))) {
+        throw failure('NUMBERING_LEGACY_CLASSIFICATION_REQUIRED')
+      }
+      return records.filter(record => matchesSequence(record, scope) || legacyFloorRecord(record, scope))
     },
     async verify(expected) {
       assertEmissionModel(modelProperties)
@@ -32,6 +36,7 @@ export function createInstitutionalEmissionReader({ folderId, get, modelProperti
       for (const key of ['documentId', 'documentCode', 'cycle', 'number', 'actorId', 'requestKey', 'payloadHash']) {
         if (record[key] !== expected[key]) throw failure('NUMBERING_EMISSION_MISMATCH')
       }
+      if (!matchesSequence(record, expected)) throw failure('NUMBERING_EMISSION_MISMATCH')
       if (!(await all(expected)).some((item) => item.documentId === record.documentId)) throw failure('NUMBERING_WRITE_NOT_VISIBLE')
       return record
     },
@@ -99,13 +104,50 @@ function validateRecord(record) {
 // Shared orchestration used by the controlled REST emitter. Adapter readiness
 // is an institutional preflight obligation, not a feature flag or a proof itself.
 // Process-local exclusion only; no guarantee against external writers.
+function sequenceKey(scope) {
+  const sequence = scope.sequence
+  return JSON.stringify(sequence
+    ? [sequence.dependency, sequence.unitId, sequence.documentType, sequence.period, scope.cycle]
+    : [scope.documentCode, scope.cycle])
+}
+
+function matchesSequence(record, scope) {
+  return sequenceKey(record) === sequenceKey(scope)
+}
+
+function legacyFloorRecord(record, scope) {
+  if (!scope.sequence || record.sequence || record.cycle !== scope.cycle) return false
+  const dependency = scope.sequence.dependency
+  // Legacy records have no verified semester or stable unit UUID. Use a
+  // conservative floor from the office's historical unit/personal series.
+  return scope.sequence.unitId ? record.documentCode.startsWith(dependency + '-') : record.documentCode === dependency
+}
+
+export function nextOfficialNumber(records, scope) {
+  let maximum = 0
+  const used = new Map()
+  for (const record of records) {
+    validateRecord(record)
+    if (legacyFloorRecord(record, scope)) {
+      maximum = Math.max(maximum, record.number)
+      continue
+    }
+    if (!matchesSequence(record, scope)) continue
+    if (!record.documentId || (used.has(record.number) && used.get(record.number) !== record.documentId)) throw failure('NUMBERING_DUPLICATE_OFFICIAL_RECORD')
+    used.set(record.number, record.documentId)
+    maximum = Math.max(maximum, record.number)
+  }
+  if (!Number.isSafeInteger(maximum + 1)) throw failure('NUMBERING_SEQUENCE_EXHAUSTED')
+  return { last: maximum, next: maximum + 1 }
+}
+
 export function createAlfrescoNumberedIssuer(adapter) {
   const withSequence = createDocumentQueue()
   const uncertain = new Map()
-  return async ({ documentCode, requestKey, now = new Date(), payload }) => {
+  return async ({ documentCode, sequence, requestKey, now = new Date(), payload }) => {
     if (typeof requestKey !== 'string' || !requestKey.trim()) throw failure('NUMBERING_REQUEST_KEY_REQUIRED')
-    const scope = numberingScope(documentCode, now)
-    const key = JSON.stringify([scope.documentCode, scope.cycle])
+    const scope = { ...numberingScope(documentCode, now), ...(sequence ? { sequence } : {}) }
+    const key = sequenceKey(scope)
     return withSequence(key, async () => {
       await adapter.assertReady(scope)
       // Durable reconciliation is REQUIRED even after a process restart. It must
@@ -113,7 +155,7 @@ export function createAlfrescoNumberedIssuer(adapter) {
       const result = await adapter.reconcile({ ...scope, requestKey, payload })
       if (result?.state === 'completed') {
         validateRecord(result.record)
-        if (result.record.documentCode !== scope.documentCode || result.record.cycle !== scope.cycle) throw failure('NUMBERING_RETRY_CONFLICT')
+        if (!matchesSequence(result.record, scope)) throw failure('NUMBERING_RETRY_CONFLICT')
         if (!result.record.documentId) throw failure('NUMBERING_INVALID_OFFICIAL_RECORD')
         await adapter.finalize?.(result.record, payload)
         await adapter.verify(result.record, payload)
@@ -125,24 +167,14 @@ export function createAlfrescoNumberedIssuer(adapter) {
       }
       if (result?.state !== 'absent' || uncertain.has(key)) throw failure('NUMBERING_RESULT_UNCERTAIN')
       const records = await adapter.list(scope, payload)
-      let maximum = 0
-      const used = new Map()
-      for (const record of records) {
-        validateRecord(record)
-        if (record.documentCode !== scope.documentCode || record.cycle !== scope.cycle) continue
-        if (!record.documentId || (used.has(record.number) && used.get(record.number) !== record.documentId)) throw failure('NUMBERING_DUPLICATE_OFFICIAL_RECORD')
-        used.set(record.number, record.documentId)
-        maximum = Math.max(maximum, record.number)
-      }
-      if (!Number.isSafeInteger(maximum + 1)) throw failure('NUMBERING_SEQUENCE_EXHAUSTED')
-      const allocation = { ...scope, requestKey, number: maximum + 1 }
+      const allocation = { ...scope, requestKey, number: nextOfficialNumber(records, scope).next }
       // Adapter writes a durable attempt identity in Alfresco before an uncertain
       // creation can be retried. There is no local counter or persistent ledger.
       uncertain.set(key, requestKey)
       try {
         const emitted = await adapter.emit(allocation, payload)
         validateRecord(emitted)
-        if (!emitted.documentId || emitted.documentCode !== scope.documentCode || emitted.cycle !== scope.cycle || emitted.number !== allocation.number) {
+        if (!emitted.documentId || emitted.documentCode !== scope.documentCode || !matchesSequence(emitted, scope) || emitted.number !== allocation.number) {
           throw failure('NUMBERING_EMISSION_MISMATCH')
         }
         await adapter.finalize?.(emitted, payload)

@@ -89,6 +89,7 @@ export const config = {
   dispatchPersistence: process.env.DISPATCH_PERSISTENCE || 'alfresco',
   dispatchPilot: dispatchPilotSettings(),
   officialEmission: {
+    organizationalSeries: process.env.OFFICIAL_EMISSION_ORGANIZATIONAL_SERIES_ENABLED === 'true',
     writesEnabled: process.env.OFFICIAL_EMISSION_WRITES_ENABLED === 'true',
     expectedTarget: process.env.OFFICIAL_EMISSION_EXPECTED_TARGET || '',
     acknowledgement: process.env.OFFICIAL_EMISSION_ACK || '',

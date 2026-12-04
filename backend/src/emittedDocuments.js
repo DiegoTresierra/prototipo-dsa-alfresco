@@ -1,4 +1,4 @@
-import { documentIdentity } from './documentIdentity.js'
+import { documentIdentity, dependencyForDocumentCode } from './documentIdentity.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const fail = (code, status = 502) => Object.assign(new Error(code), { status })
@@ -12,7 +12,7 @@ export function emittedOrigin(node, dependency, folderId) {
   const declared = p['gd:dependenciaOrigen']
   const code = p['gd:codigoDocumental']
   const origin = declared ? institution(declared) : null
-  const codeOrigin = typeof code === 'string' ? institution(code.split('-')[0]) : null
+  const codeOrigin = dependencyForDocumentCode(code)
   if (declared && !origin || code && !codeOrigin || origin && codeOrigin && origin !== codeOrigin) throw fail('EMITTED_ORIGIN_CONFLICT', 409)
   const declaredOrigin = origin || codeOrigin
   if (!declaredOrigin && !primary) return null

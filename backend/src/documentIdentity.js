@@ -2,10 +2,15 @@ import { decodeEmissionMetadata } from './officialEmissionContract.js'
 
 const text = (value) => typeof value === 'string' ? value.trim() || null : null
 
+export function dependencyForDocumentCode(code) {
+  return /^(DTI|DSA)(?:-|$)/.exec(text(code) || '')?.[1] ||
+    /^gd_(dti|dsa)(?:_u_[A-Z][A-Z0-9_-]*)?$/.exec(text(code) || '')?.[1]?.toUpperCase() || null
+}
+
 export function documentIdentity(node, settings = {}) {
   const properties = node?.properties || {}
   const declaredDependency = text(properties['gd:dependenciaOrigen'])
-  const codeDependency = /^(DTI|DSA)(?:-|$)/.exec(text(properties['gd:codigoDocumental']) || '')?.[1] || null
+  const codeDependency = dependencyForDocumentCode(properties['gd:codigoDocumental'])
   const formalSender = text(properties['gd:remitente'])
   const createdByUserId = text(node?.createdByUser?.id) || text(node?.createdByUserId) || text(properties['cm:creator'])
   const createdByName = text(node?.createdByUser?.displayName) || createdByUserId
@@ -22,7 +27,7 @@ export function documentIdentity(node, settings = {}) {
     // A contradictory declared sender is not evidence of official authorship.
     const dependencyMatches = !declaredDependency || !codeDependency || declaredDependency.toUpperCase() === codeDependency
     if (dependencyMatches && (!formalSender || formalSender === record.actorId)) {
-      officialIssuer = { userId: record.actorId, documentCode: record.documentCode }
+      officialIssuer = { userId: record.actorId, documentCode: record.documentCode, ...(record.sequence ? { period: record.sequence.period } : {}) }
       emissionStatus = 'recorded'
     }
   } catch {

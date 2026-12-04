@@ -230,3 +230,27 @@ test('legitimate attention changes do not invalidate approved test classificatio
   node.modifiedAt = '2026-11-19T00:00:00Z'
   assert.equal((await f.service.issue(f.session(), f.input())).emittedEntry.properties['gd:numero'], '1')
 })
+
+test('official preview does not write and agrees with the confirmed organizational series', async t => {
+  const f = officialFixture(t)
+  f.settings.officialEmission.organizationalSeries = true
+  f.restart()
+  const actor = f.session('DSA')
+  const input = { ...f.input('scoped-1'), recipientDependency: '', receiptCategory: '',
+    recipientUserId: '', recipientRole: '', deliveryMode: 'NO_RECIPIENT' }
+  const getPreview = (documentType, documentPeriod) => f.service.preview(actor, { documentType, documentPeriod })
+  const preview = await getPreview('Oficio', '2026 - II')
+  assert.equal(preview.issuerGroup, 'gd_dsa')
+  assert.equal(preview.last, 0)
+  assert.equal(preview.next, 1)
+  assert.ok(f.calls.every(call => call.method === 'GET'))
+  const record = await f.service.issue(actor, input)
+  const properties = record.emittedEntry.properties
+  assert.equal(properties['gd:numero'], '1')
+  assert.equal(properties['gd:codigoDocumental'], 'gd_dsa')
+  assert.equal(JSON.parse(properties['gd:identidadEmision']).sequence.period, '2026 - II')
+  assert.equal((await getPreview('Oficio', '2026 - II')).next, 2)
+  assert.equal((await getPreview('Informe', '2026 - II')).next, 1)
+  assert.equal((await getPreview('Oficio', '2026 - I')).next, 1)
+  await assert.rejects(f.service.issue(actor, { ...input, requestKey: 'attempt-override', issuerGroup: 'gd_dti' }), /OFFICIAL_INVALID_REQUEST/)
+})

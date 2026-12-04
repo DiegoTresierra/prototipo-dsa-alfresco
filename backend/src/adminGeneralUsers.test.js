@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import test from 'node:test'
+import { createAdminGeneralService } from './adminGeneralService.js'
+
+const actor = 'pilot-admin-test'
+const officesId = 'aaaa1111-1111-4111-8111-111111111111'
+const auditId = 'bbbb2222-2222-4222-8222-222222222222'
+const groupId = 'GROUP_GD_FIX'
+const operationId = 'fixture-group-operation'
+const password = 'fixture-passphrase-only'
+const input = { username: 'example', firstName: 'Alicia', lastName: 'Prueba', email: 'fixture@example.invalid',
+  password, passwordConfirmation: password, operationId: 'create-local-account' }
+const groupMarker = 'GD_FIX [UAC:' + createHash('sha256').update(JSON.stringify([operationId, actor, groupId])).digest('hex') + ']'
+const offices = [{ id: 'fixture-office', parentId: officesId, nodeType: 'gdo:oficina', properties: {
+  'gdo:codigoOficina': 'FIX', 'gdo:siglaOficina': 'FIX', 'gdo:nombreOficina': 'Oficina de pruebas',
+  'gdo:grupoOficina': groupId, 'gdo:oficinaActiva': false,
+} }]
+const models = {
+  gdo_oficina: ['codigoOficina', 'siglaOficina', 'nombreOficina', 'descripcionOficina', 'grupoOficina', 'directorOficina', 'oficinaActiva'],
+  gdo_eventoAdministrativo: ['accionAdministrativa', 'usuarioResponsable', 'oficinaAfectada', 'usuarioAfectado', 'fechaOperacion',
+    'valorAnterior', 'valorNuevo', 'resultadoOperacion', 'detalleOperacion'],
+}
+function fixture({ writesReady = true, loseCreateResponse = false, failMembership = false } = {}) {
+  const audit = [{ id: 'group-audit-fixture', parentId: auditId, nodeType: 'gdo:eventoAdministrativo', properties: {
+    'gdo:accionAdministrativa': 'CREAR_OFICINA:GRUPO_CREADO', 'gdo:oficinaAfectada': 'FIX', 'gdo:usuarioResponsable': actor,
+    'gdo:resultadoOperacion': 'GRUPO_CREADO', 'gdo:valorNuevo': JSON.stringify({ codigoOficina: 'FIX', grupoOficina: groupId }),
+    'gdo:detalleOperacion': JSON.stringify({ operationId, phase: 'GRUPO_CREADO', detail: groupMarker }),
+  } }]
+  const people = new Map([['institutional', { id: 'institutional', firstName: 'Persona', enabled: true, capabilities: { isAdmin: false } }]])
+  const members = new Set()
+  let posts = 0
+  const page = (entries, hasMoreItems = false) => Response.json({ list: { entries: entries.map(entry => ({ entry })), pagination: { hasMoreItems } } })
+  const fetchImpl = async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Basic mock-session')
+    const path = new URL(url).pathname
+    const key = decodeURIComponent(path.split('/').at(-1))
+    if (models[key]) return Response.json({ properties: models[key].map(name => ({ name: 'gdo:' + name })) })
+    if (key === officesId || key === auditId) return Response.json({ entry: {
+      id: key, name: key === officesId ? 'Oficinas_Institucionales' : 'Auditoria_Administrativa',
+      nodeType: 'cm:folder', isFolder: true, allowableOperations: ['create'],
+    } })
+    if (path.endsWith('/' + officesId + '/children')) return page(offices)
+    if (path.endsWith('/' + auditId + '/children')) {
+      if (options.method === 'GET') return page(audit)
+      const entry = { ...JSON.parse(options.body), parentId: auditId, id: 'audit-' + audit.length }
+      assert.ok(!options.body.includes(password))
+      audit.push(entry)
+      return Response.json({ entry }, { status: 201 })
+    }
+    if (path.endsWith('/queries/people') || path.endsWith('/people') && options.method === 'GET') return page([...people.values()])
+    if (path.endsWith('/people') && options.method === 'POST') {
+      posts++
+      const { password: sentPassword, ...account } = JSON.parse(options.body)
+      assert.ok(sentPassword === password)
+      assert.ok(!Object.hasOwn(account, 'passwordConfirmation'))
+      assert.ok(!Object.hasOwn(account, 'capabilities'))
+      people.set(account.id, { ...account, capabilities: { isAdmin: false } })
+      if (loseCreateResponse) throw new Error('mock network disconnect')
+      return Response.json({ entry: account }, { status: 201 })
+    }
+    if (path.endsWith('/groups') && path.includes('/people/')) {
+      const id = decodeURIComponent(path.split('/').at(-2))
+      return page(members.has(id) ? [{ id: groupId }] : [])
+    }
+    if (path.includes('/people/')) return people.has(key) ? Response.json({ entry: people.get(key) }) : Response.json({}, { status: 404 })
+    if (key === groupId) return Response.json({ entry: { id: groupId, displayName: groupMarker, parentIds: [], zones: ['AUTH.ALF', 'APP.DEFAULT'] } })
+    if (path.endsWith('/' + groupId + '/members')) {
+      if (options.method === 'POST') {
+        if (failMembership) { failMembership = false; return Response.json({}, { status: 503 }) }
+        const { id, memberType } = JSON.parse(options.body)
+        assert.equal(memberType, 'PERSON')
+        members.add(id)
+      }
+      return page([...members].map(id => ({ id, memberType: 'PERSON' })))
+    }
+    throw new Error('Unexpected mock request ' + options.method + ' ' + path)
+  }
+  const service = createAdminGeneralService({ writesReady, fetchImpl, authorization: 'Basic mock-session',
+    settings: { alfrescoTarget: 'https://alfresco-dev.uandina.edu.pe', adminGeneral: { pilotUserId: actor,
+      officesContainerNodeId: officesId, auditContainerNodeId: auditId } } })
+  return { service, audit, people, members, posts: () => posts }
+}
+
+test('creates an unaffiliated local account, verifies origin and never returns or journals credentials', async () => {
+  const { service, audit, people, posts } = fixture()
+  const result = await service.createLocalUser(input, actor)
+  assert.equal(posts(), 1)
+  assert.deepEqual(result, { user: { id: 'PILOTO_example', name: 'Alicia Prueba', enabled: true }, result: 'COMPLETADA', office: null })
+  assert.equal(people.get(result.user.id).capabilities.isAdmin, false)
+  const events = audit.slice(1).map(entry => entry.properties)
+  assert.deepEqual(events.map(p => p['gdo:resultadoOperacion']), ['INICIADA', 'CUENTA_CREADA', 'COMPLETADA'])
+  assert.ok(events.every(p => p['gdo:oficinaAfectada'] === 'SIN_DEPENDENCIA'))
+  assert.ok(!JSON.stringify({ result, events }).includes(password))
+  const directory = await service.listUsers({ origin: 'local', office: 'SIN_DEPENDENCIA' })
+  assert.equal(directory.users.length, 1)
+  assert.equal(directory.users[0].role, null)
+  assert.equal(directory.users[0].origin, 'local')
+  assert.equal((await service.listUsers({ origin: 'unknown' })).users[0].id, 'institutional')
+})
+
+test('rejects unauthorized writes, mismatched passwords and institutional or pilot collisions', async () => {
+  const { service, posts } = fixture()
+  await assert.rejects(service.createLocalUser(input, 'normal-user'), /ADMIN_GENERAL_FORBIDDEN/)
+  await assert.rejects(fixture({ writesReady: false }).service.createLocalUser(input, actor), /ADMIN_GENERAL_WRITES_NOT_READY/)
+  await assert.rejects(service.createLocalUser({ ...input, password: 'too short' }, actor), /ADMIN_GENERAL_PASSWORD_POLICY/)
+  await assert.rejects(service.createLocalUser({ ...input, passwordConfirmation: 'fixture-mismatch' }, actor), /ADMIN_GENERAL_PASSWORD_MISMATCH/)
+  await assert.rejects(service.createLocalUser({ ...input, username: 'institutional' }, actor), /ADMIN_GENERAL_USER_DUPLICATE/)
+  assert.equal(posts(), 0)
+  await service.createLocalUser(input, actor)
+  await assert.rejects(service.createLocalUser({ ...input, operationId: 'another-operation' }, actor), /ADMIN_GENERAL_USER_DUPLICATE/)
+  assert.equal(posts(), 1)
+})
+
+test('recovers a lost Alfresco response and reuses the account when optional membership needs a retry', async () => {
+  const { service, members, posts, audit } = fixture({ loseCreateResponse: true, failMembership: true })
+  assert.deepEqual(await service.localUserOffices(), [{ code: 'FIX', name: 'Oficina de pruebas' }])
+  const first = await service.createLocalUser({ ...input, officeCode: 'FIX' }, actor)
+  assert.equal(first.result, 'ASIGNACION_PENDIENTE')
+  assert.equal(first.membership, 'AUSENTE')
+  assert.equal(members.size, 0)
+  const { password: _password, passwordConfirmation: _confirmation, ...retry } = input
+  const recovered = await service.createLocalUser({ ...retry, officeCode: 'FIX' }, actor)
+  assert.equal(recovered.result, 'COMPLETADA')
+  assert.equal(recovered.office, 'FIX')
+  assert.deepEqual([...members], ['PILOTO_example'])
+  assert.equal(posts(), 1)
+  assert.ok(audit.some(entry => entry.properties['gdo:accionAdministrativa'] === 'INCORPORAR_PARTICIPANTE:COMPLETADA'))
+  assert.equal((await service.listUsers({ office: 'FIX' })).users[0].id, 'PILOTO_example')
+})

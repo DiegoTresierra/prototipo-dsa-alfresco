@@ -3,6 +3,7 @@ import { getRecipientDependencies, getRecipientDirectory } from '../api/alfresco
 import { documentPriorities, documentTypes } from '../data/emisorCatalog'
 import { PdfPreview } from './PdfPreview'
 import { SearchableSelect } from './SearchableSelect'
+import { apiFetch } from '../api/client'
 import { getDocumentSubmissionError, isDirectorRole } from '../utils/documentValidation'
 
 const maxFileSize = 20 * 1024 * 1024
@@ -94,8 +95,41 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
   const selectedSpecialist = eligibleSpecialists.find((person) => person.id === specificRecipientId) || null
   const directionPosition = selectedRecipient ? { id: selectedRecipient.id, title: selectedRecipient.role, recipientName: selectedRecipient.displayName } : null
 
-  const counter = { last: '', next: reservedNumber }
-  const counterError = ''
+  const [numbering, setNumbering] = useState(null)
+  const [counterError, setCounterError] = useState('')
+  const selection = documentType + ':' + documentPeriod
+  const currentPreview = numbering?.selection === selection ? numbering.data : null
+  const counter = { last: currentPreview?.last ?? '', next: reservedNumber || currentPreview?.next || '' }
+
+  useEffect(() => {
+    if (!isOfficial) return
+    const controller = new AbortController()
+    const query = new URLSearchParams({ documentType, documentPeriod })
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await apiFetch('/api/documents/official-emissions/numbering?' + query, {
+          credentials: 'include', signal: controller.signal, cache: 'no-store',
+        })
+        const data = await response.json()
+        if (!response.ok) {
+          const messages = {
+            DOCUMENT_ISSUER_CONFIGURATION_REQUIRED: 'Esta cuenta no tiene una unidad emisora autorizada.',
+            DOCUMENT_ISSUER_MEMBERSHIP_NOT_VERIFIED: 'No se pudo confirmar la asignación vigente de la cuenta a la unidad emisora.',
+            DOCUMENT_ISSUER_CODE_CONFLICT: 'El código autorizado no coincide con la unidad registrada.',
+            NUMBERING_LEGACY_CLASSIFICATION_REQUIRED: 'Hay documentos históricos pendientes de conciliación en Emitidos.',
+          }
+          throw new Error(messages[data.error] || '')
+        }
+        if (!controller.signal.aborted) { setNumbering({ selection, data }); setCounterError('') }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setNumbering(null)
+          setCounterError(error.message || 'No se pudo verificar el emisor o consultar el correlativo.')
+        }
+      }
+    }, 250)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [isOfficial, documentType, documentPeriod, selection])
 
   useEffect(() => {
     let active = true
@@ -199,7 +233,7 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
     const validationError = getDocumentSubmissionError({
       fields: { documentType, documentPeriod, priority: values.get('priority'), subject: values.get('subject'), description: values.get('description') },
       officialEmission: isOfficial, issuer, dependency: selectedDependency, unit: recipientUnit, position: directionPosition,
-      recipient: selectedRecipient, counter: { ...counter, next: counter.next || 'pending' }, counterError, counterPending: !reservedNumber, mainDocument,
+      recipient: selectedRecipient, counter: { ...counter, next: counter.next || 'pending' }, counterError: uncertainSubmission ? '' : counterError, counterPending: !reservedNumber, mainDocument,
     })
     if (validationError) {
       setFormError(validationError)
@@ -271,7 +305,7 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
     }
     setUncertainSubmission(false)
     setReservedNumber(result.document.originalConsecutive || '')
-    setConfirmedNumbering({ code: result.document.issuerCode, cycle: result.document.documentYear, number: result.document.originalConsecutive })
+    setConfirmedNumbering({ code: result.document.issuerCode, cycle: result.document.documentYear, number: result.document.originalConsecutive, period: result.document.documentIdentity?.officialIssuer?.period })
     setResultDocumentId(result.document.id)
     setEmissionDate(result.document.emissionDate || '')
     setSuccessWarning(result.warning || '')
@@ -328,8 +362,12 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
     label: `${specialist.displayName} · ${specialist.unit?.name || 'Unidad no registrada'}`,
     disabled: specialist.deliveryAvailable !== true,
   }))
-  const numberPreview = confirmedNumbering?.number && confirmedNumbering.code && confirmedNumbering.cycle
-    ? `${documentType.toLocaleUpperCase('es')} N.° ${confirmedNumbering.number}-${confirmedNumbering.cycle}-${confirmedNumbering.code}`
+  const number = confirmedNumbering?.number || currentPreview?.next
+  const numberCode = confirmedNumbering?.code || currentPreview?.documentCode
+  const numberCycle = confirmedNumbering?.cycle || currentPreview?.cycle
+  const numberPeriod = confirmedNumbering ? confirmedNumbering.period : currentPreview?.organizationalSeries ? documentPeriod : ''
+  const numberPreview = number && numberCode && numberCycle
+    ? documentType.toLocaleUpperCase('es') + ' N.° ' + number + '-' + numberCycle + '-' + numberCode + (numberPeriod ? ' · ' + numberPeriod : '')
     : 'Se confirma con los datos registrados por Alfresco al emitir'
 
   return (
@@ -359,13 +397,14 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
         <fieldset className="form-section"><legend>II. Identificación documental</legend><div className="form-grid">
           <label className="form-field"><span>Tipo documental <b aria-hidden="true">*</b></span><select name="documentType" onChange={(event) => { unlockAfterEdit(); setDocumentType(event.target.value) }} required value={documentType}><option value="">Selecciona un tipo</option>{documentTypes.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
           <label className="form-field"><span>Periodo {isOfficial && <b aria-hidden="true">*</b>}</span><select name="documentPeriod" onChange={(event) => { unlockAfterEdit(); setDocumentPeriod(event.target.value) }} required={isOfficial} value={documentPeriod}><option value="">Selecciona un periodo</option>{academicPeriods.map((period) => <option key={period} value={period}>{period}</option>)}</select></label>
-          <label className="form-field"><span>Último correlativo institucional</span><input readOnly value={counter.last || 'Se valida al emitir'} /></label>
+          <label className="form-field"><span>Último correlativo institucional</span><input readOnly value={counter.last === '' ? 'Se valida al emitir' : counter.last} /></label>
           <label className="form-field"><span>Correlativo a emitir</span><input readOnly value={counter.next || 'Lo asigna Alfresco al emitir'} /></label>
-          <label className="form-field"><span>Ciclo documental</span><input readOnly value={confirmedNumbering?.cycle || 'Se determina al emitir'} /></label>
-          <label className="form-field"><span>Sigla de oficina emisora</span><input readOnly value={issuer.acronym} /></label>
-          <label className="form-field"><span>Código del emisor</span><input placeholder="Pendiente de asignación" readOnly value={issuer.issuerCode || ''} /></label>
+          <label className="form-field"><span>Ciclo documental</span><input readOnly value={confirmedNumbering?.cycle || currentPreview?.cycle || 'Se determina al emitir'} /></label>
+          <label className="form-field"><span>Sigla de oficina emisora</span><input readOnly value={currentPreview?.officeCode || issuer.acronym} /></label>
+          {currentPreview?.unitCode && <label className="form-field"><span>Sigla de unidad emisora</span><input readOnly value={currentPreview.unitCode} /></label>}
+          <label className="form-field"><span>Código del emisor</span><input placeholder="Pendiente de asignación" readOnly value={currentPreview?.issuerGroup || issuer.issuerCode || ''} /></label>
           <label className="form-field form-field--full"><span>Vista previa del número documental</span><output className="document-number-preview">{numberPreview}</output></label>
-        </div>{counterError && <p className="form-message form-message--error" role="alert">{counterError}</p>}</fieldset>
+        </div>{currentPreview?.proposal && <p className="form-message" role="status">Vista previa de la serie propuesta. La emisión oficial está deshabilitada.</p>}{counterError && <p className="form-message form-message--error" role="alert">{counterError}</p>}</fieldset>
 
         <fieldset className="form-section"><legend>III. Información del documento</legend><div className="form-grid">
           <label className="form-field"><span>Remitente</span><input readOnly value={issuer.name} /></label>
