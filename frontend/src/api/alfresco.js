@@ -66,6 +66,31 @@ export async function listEligibleDocumentRecipients() {
   return result.recipients
 }
 
+export async function listDocumentTypes() {
+  const unavailable = 'No se pudieron consultar los tipos documentales de Alfresco.'
+  const response = await apiFetch('/api/document-types', {
+    credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' },
+  }).catch(() => { throw new Error(unavailable) })
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const messages = {
+      DOCUMENT_TYPE_MODEL_REQUIRED: 'No se pudo consultar el modelo documental de Alfresco.',
+      DOCUMENT_TYPE_CATALOG_REQUIRED: 'El modelo gd:tipoDocumental de Alfresco no tiene un catálogo configurado.',
+      DOCUMENT_TYPE_CATALOG_INVALID: 'El catálogo de tipos documentales de Alfresco no es válido.',
+      401: 'La sesión expiró. Inicia sesión otra vez.',
+      403: 'La sesión no tiene permiso para consultar los tipos documentales.',
+    }
+    throw new Error(messages[body?.error] || messages[response.status] || unavailable)
+  }
+  const types = body?.documentTypes
+  if (!Array.isArray(types) || types.some(type =>
+    typeof type?.value !== 'string' || !type.value.trim() || typeof type?.label !== 'string' || !type.label.trim()) ||
+    new Set(types.map(type => type.value)).size !== types.length) {
+    throw new Error('Alfresco devolvió un catálogo de tipos documentales no válido.')
+  }
+  return types
+}
+
 export async function listDispatchRecipients() {
   const response = await apiFetch('/api/directory/dispatch-recipients', { credentials: 'include', headers: { Accept: 'application/json' } })
   if (!response.ok) {

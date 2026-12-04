@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { getRecipientDependencies, getRecipientDirectory } from '../api/alfresco'
-import { documentPriorities, documentTypes } from '../data/emisorCatalog'
+import { getRecipientDependencies, getRecipientDirectory, listDocumentTypes } from '../api/alfresco'
+import { documentPriorities } from '../data/emisorCatalog'
 import { PdfPreview } from './PdfPreview'
 import { SearchableSelect } from './SearchableSelect'
 import { apiFetch } from '../api/client'
 import { getDocumentSubmissionError, isDirectorRole } from '../utils/documentValidation'
+import { getDocumentCycleYear } from '../utils/documentCycle'
 
 const maxFileSize = 20 * 1024 * 1024
 const noRecipientOption = '__no_recipient__'
@@ -37,6 +38,8 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
   const [selectedPositionId, setSelectedPositionId] = useState(restoredParameters.recipientUserId || '')
   const [specificRecipientId, setSpecificRecipientId] = useState(restoredParameters.specificRecipientUserId || '')
   const [documentType, setDocumentType] = useState(restoredParameters.documentType || '')
+  const [documentTypes, setDocumentTypes] = useState(null)
+  const [documentTypesError, setDocumentTypesError] = useState('')
   const [documentPeriod, setDocumentPeriod] = useState(restoredParameters.documentPeriod || '')
   const [reservedNumber, setReservedNumber] = useState('')
   const [confirmedNumbering, setConfirmedNumbering] = useState(null)
@@ -68,7 +71,7 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
         uncertain: true,
         official: payload.officialEmission === true,
         requestKey,
-        officialParameters: payload.officialEmission ? originalParameters || Object.fromEntries(['recipientDependencyId', 'recipientUnitId', 'recipientPositionId', 'recipientUserId', 'recipientRole', 'specificRecipientUserId', 'deliveryMode', 'documentType', 'documentPeriod', 'subject', 'description', 'priority'].map((key) => [key, payload[key]])) : undefined,
+        officialParameters: payload.officialEmission ? originalParameters || Object.fromEntries(['recipientDependencyId', 'recipientUnitId', 'recipientPositionId', 'recipientUserId', 'recipientRole', 'specificRecipientUserId', 'deliveryMode', 'documentType', 'documentPeriod', 'documentYear', 'subject', 'description', 'priority'].map((key) => [key, payload[key]])) : undefined,
         existingNodeId: nodeId,
         recipientDependencyId: payload.recipientDependencyId,
         receiptCategory: payload.receiptCategory,
@@ -81,8 +84,13 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
   const token = useRef(restoredDelivery?.requestKey || createToken())
   const officialPending = isOfficial && (pendingDelivery.current?.officialEmission === true || restoredDelivery?.official === true)
   const inputRef = useRef(null)
-  const documentYear = String(new Date().getFullYear())
-  const academicPeriods = [...new Set([`${documentYear} - I`, `${documentYear} - II`, ...(restoredParameters.documentPeriod ? [restoredParameters.documentPeriod] : [])])]
+  const originalParameters = uncertainSubmission && (pendingDelivery.current?.officialParameters || pendingDelivery.current)
+  const originalPeriod = originalParameters?.documentPeriod
+  const documentYear = originalParameters?.documentYear || originalPeriod?.match(/^\d{4}/)?.[0] || getDocumentCycleYear()
+  const academicPeriods = [`${documentYear} - I`, `${documentYear} - II`]
+  const availableTypes = documentTypes || []
+  const selectedType = availableTypes.find(type => type.value === documentType) ||
+    (officialPending ? availableTypes.find(type => type.value.toLowerCase() === documentType.toLowerCase()) : undefined)
   const officialDisabled = isOfficial && issuer.officialWritesEnabled !== true && !(uncertainSubmission && !officialPending)
   const actualDependencyId = dependencyId === noRecipientOption ? '' : dependencyId
   const selectedDependency = recipientDependencies.find((dependency) => dependency.id === actualDependencyId) || null
@@ -100,6 +108,14 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
   const selection = documentType + ':' + documentPeriod
   const currentPreview = numbering?.selection === selection ? numbering.data : null
   const counter = { last: currentPreview?.last ?? '', next: reservedNumber || currentPreview?.next || '' }
+
+  useEffect(() => {
+    let active = true
+    listDocumentTypes()
+      .then(types => { if (active) setDocumentTypes(types) })
+      .catch(error => { if (active) setDocumentTypesError(error.message) })
+    return () => { active = false }
+  }, [])
 
   useEffect(() => {
     if (!isOfficial) return
@@ -221,6 +237,10 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
       return
     }
     if (lock.current || !event.currentTarget.reportValidity()) return
+    if (!selectedType) {
+      setFormError(documentTypesError || 'Selecciona un tipo documental disponible en el catálogo de Alfresco.')
+      return
+    }
     if (isOfficial && !dependencyId) {
       setFormError('Elige una oficina destinataria o la opción de emisión sin destinatario.')
       return
@@ -395,11 +415,15 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, pane
         </div></fieldset>
 
         <fieldset className="form-section"><legend>II. Identificación documental</legend><div className="form-grid">
-          <label className="form-field"><span>Tipo documental <b aria-hidden="true">*</b></span><select name="documentType" onChange={(event) => { unlockAfterEdit(); setDocumentType(event.target.value) }} required value={documentType}><option value="">Selecciona un tipo</option>{documentTypes.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
-          <label className="form-field"><span>Periodo {isOfficial && <b aria-hidden="true">*</b>}</span><select name="documentPeriod" onChange={(event) => { unlockAfterEdit(); setDocumentPeriod(event.target.value) }} required={isOfficial} value={documentPeriod}><option value="">Selecciona un periodo</option>{academicPeriods.map((period) => <option key={period} value={period}>{period}</option>)}</select></label>
+          <label className="form-field"><span>Tipo documental <b aria-hidden="true">*</b></span><select disabled={!availableTypes.length} name="documentType" onChange={(event) => { unlockAfterEdit(); setDocumentType(event.target.value) }} required value={selectedType?.value || ''}><option value="">{documentTypesError ? 'Catálogo no disponible' : !documentTypes ? 'Consultando catálogo…' : availableTypes.length ? 'Selecciona un tipo' : 'No hay tipos autorizados'}</option>{availableTypes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select></label>
+          {documentTypesError && <p className="form-message form-message--error" role="alert">{documentTypesError}</p>}
+          <label className="form-field"><span>Año documental</span><input name="documentYear" readOnly value={documentYear} /></label>
+          {isOfficial && <label className="form-field"><span>Periodo de la serie <b aria-hidden="true">*</b></span>{originalPeriod
+            ? <input name="documentPeriod" readOnly value={originalPeriod} />
+            : <select name="documentPeriod" onChange={(event) => { unlockAfterEdit(); setDocumentPeriod(event.target.value) }} required value={documentPeriod}><option value="">Selecciona un periodo</option>{academicPeriods.map((period) => <option key={period} value={period}>{period}</option>)}</select>}</label>}
           <label className="form-field"><span>Último correlativo institucional</span><input readOnly value={counter.last === '' ? 'Se valida al emitir' : counter.last} /></label>
           <label className="form-field"><span>Correlativo a emitir</span><input readOnly value={counter.next || 'Lo asigna Alfresco al emitir'} /></label>
-          <label className="form-field"><span>Ciclo documental</span><input readOnly value={confirmedNumbering?.cycle || currentPreview?.cycle || 'Se determina al emitir'} /></label>
+          <label className="form-field"><span>Ciclo documental</span><input readOnly value={confirmedNumbering?.cycle || documentYear} /></label>
           <label className="form-field"><span>Sigla de oficina emisora</span><input readOnly value={currentPreview?.officeCode || issuer.acronym} /></label>
           {currentPreview?.unitCode && <label className="form-field"><span>Sigla de unidad emisora</span><input readOnly value={currentPreview.unitCode} /></label>}
           <label className="form-field"><span>Código del emisor</span><input placeholder="Pendiente de asignación" readOnly value={currentPreview?.issuerGroup || issuer.issuerCode || ''} /></label>

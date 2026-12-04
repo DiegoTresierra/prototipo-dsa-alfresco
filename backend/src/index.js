@@ -25,6 +25,7 @@ import { authorizeNodeRead, filterDocumentCollection, validateDocumentReadReques
 import { canAttendSession, canIssueResponse, canLinkResponse, validateAttentionInput } from './attentionPolicy.js'
 import { isServiceIdentity, revalidateInstitutionalIdentity } from './institutionalIdentity.js'
 import { buildGenericPdfForm } from './pdfCreation.js'
+import { documentTypesForRole } from './documentTypeCatalog.js'
 import { genericActorGet, verifyGenericRecipient } from './genericCreation.js'
 import { createOfficialEmissionService, hasInstitutionalRead } from './officialEmissionService.js'
 import { listInstitutionalEmitted } from './emittedDocuments.js'
@@ -623,6 +624,25 @@ app.get('/api/admin/general/directory', requireSession, requireAdminGeneral, asy
     return response.json(result)
   } catch (error) {
     return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_DIRECTORY_UNAVAILABLE' })
+  }
+})
+
+app.get('/api/document-types', requireSession, requireInstitutionalIdentity, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try {
+    const { username, password } = config.distributionService
+    if (!username || !password) return response.status(503).json({ error: 'DOCUMENT_TYPE_CATALOG_UNAVAILABLE' })
+    const url = config.alfrescoTarget + '/alfresco/api/-default-/private/alfresco/versions/1/cmm/gd_uac/aspects/clasificacion'
+    const upstream = await fetch(url, {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: { Accept: 'application/json', Authorization: 'Basic ' + Buffer.from(username + ':' + password).toString('base64') },
+    })
+    if (!upstream.ok) return response.status(503).json({ error: 'DOCUMENT_TYPE_MODEL_REQUIRED' })
+    const { entry } = await upstream.json()
+    return response.json({ documentTypes: documentTypesForRole(entry, request.institutionalIdentity) })
+  } catch (error) {
+    const code = error.message.startsWith('DOCUMENT_TYPE_') ? error.message : 'DOCUMENT_TYPE_CATALOG_UNAVAILABLE'
+    return response.status(503).json({ error: code })
   }
 })
 
