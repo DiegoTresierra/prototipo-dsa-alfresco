@@ -117,7 +117,17 @@ export function acquirePilotLease(settings, operation) {
   }
   fs.mkdirSync(path.dirname(pilot.leasePath), { recursive: true })
   let descriptor
-  try { descriptor = fs.openSync(pilot.leasePath, 'wx') } catch { fail('DISPATCH_PILOT_LEASE_UNAVAILABLE') }
+  try {
+  descriptor = fs.openSync(pilot.leasePath, 'wx')
+} catch (error) {
+  console.error('[dispatch-pilot] lease acquisition failed', {
+    code: error.code,
+    syscall: error.syscall,
+    path: pilot.leasePath,
+  })
+
+  fail('DISPATCH_PILOT_LEASE_UNAVAILABLE')
+}
   if (!isBoundedWriteProfile(pilot.writeProfile)) {
     let pending = true
     try { pending = fs.readdirSync(pilot.leasePath + '.pending-documents').length > 0 }

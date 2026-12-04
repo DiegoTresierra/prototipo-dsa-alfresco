@@ -15,7 +15,7 @@ import * as cookie from 'cookie'
 import { Issuer, generators } from 'openid-client'
 import { Buffer } from 'node:buffer'
 import { config } from './config.js'
-import { authenticateBasic, authenticateBearer, buildAlfrescoUrl } from './alfrescoClient.js'
+import { authenticateBasic, authenticateBearer, buildAlfrescoUrl, getAlfrescoIdentity } from './alfrescoClient.js'
 import { createDispatchRepository } from './dispatchRepository.js'
 import { annotateWorkloadClosures, buildDirectorWorkload } from './directorWorkload.js'
 import { acquirePilotLease, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
@@ -589,6 +589,96 @@ app.get('/api/directory/office-inboxes', requireSession, requireInstitutionalIde
   }
   return response.json({ folders: { porAtender: folders.porAtender, porConocimiento: folders.porConocimiento } })
 })
+
+const receiptNodesPath = '/api/-default-/public/alfresco/versions/1/nodes'
+function directorReceiptFolders(session, identity) {
+  if (identity?.functionalRole !== 'direccion' || !session.capabilities?.includes('documents:read')) return []
+  const office = config.officeInboxNodeIds?.[identity.dependency]
+  return [...new Set([office?.porAtender, office?.porConocimiento].filter(id => id && id !== office?.emitidos))]
+}
+
+async function receiptServiceAuthorization() {
+  const { username, password } = config.distributionService
+  if (!username || !password) throw new Error('DISTRIBUTION_SERVICE_NOT_CONFIGURED')
+  const authorization = 'Basic ' + Buffer.from(`${username}:${password}`).toString('base64')
+  const identity = await getAlfrescoIdentity(config.alfrescoTarget, authorization)
+  if (identity.id !== username || identity.enabled !== true || identity.capabilities?.isAdmin !== false) {
+    throw new Error('DISTRIBUTION_SERVICE_AUTH_FAILED')
+  }
+  return authorization
+}
+
+function readReceiptNode(path, authorization, query = '', accept = 'application/json') {
+  return fetch(buildAlfrescoUrl(config.alfrescoTarget, receiptNodesPath + path, query), {
+    method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000),
+    headers: { Accept: accept, Authorization: authorization },
+  })
+}
+
+async function* receiptFolderEntries(folderId, authorization) {
+  for (let skip = 0; ;) {
+    const query = new URLSearchParams({ include: 'properties,association,content,path', where: '(isFile=true)',
+      maxItems: '100', skipCount: String(skip) })
+    const upstream = await readReceiptNode('/' + encodeURIComponent(folderId) + '/children', authorization, '?' + query)
+    if (!upstream.ok) throw new Error('ALFRESCO_RECEIPT_FOLDER_READ_FAILED')
+    const list = (await upstream.json())?.list
+    if (!Array.isArray(list?.entries) || list.entries.length > 100 || typeof list.pagination?.hasMoreItems !== 'boolean' ||
+        skip + list.entries.length > 10_000 || list.pagination.hasMoreItems && !list.entries.length) {
+      throw new Error('ALFRESCO_INVALID_LIST_RESPONSE')
+    }
+    for (const { entry } of list.entries) {
+      if (entry?.isFile === true && typeof entry.id === 'string' && /^[A-Za-z0-9-]{1,250}$/.test(entry.id)) yield entry
+    }
+    if (!list.pagination.hasMoreItems) break
+    skip += list.entries.length
+  }
+}
+
+function isAssociatedReceiptPdf(entry) {
+  // Alfresco DEV includes secondary children here and can report isPrimary=true.
+  return entry.association?.assocType === 'cm:contains' && entry.content?.mimeType === 'application/pdf'
+}
+
+app.get('/api/documents/received/:folderId', requireSession, requireInstitutionalIdentity, async (request, response) => {
+  if (request.institutionalIdentity.functionalRole !== 'direccion') {
+    return response.status(403).json({ error: 'DIRECTOR_RECEIPT_ROUTE_NOT_APPLICABLE' })
+  }
+  const { folderId } = request.params
+  const folders = directorReceiptFolders(request.session, request.institutionalIdentity)
+  if (!folders.includes(folderId)) return response.status(403).json({ error: 'DOCUMENT_FOLDER_NOT_ALLOWED' })
+  const entries = new Map()
+  let actorRead = false
+  try {
+    for await (const entry of receiptFolderEntries(folderId, request.session.authorization)) entries.set(entry.id, entry)
+    actorRead = true
+  } catch { /* A service read can still complete the list for a receipt folder in scope. */ }
+  try {
+    const authorization = await receiptServiceAuthorization()
+    for await (const entry of receiptFolderEntries(folderId, authorization)) {
+      if (isAssociatedReceiptPdf(entry) && !entries.has(entry.id)) entries.set(entry.id, entry)
+    }
+  } catch {
+    if (!actorRead) return response.status(502).json({ error: 'ALFRESCO_RECEIPT_FOLDER_READ_FAILED' })
+  }
+  return response.set('Cache-Control', 'private, no-store').json({ documents: [...entries.values()] })
+})
+
+async function readDirectorReceiptContent(session, identity, nodeId) {
+  const folders = directorReceiptFolders(session, identity)
+  if (!folders.length || !/^[A-Za-z0-9-]{1,250}$/.test(nodeId)) return null
+  const authorization = await receiptServiceAuthorization().catch(() => null)
+  if (!authorization) return null
+  for (const folder of folders) {
+    try {
+      for await (const entry of receiptFolderEntries(folder, authorization)) {
+        if (entry.id === nodeId && isAssociatedReceiptPdf(entry)) {
+          return readReceiptNode('/' + encodeURIComponent(nodeId) + '/content', authorization, '?attachment=false', 'application/pdf')
+        }
+      }
+    } catch { /* A failed folder read grants no access. Try the other configured receipt folder. */ }
+  }
+  return null
+}
 
 app.get('/api/auth/status', async (request, response) => {
   try {
@@ -1559,19 +1649,27 @@ app.post('/api/documents/official-emissions', requireSession, requireCsrf, async
   try {
     if (!['direccion', 'jefe-unidad', 'especialista'].includes(request.session.functionalRole)) return response.status(403).json({ error: 'OFFICIAL_DIRECTION_REQUIRED' })
     if (!config.officialEmission.writesEnabled) return response.status(503).json({ error: 'OFFICIAL_EMISSION_WRITES_DISABLED' })
+    if (request.is('application/json')) {
+      const { nodeId, requestKey } = request.body || {}
+      const result = await officialEmissionService.retryDirectDistribution(request.session, { nodeId, requestKey })
+      return response.json(result)
+    }
     const body = await requestBody(request)
     let form
     try { form = await new Response(body, { headers: { 'Content-Type': request.get('content-type') || '' } }).formData() }
     catch { return response.status(400).json({ error: 'OFFICIAL_INVALID_REQUEST' }) }
-    const allowed = ['filedata', 'requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory']
+    const allowed = ['filedata', 'requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory', 'reconcileOnly']
     if ([...form.keys()].some((key) => !allowed.includes(key) || form.getAll(key).length !== 1)) return response.status(400).json({ error: 'OFFICIAL_INVALID_REQUEST' })
     const file = form.get('filedata')
     if (!file || typeof file.arrayBuffer !== 'function') return response.status(400).json({ error: 'PDF_UPLOAD_REQUIRED' })
-    const input = Object.fromEntries(allowed.filter((key) => key !== 'filedata').map((key) => [key, form.get(key)]))
+    const input = Object.fromEntries(allowed.filter((key) => key !== 'filedata' && key !== 'reconcileOnly').map((key) => [key, form.get(key)]))
+    if (form.get('reconcileOnly') === 'true') input.reconcileOnly = true
     const result = await officialEmissionService.issue(request.session, { ...input, file: Buffer.from(await file.arrayBuffer()) })
     return response.status(201).json(result)
   } catch (error) {
-    return response.status(error.status || 502).json({ error: error.message || 'OFFICIAL_EMISSION_FAILED', uncertain: Boolean(error.uncertain), ...(error.emittedNodeId ? { emittedNodeId: error.emittedNodeId } : {}) })
+    return response.status(error.status || 502).json({ error: error.message || 'OFFICIAL_EMISSION_FAILED', alfrescoError: error.alfrescoError,
+      uncertain: Boolean(error.uncertain), numberingCleanupPending: error.numberingCleanupPending,
+      ...(error.emittedNodeId ? { emittedNodeId: error.emittedNodeId } : {}) })
   }
 })
 app.post(['/api/documents/send-to-director', '/api/documents/retry-director-delivery'], requireSession, requireCsrf, requireInstitutionalIdentity, requireDeliveryLock, async (request, response) => {
@@ -1792,9 +1890,8 @@ app.use('/api/alfresco', requireSession, requireCsrf, async (request, response) 
       if (isUpload) return response.status(403).json({ error: 'RECIPIENT_INBOX_NOT_CONFIGURED' })
       return response.status(403).json({ error: 'ALFRESCO_OPERATION_NOT_ALLOWED' })
     }
-    if (request.method === 'GET' || request.path === '/api/-default-/public/search/versions/1/search') {
-      await revalidateInstitutionalIdentity(config, request.session)
-    }
+    const identity = request.method === 'GET' || request.path === '/api/-default-/public/search/versions/1/search'
+      ? await revalidateInstitutionalIdentity(config, request.session) : null
     const requestPath = request.path
     const genericCreation = request.method === 'POST' && /\/nodes\/[^/]+\/children$/.test(requestPath)
     if (genericCreation && request.url.includes('?')) return response.status(400).json({ error: 'GENERIC_CREATE_QUERY_NOT_ALLOWED' })
@@ -1832,7 +1929,15 @@ app.use('/api/alfresco', requireSession, requireCsrf, async (request, response) 
     }
     const headers = { Accept: request.get('accept') || 'application/json', Authorization: request.session.authorization }
     if (contentType && !genericCreation) headers['Content-Type'] = contentType
-    const upstream = await fetch(url, { method: request.method, headers, body, redirect: 'error' })
+    let upstream = await fetch(url, { method: request.method, headers, body, redirect: 'error' })
+    const receiptContent = request.method === 'GET' && requestPath.match(/^\/api\/-default-\/public\/alfresco\/versions\/1\/nodes\/([A-Za-z0-9-]{1,250})\/content$/)
+    if (receiptContent && [403, 404].includes(upstream.status)) {
+      const receipt = await readDirectorReceiptContent(request.session, identity, receiptContent[1])
+      if (receipt) {
+        upstream = receipt
+        response.set('Cache-Control', 'private, no-store')
+      }
+    }
     let responseBody = Buffer.from(await upstream.arrayBuffer())
     if (genericCreation && genericDocumentType && upstream.ok) {
       let created

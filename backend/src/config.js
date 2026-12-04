@@ -21,7 +21,41 @@ const environmentPaths = process.env.ISOLATED_BACKEND_RUNTIME === 'true'
 for (const environmentPath of environmentPaths) {
   if (fs.existsSync(environmentPath)) dotenv.config({ path: environmentPath, override: false })
 }
+// Normalizar rutas de bloqueo antes de validar el entorno.
+// Permite rutas relativas portables dentro de backend/.
 
+const leasePathKeys = [
+  'DISPATCH_PILOT_LEASE_PATH',
+  'OFFICIAL_EMISSION_LEASE_PATH',
+  'ALFRESCO_HIERARCHY_PILOT_LEASE_PATH',
+  'ALFRESCO_RESPONSE_TIMES_PILOT_LEASE_PATH',
+]
+
+for (const key of leasePathKeys) {
+  const configured = process.env[key]
+
+  if (typeof configured !== 'string' || !configured.trim()) {
+    continue
+  }
+
+  const value = configured.trim()
+  const resolved = path.resolve(backendRoot, value)
+
+  if (!path.isAbsolute(value)) {
+    const relative = path.relative(backendRoot, resolved)
+
+    if (
+      !relative ||
+      relative === '..' ||
+      relative.startsWith('..' + path.sep) ||
+      path.isAbsolute(relative)
+    ) {
+      throw new Error(`INVALID_RELATIVE_LEASE_PATH: ${key}`)
+    }
+  }
+
+  process.env[key] = resolved
+}
 function required(name) {
   const value = process.env[name]
   if (!value) throw new Error(`Missing required server configuration: ${name}`)

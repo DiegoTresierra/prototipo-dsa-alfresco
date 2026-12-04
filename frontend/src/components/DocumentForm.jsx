@@ -44,6 +44,7 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
   const [recipientsError, setRecipientsError] = useState('')
   const [formError, setFormError] = useState('')
   const [submitted, setSubmitted] = useState(false)
+  const [distributionConfirmed, setDistributionConfirmed] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [uncertainSubmission, setUncertainSubmission] = useState(Boolean(restoredDelivery))
   const [resultDocumentId, setResultDocumentId] = useState('')
@@ -64,6 +65,7 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
       window.sessionStorage.setItem(pendingStorageKey, JSON.stringify({
         uncertain: true,
         official: payload.officialEmission === true,
+        officialDistributionPending: payload.officialDistributionPending === true,
         requestKey,
         officialParameters: payload.officialEmission ? originalParameters || Object.fromEntries(['recipientDependencyId', 'recipientUnitId', 'recipientPositionId', 'documentType', 'documentPeriod', 'subject', 'description', 'priority'].map((key) => [key, payload[key]])) : undefined,
         existingNodeId: nodeId,
@@ -77,6 +79,7 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
   }
   const token = useRef(restoredDelivery?.requestKey || createToken())
   const officialPending = isOfficial && (pendingDelivery.current?.officialEmission === true || restoredDelivery?.official === true)
+  const officialDistributionPending = Boolean(pendingNodeId && pendingDelivery.current?.officialDistributionPending)
   const inputRef = useRef(null)
   const attachmentsInputRef = useRef(null)
   const documentYear = getDocumentCycleYear()
@@ -123,6 +126,7 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
       lock.current = false
       token.current = createToken()
       setSubmitted(false)
+      setDistributionConfirmed(false)
       setResultDocumentId('')
       setEmissionDate('')
       setSuccessWarning('')
@@ -175,6 +179,10 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
       return
     }
     if (submitting || validatingPdf) return
+    if (officialDistributionPending) {
+      await retryDelivery(pendingNodeId)
+      return
+    }
     // A pending delivery must reuse its node, even when the restored form is empty.
     if (uncertainSubmission && !officialPending) {
       if (isDirector && !directorDeliveryRetryAvailable) {
@@ -216,6 +224,8 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
       const payload = {
         submissionToken: token.current,
         officialEmission: isOfficial,
+        reconcileOnly: uncertainSubmission && officialPending && issuer.issuerCode === 'DTI' &&
+          String(pendingDelivery.current?.recipientDependencyId).toUpperCase() === 'DSA',
         destinationId: selectedDependency?.id || '',
         destination: selectedDependency?.name || '',
         recipientDependencyId: selectedDependency?.id || '',
@@ -269,18 +279,27 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
       setFormError(result?.error || 'Alfresco no confirmó la creación del documento.')
       return
     }
-    setUncertainSubmission(false)
     setReservedNumber(result.document.originalConsecutive || '')
     setConfirmedNumbering({ code: result.document.issuerCode, cycle: result.document.documentYear, number: result.document.originalConsecutive })
     setResultDocumentId(result.document.id)
     setEmissionDate(result.document.emissionDate || '')
+    if (result.distributionPending) {
+      pendingDelivery.current = { ...pendingDelivery.current, officialDistributionPending: true }
+      setPendingNodeId(result.document.id)
+      rememberPending(pendingDelivery.current, result.document.id)
+      setUncertainSubmission(true)
+      setFormError(result.distributionError || '')
+      return
+    }
+    setUncertainSubmission(false)
     setSuccessWarning(result.warning || '')
+    setDistributionConfirmed(result.distributionConfirmed === true)
     setSubmitted(true)
     clearPending()
   }
 
   const retryDelivery = async (nodeId = pendingNodeId) => {
-    if (!allowAlfrescoUpload || !directorDeliveryRetryAvailable || submitting || !nodeId || !pendingDelivery.current) return
+    if (!allowAlfrescoUpload || (!officialDistributionPending && !directorDeliveryRetryAvailable) || submitting || !nodeId || !pendingDelivery.current) return
     const payload = pendingDelivery.current
     if (!payload.recipientDependencyId || !payload.receiptCategory) {
       setFormError('No se conservó el destino del envío anterior. Es necesario revisar ese envío antes de distribuirlo.')
@@ -291,13 +310,18 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
     setSubmitting(true)
     try {
       const result = await onSubmit({ ...payload, existingNodeId: nodeId })
-      if (!result?.ok) {
-        setFormError(result?.error || 'No se pudo confirmar la distribución. El PDF conserva su ID.')
+      if (!result?.ok || result.distributionPending) {
+        setFormError(result?.distributionError || result?.error || 'No se pudo confirmar la distribución. El PDF conserva su ID.')
         return
+      }
+      if (officialDistributionPending) {
+        setReservedNumber(result.document.originalConsecutive || '')
+        setConfirmedNumbering({ code: result.document.issuerCode, cycle: result.document.documentYear, number: result.document.originalConsecutive })
       }
       setResultDocumentId(result.document.id)
       setEmissionDate(result.document.emissionDate || '')
       setSuccessWarning(result.warning || '')
+      setDistributionConfirmed(result.distributionConfirmed === true)
       setSubmitted(true)
       setUncertainSubmission(false)
       setPendingNodeId('')
@@ -377,17 +401,17 @@ export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, dire
           {attachments.length > 0 && <ul aria-label="Documentos adjuntos seleccionados" className="attachment-list">{attachments.map((file) => <li className="attachment-list__item" key={`${file.name}:${file.size}:${file.lastModified}`}><span className="attachment-list__details"><strong>{file.name}</strong><small>{sizeLabel(file.size)}</small></span><button aria-label={`Quitar ${file.name}`} className="button-secondary button-remove-file" onClick={() => { unlockAfterEdit(); setAttachments((current) => current.filter((entry) => entry !== file)) }} type="button">Quitar</button></li>)}</ul>}
         </div></fieldset>
         {formError && <p className="form-message form-message--error" role="alert">{formError}</p>}
-        {submitted && <p className="form-message" role="status">Documento enviado correctamente. ID Alfresco: {resultDocumentId}</p>}
+        {submitted && <p className="form-message" role="status">{distributionConfirmed ? 'Emisión y distribución confirmadas.' : 'Documento enviado correctamente.'} ID Alfresco: {resultDocumentId}</p>}
         {successWarning && <p className="form-message form-message--error" role="status">{successWarning}</p>}
         {uncertainSubmission && !officialPending && isDirector && <p className="form-message" role="status">Hay un envío anterior pendiente. Puedes reintentar su distribución usando el mismo PDF de Emitidos, sin completar nuevamente el formulario.</p>}
         {uncertainSubmission && !isOfficial && <p className="form-message" role="alert">Carga genérica pendiente de verificación en la carpeta destinataria. No vuelvas a cargar el PDF antes de revisar el resultado. ID Alfresco: {pendingNodeId || 'no confirmado'}</p>}
         {uncertainSubmission && !officialPending && !pendingNodeId && isDirector && <label className="form-field"><span>ID del PDF que ya está en Emitidos</span><input autoComplete="off" onChange={(event) => setRecoveryNodeId(event.target.value)} placeholder="Pega el ID Alfresco del documento existente" value={recoveryNodeId} /></label>}
-        {uncertainSubmission && officialPending && <p className="form-message" role="alert">Emision pendiente de conciliacion. Conserva la misma clave y vuelve a seleccionar el mismo PDF y los mismos datos. No crees otra emision. Clave: {token.current}</p>}
-        {pendingNodeId && isDirector && <p className="form-message" role="status">PDF almacenado en Emitidos. Distribución pendiente. ID Alfresco: {pendingNodeId}</p>}
+        {uncertainSubmission && officialPending && !officialDistributionPending && <p className="form-message" role="alert">Emision pendiente de conciliacion. Conserva la misma clave y vuelve a seleccionar el mismo PDF y los mismos datos. No crees otra emision. Clave: {token.current}</p>}
+        {pendingNodeId && isDirector && <p className="form-message" role="status">Documento creado, distribución pendiente. ID Alfresco: {pendingNodeId}</p>}
         {uncertainSubmission && !officialPending && isDirector && !directorDeliveryRetryAvailable && <p className="form-message" role="status">El reintento de distribución está deshabilitado hasta verificar el destino y sus permisos.</p>}
         {officialDisabled && <p className="form-message" role="status">La emisión oficial está deshabilitada.</p>}
         {genericUnavailable && <p className="form-message" role="status">La creación dirigida requiere una bandeja personal configurada para el destinatario.</p>}
-        <div className="form-actions"><button className="button-primary" disabled={!allowAlfrescoUpload || officialDisabled || genericUnavailable || uncertainSubmission && !officialPending && isDirector && !directorDeliveryRetryAvailable || validatingPdf || submitting || submitted || uncertainSubmission && !isOfficial} type="submit">{validatingPdf ? 'Validando PDF...' : submitting ? 'Procesando envío...' : submitted ? 'Envío confirmado' : uncertainSubmission ? !isOfficial ? 'Carga pendiente de verificación' : officialPending ? 'Conciliar emisión pendiente' : 'Reintentar solo la distribución' : 'Enviar documento'}</button></div>
+        <div className="form-actions"><button className="button-primary" disabled={!allowAlfrescoUpload || officialDisabled || genericUnavailable || uncertainSubmission && !officialPending && isDirector && !directorDeliveryRetryAvailable || validatingPdf || submitting || submitted || uncertainSubmission && !isOfficial} type="submit">{validatingPdf ? 'Validando PDF...' : submitting ? 'Procesando envío...' : submitted ? 'Envío confirmado' : officialDistributionPending ? 'Reintentar solo la distribución' : uncertainSubmission ? !isOfficial ? 'Carga pendiente de verificación' : officialPending ? 'Conciliar emisión pendiente' : 'Reintentar solo la distribución' : 'Enviar documento'}</button></div>
       </form>
     </section>
   )

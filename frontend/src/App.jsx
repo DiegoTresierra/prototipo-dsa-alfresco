@@ -1,6 +1,6 @@
 import { receiptMatches } from './utils/dispatchAttempts'
 import { sessionDispatchRoles } from './utils/sessionDispatch.js'
-import { emitOfficialDocument, getAuthorizedDocument } from './api/alfresco'
+import { emitOfficialDocument, getAuthorizedDocument, retryOfficialDistribution } from './api/alfresco'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
 import './components/Sidebar.css'
@@ -290,8 +290,11 @@ function ApplicationShell({ session, onLogout }) {
     try {
       if (!documentData.officialEmission && !documentData.recipientUserId) return { ok: false, error: 'Completa el destinatario antes de enviar.' }
       let entry
+      let delivery
       if (documentData.officialEmission || isDirector) {
-        const delivery = documentData.existingNodeId ? await uploadPdfToDirectorInbox(documentData.mainDocumentFile, {
+        delivery = documentData.officialDistributionPending ? await retryOfficialDistribution(
+          documentData.existingNodeId, documentData.submissionToken || documentData.requestKey, session.csrfToken,
+        ) : documentData.existingNodeId ? await uploadPdfToDirectorInbox(documentData.mainDocumentFile, {
           title: documentData.subject,
           description: documentData.description,
           recipientDependencyId: documentData.recipientDependencyId,
@@ -303,6 +306,7 @@ function ApplicationShell({ session, onLogout }) {
           documentType: documentData.documentType, documentPeriod: documentData.documentPeriod, priority: documentData.priority,
           recipientDependency: documentData.recipientDependencyId,
           receiptCategory: documentData.receiptCategory,
+          reconcileOnly: documentData.reconcileOnly,
         }, session.csrfToken)
         entry = delivery.emittedEntry
       } else {
@@ -314,13 +318,20 @@ function ApplicationShell({ session, onLogout }) {
           recipientFunctionalRole: documentData.recipientRole,
         }, session.csrfToken, documentData.recipientUserId)
       }
-      if (documentData.existingNodeId && !documentData.documentType) {
+      if (documentData.existingNodeId && !documentData.documentType && !documentData.officialDistributionPending) {
         window.dispatchEvent(new Event('uac:alfresco-document-created'))
         return { ok: true, document: { id: entry.id, emissionDate: entry.properties?.['gd:fechaDocumento'] || '' }, warning: 'Distribución recuperada. El correlativo local no se ha reconstruido.' }
       }
       const { document } = recordAlfrescoConfirmedDocument({}, entry)
-      const warning = isDirector ? 'Prioridad documental y periodo academico no tienen propiedades verificadas; no se registran como metadatos oficiales.' : ''
+      const warning = [
+        isDirector && 'Prioridad documental y periodo academico no tienen propiedades verificadas; no se registran como metadatos oficiales.',
+        entry.numberingCleanupPending && 'El documento está emitido. La intención de numeración requiere revisión.',
+      ].filter(Boolean).join(' ')
       setAlfrescoDocuments((current) => [document, ...current.filter((item) => item.id !== document.id)])
+      if (delivery?.distributionPending) {
+        window.dispatchEvent(new Event('uac:alfresco-document-created'))
+        return { ok: true, document, distributionPending: true, distributionError: delivery.distributionError }
+      }
       if (responseContext) {
         if (!session.canLinkOfficialResponse) {
           setResponseNotice('Documento emitido. La vinculación está deshabilitada y el encargo conserva su estado.')
@@ -336,7 +347,7 @@ function ApplicationShell({ session, onLogout }) {
         setResponseContext(null)
       }
       window.dispatchEvent(new Event('uac:alfresco-document-created'))
-      return { ok: true, document, warning }
+      return { ok: true, document, warning, distributionConfirmed: delivery?.emissionConfirmed === true && delivery.distributed === true }
     } catch (error) {
       return { ok: false, error: error?.message || 'No se pudo completar el envío a Alfresco.', uncertain: Boolean(error?.uncertain), emittedNodeId: error?.emittedNodeId || documentData.existingNodeId || '' }
     } finally {

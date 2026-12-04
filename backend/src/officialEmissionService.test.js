@@ -232,3 +232,56 @@ for (const failAt of ['timeoutBeforeCreate', 'timeoutAfterCreate']) {
     assert.equal(posted.length, failAt === 'timeoutAfterCreate' ? 2 : 1)
   })
 }
+test('DTI retries the association without requiring a recipient ACL or creating another PDF', async (t) => {
+  const f = officialFixture(t)
+  const session = f.session('DTI')
+  const input = f.input('direct-delivery', 'DTI')
+  f.conditions.noNodeRecipientRead = true
+  f.conditions.associationDenied = true
+  const pending = await f.service.issue(session, input)
+  assert.equal(pending.emissionConfirmed, true)
+  assert.equal(pending.number, 1)
+  assert.equal(pending.distributionPending, true)
+  assert.equal(pending.distributionError, 'Alfresco denied association')
+  assert.equal(pending.distributionStatus, 403)
+  assert.equal(f.nodes.get(pending.emittedEntry.id).parentId, 'DTI-emitted')
+  assert.deepEqual(f.children.get('DSA-attention'), [])
+  assert.deepEqual(f.calls.filter((call) => call.method === 'POST').map((call) => [call.path.split('/nodes/')[1], call.authorization]), [
+    ['DTI-emitted/children', session.authorization],
+    ['DSA-attention/secondary-children', 'Basic ' + Buffer.from('fixture_distribution:test-only').toString('base64')],
+  ])
+  assert.equal(f.calls.some((call) => call.path.includes('/classes/') || call.path.includes('/cmm/')), false)
+  await assert.rejects(f.service.retryDirectDistribution(f.session('DTI', 'another-director'), {
+    nodeId: pending.emittedEntry.id, requestKey: input.requestKey,
+  }), /OFFICIAL_CREATED_NODE_SCOPE_REJECTED/)
+  f.conditions.associationDenied = false
+  for (let i = 0; i < 2; i++) {
+    const retry = await f.service.retryDirectDistribution(session, { nodeId: pending.emittedEntry.id, requestKey: input.requestKey })
+    assert.equal(retry.distributed, true)
+    assert.equal(retry.receivedEntry.id, pending.emittedEntry.id)
+  }
+  assert.deepEqual(f.children.get('DSA-attention'), [pending.emittedEntry.id])
+  assert.deepEqual(f.nodes.get(pending.emittedEntry.id).permissions, { isInheritanceEnabled: true, inherited: [] })
+  assert.equal(f.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/children')).length, 1)
+  assert.equal((await f.service.issue(session, f.input('next-direct-delivery', 'DTI'))).number, 2)
+})
+
+test('DTI releases a rejected creation, resolves a lost confirmed response and never resends an unknown creation', async (t) => {
+  const f = officialFixture(t)
+  const session = f.session('DTI')
+  const input = f.input('direct-timeout', 'DTI')
+  f.conditions.createDenied = true
+  await assert.rejects(f.service.issue(session, input), { status: 403, alfrescoError: 'Alfresco denied creation' })
+  assert.equal(f.children.get('DTI-emitted').length, 0)
+  f.conditions.createDenied = false
+  f.conditions.timeoutAfterCreate = true
+  const recovered = await f.service.issue(session, input)
+  assert.equal(recovered.number, 1)
+  assert.equal(recovered.receivedEntry.id, recovered.emittedEntry.id)
+  f.conditions.timeoutBeforeCreate = true
+  const unknown = f.input('direct-unknown', 'DTI')
+  await assert.rejects(f.service.issue(session, unknown), { uncertain: true })
+  await assert.rejects(f.service.issue(session, { ...unknown, reconcileOnly: true }), /NUMBERING_RESULT_UNCERTAIN/)
+  assert.equal(f.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/children')).length, 3)
+  assert.deepEqual(f.children.get('DTI-emitted'), [recovered.emittedEntry.id])
+})

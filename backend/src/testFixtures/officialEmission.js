@@ -54,7 +54,7 @@ export function officialFixture(t) {
     const parsed = new URL(url)
     if (parsed.hostname !== 'official.invalid') throw new Error('unexpected target')
     const method = options.method || 'GET'
-    calls.push({ method, path: parsed.pathname, query: parsed.search })
+    calls.push({ method, path: parsed.pathname, query: parsed.search, authorization: options.headers?.Authorization })
     assertSafe(method, parsed.pathname)
     const auth = options.headers?.Authorization
     const [dep, actorUser] = auth?.startsWith('actor:') ? auth.slice(6).split('|') : [null, null]
@@ -142,6 +142,12 @@ export function officialFixture(t) {
         association: { assocType: 'cm:contains', isPrimary: nodes.get(child)?.parentId === id } } }))
       return json({ list: { entries, pagination: { skipCount: 0, count: entries.length, totalItems: entries.length, hasMoreItems: false } } })
     }
+    if (method === 'GET' && action === 'parents') {
+      const entries = [...children.entries()].filter(([, ids]) => ids.includes(id))
+        .map(([parent]) => ({ entry: { id: parent,
+          association: { assocType: 'cm:contains', isPrimary: nodes.get(id)?.parentId === parent } } }))
+      return json({ list: { entries, pagination: { hasMoreItems: false } } })
+    }
     if (method === 'GET' && action === 'content') return conditions.readDenied ? json({}, 403) : new Response(conditions.corruptContent ? 'corrupt' : nodes.get(id)?.file)
     if (method === 'GET') {
       if (conditions.readDenied && !nodes.get(id)?.isFolder) return json({}, 403)
@@ -152,9 +158,15 @@ export function officialFixture(t) {
     }
     if (method === 'POST' && action === 'children') {
       if (conditions.timeoutBeforeCreate) { conditions.timeoutBeforeCreate = false; throw new Error('timeout before create') }
-      if (conditions.createDenied) return json({}, 403)
+      if (conditions.createDenied) return json({ error: { briefSummary: 'Alfresco denied creation' } }, 403)
       const form = options.body
-      if (form.get('aspectnames') !== JSON.stringify(['gd:identificacion', 'gd:clasificacion']) || form.get('autoRename') !== 'false' || form.get('overwrite') !== 'false') throw new Error('invalid multipart contract')
+      if (
+  form.get('aspectnames') !== 'gd:identificacion,gd:clasificacion' ||
+  form.get('autoRename') !== 'false' ||
+  form.get('overwrite') !== 'false'
+) {
+  throw new Error('invalid multipart contract')
+}
       if ([...nodes.values()].some((n) => n.parentId === id && n.name === form.get('name'))) return json({}, 409)
       const nodeId = `pdf-${[...nodes.values()].filter((n) => n.isFile).length + 1}`
       const file = Buffer.from(await form.get('filedata').arrayBuffer())
@@ -171,7 +183,7 @@ export function officialFixture(t) {
       return json({ entry }, 201)
     }
     if (method === 'POST' && action === 'secondary-children') {
-      if (conditions.associationDenied) return json({}, 403)
+      if (conditions.associationDenied) return json({ error: { briefSummary: 'Alfresco denied association' } }, 403)
       const { childId, assocType } = JSON.parse(options.body)
       if (children.get(id).includes(childId)) return json({}, 409)
       children.get(id).push(childId)

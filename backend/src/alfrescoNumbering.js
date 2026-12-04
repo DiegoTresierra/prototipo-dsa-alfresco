@@ -164,9 +164,29 @@ export function createAlfrescoNumberedIssuer(adapter) {
         await adapter.pending?.confirm(scope, payload, emitted)
         uncertain.delete(key)
         return emitted
-      } catch (cause) {
-        throw Object.assign(failure('NUMBERING_RESULT_UNCERTAIN'), { cause })
-      }
+          } catch (cause) {
+            const safeCode = (value) =>
+              typeof value === 'string' &&
+              /^[A-Z][A-Z0-9_]{2,100}$/.test(value)
+                ? value
+                : 'UNCLASSIFIED_ERROR'
+
+            console.error('[official-numbering] uncertain result', {
+              phase: 'emit-or-verify',
+              causeCode: safeCode(cause?.message),
+              nestedCode: cause?.cause
+                ? safeCode(cause.cause.message)
+                : null,
+              status: Number.isInteger(cause?.status)
+                ? cause.status
+                : null,
+            })
+
+            throw Object.assign(
+              failure('NUMBERING_RESULT_UNCERTAIN'),
+              { cause }
+            )
+        }
     })
   }
 }

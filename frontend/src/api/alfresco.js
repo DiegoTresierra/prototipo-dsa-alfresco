@@ -476,6 +476,19 @@ export async function listNodeChildren(nodeId, options = {}) {
   return entries.map(({ entry }) => nodeToDocument(entry))
 }
 
+export async function listReceivedNodeChildren(nodeId) {
+  const response = await apiFetch(`/api/documents/received/${encodeURIComponent(nodeId)}`, {
+    credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' },
+  })
+  const body = await response.json().catch(() => ({}))
+  if (response.status === 403 && body.error === 'DIRECTOR_RECEIPT_ROUTE_NOT_APPLICABLE') {
+    return listNodeChildren(nodeId, { where: '(isFile=true)', allPages: true })
+  }
+  if (!response.ok) throw Object.assign(new Error(`ALFRESCO_HTTP_${response.status}`), { status: response.status })
+  if (!Array.isArray(body.documents)) throw new Error('ALFRESCO_INVALID_LIST_RESPONSE')
+  return body.documents.map(nodeToDocument)
+}
+
 export async function searchDocuments(query, options = {}) {
   const response = await request(`${searchApiPrefix}/search`, {
     method: 'POST',
@@ -716,6 +729,7 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
   const form = new FormData()
   form.set('filedata', file, file.name)
   for (const key of ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory']) form.set(key, fields[key] || '')
+  if (fields.reconcileOnly) form.set('reconcileOnly', 'true')
   let response
   try { response = await apiFetch('/api/documents/official-emissions', { method: 'POST', credentials: 'include', headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken }, body: form }) }
   catch { const error = new Error('No se pudo confirmar la emision. Conserva la misma clave y PDF para conciliar antes de reintentar.'); error.uncertain = true; throw error }
@@ -735,13 +749,30 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
       DOCUMENT_ISSUER_CODE_CONFLICT: 'El código documental configurado es incompatible o está duplicado. Requiere revisión institucional.',
       DOCUMENT_DISTRIBUTION_AUTHORITY_PENDING: 'La distribución de documentos de Jefatura o Especialista requiere un circuito autorizado. Puedes emitir sin destinatario.',
     }
-    const error = new Error(messages[body.error] || body.error || 'No se pudo confirmar la emision oficial.')
+    const message = body.alfrescoError || messages[body.error] || body.error || 'No se pudo confirmar la emision oficial.'
+    const error = new Error(body.numberingCleanupPending ? message + ' La intención de numeración requiere revisión.' : message)
     error.uncertain = body.uncertain === true
     error.emittedNodeId = body.emittedNodeId || ''
     throw error
   }
-  if (!body.officialEmission || !body.emittedEntry?.id || (body.distributed === false ? body.receivedEntry !== null || Boolean(fields.recipientDependency) : body.receivedEntry?.id !== body.emittedEntry.id)) {
+  const pending = body.emissionConfirmed === true && body.distributionPending === true
+  if (!body.officialEmission || !body.emittedEntry?.id || (body.distributed === false ? body.receivedEntry !== null || Boolean(fields.recipientDependency) && !pending : body.receivedEntry?.id !== body.emittedEntry.id)) {
     const error = new Error('No se pudo verificar el resultado de la emision. Conserva la misma clave para conciliar.'); error.uncertain = true; throw error
+  }
+  return body
+}
+
+export async function retryOfficialDistribution(nodeId, requestKey, csrfToken) {
+  const response = await apiFetch('/api/documents/official-emissions', {
+    method: 'POST', credentials: 'include',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+    body: JSON.stringify({ nodeId, requestKey }),
+  })
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(body.alfrescoError || body.error || 'No se pudo confirmar la distribución.')
+  if (body.emissionConfirmed !== true || body.emittedEntry?.id !== nodeId ||
+      (body.distributed ? body.receivedEntry?.id !== nodeId : body.distributionPending !== true)) {
+    throw new Error('No se pudo confirmar la distribución.')
   }
   return body
 }

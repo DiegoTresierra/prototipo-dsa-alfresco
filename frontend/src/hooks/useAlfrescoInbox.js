@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { listNodeChildren } from '../api/alfresco'
+import { listNodeChildren, listReceivedNodeChildren } from '../api/alfresco'
 import { refreshInboxSources } from '../utils/refreshInbox'
 
 const initialState = { documents: [], loading: false, refreshing: false, error: '', lastUpdated: null }
@@ -51,7 +51,9 @@ export function useAlfrescoInbox({ active, allowed, folderId, folderIds = folder
         if (currentFolders.length === 0) throw new Error('ALFRESCO_FOLDER_NOT_CONFIGURED')
         const folderResults = await refreshInboxSources(() => Promise.all(currentFolders.map(async (folder) => ({
           kind: folder.kind,
-          documents: await listNodeChildren(folder.id, { where: '(isFile=true)', allPages: true }),
+          documents: await (folder.kind === 'personal'
+            ? listNodeChildren(folder.id, { where: '(isFile=true)', allPages: true })
+            : listReceivedNodeChildren(folder.id)),
         }))), loadAssignments)
         if (cancelled) return
         const documentsById = new Map()

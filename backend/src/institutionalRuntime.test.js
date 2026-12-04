@@ -227,17 +227,38 @@ test('POST, PUT, PATCH and DELETE reach Express route matching without a global 
   })
   t.after(() => new Promise(resolve => server.close(resolve)))
   if (!server.listening) await once(server, 'listening')
+
   const address = server.address()
-  const base = `http://127.0.0.1:${address.port}`
+  const baseUrl = `http://${address.address}:${address.port}`
+
   for (const [method, pathname] of [
     ['POST', '/api/documents/assignments/attend'],
     ['PUT', '/api/settings/response-times'],
     ['PATCH', '/api/hierarchy/units/fixture-unit'],
   ]) {
-    const response = await fetch(base + pathname, { method })
-    assert.equal(response.status, 401, `${method} ${pathname} must reach requireSession`)
-    assert.deepEqual(await response.json(), { error: 'SESSION_REQUIRED' })
+    const response = await fetch(`${baseUrl}${pathname}`, {
+      method,
+    })
+
+    assert.equal(
+      response.status,
+      401,
+      `${method} ${pathname} must reach requireSession`
+    )
+
+    assert.deepEqual(
+      await response.json(),
+      { error: 'SESSION_REQUIRED' }
+    )
   }
-  const deletion = await fetch(base + '/api/documents/dispatch', { method: 'DELETE' })
-  assert.equal(deletion.status, 404, 'unimplemented DELETE must fall through to Express, not a launcher 405')
+
+  const deletion = await fetch(`${baseUrl}/api/documents/dispatch`, {
+    method: 'DELETE',
+  })
+
+  assert.equal(
+    deletion.status,
+    404,
+    'unimplemented DELETE must fall through to Express, not a launcher 405'
+  )
 })
