@@ -34,6 +34,12 @@ export function releaseDispatch(actor, payload) {
     }
   })
 }
+// Closures share the transaction mechanism with a separate key namespace.
+const closureActor = actor => ['closure', actor]
+export const pendingClosure = (actor, documentId) => pendingDispatch(closureActor(actor), documentId)
+export const reserveClosure = (actor, payload) => reserveDispatch(closureActor(actor), payload)
+export const releaseClosure = (actor, payload) => releaseDispatch(closureActor(actor), payload)
+
 export function receiptMatches(actor, p, r) {
   return Boolean(r?.id && r.senderUserId === actor && r.documentId === p.documentId &&
     r.requestKey === p.requestKey && r.instruction === p.instruction && r.priority === p.priority &&

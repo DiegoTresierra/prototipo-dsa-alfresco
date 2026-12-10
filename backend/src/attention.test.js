@@ -135,7 +135,7 @@ test('original metadata DTI, dispatch DSA, repository creator and cm:author are 
   const official = {
     id: 'official-document', nodeType: 'cm:content', isFile: true, content: { mimeType: 'application/pdf' },
     createdByUser: { id: 'repository-creator', displayName: 'Repository Creator' },
-    properties: { 'gd:codigoDocumental': 'DTI-UNIT', 'gd:numero': '15', 'gd:cicloDocumental': 2026,
+    properties: { 'gd:tipoDocumental': 'OFICIO', 'gd:codigoDocumental': 'DTI-UNIT', 'gd:numero': '15', 'gd:cicloDocumental': 2026,
       'gd:identidadEmision': JSON.stringify({ version: 1, actorId: 'official-actor', requestKey: 'issue', payloadHash: 'a'.repeat(64) }) },
   }
   assert.equal(documentIdentity(official).createdByName, 'Repository Creator')

@@ -36,7 +36,7 @@ test('Express official endpoint parses actual multipart, enforces CSRF/role and 
   assert.equal((await realFetch(url, { method: 'POST', body: makeForm() })).status, 401)
   const authenticated = headers()
   assert.equal((await realFetch(url, { method: 'POST', headers: { Cookie: authenticated.Cookie }, body: makeForm() })).status, 403)
-  for (const role of ['jefe-unidad', 'especialista']) assert.equal((await realFetch(url, { method: 'POST', headers: headers(role), body: makeForm() })).status, 403)
+  assert.equal((await realFetch(url, { method: 'POST', headers: headers('colaborador'), body: makeForm() })).status, 403)
   for (const key of ['documentCode', 'gd:numero', 'cycle', 'folderId', 'role']) assert.equal((await realFetch(url, { method: 'POST', headers: authenticated, body: makeForm(key) })).status, 400)
   const first = await realFetch(url, { method: 'POST', headers: authenticated, body: makeForm() })
   assert.equal(first.status, 201, JSON.stringify(await first.clone().json()))

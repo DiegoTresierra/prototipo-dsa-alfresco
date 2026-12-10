@@ -8,17 +8,20 @@ import { officialEmissionName } from './officialEmissionService.js'
 import { belongsToFolder } from './dispatchPilotScope.js'
 import { canAttendSession, ownsAssignment, assignmentIsActive } from './attentionPolicy.js'
 import { assertEnvelopeExtensionsPreserved } from './envelopeExtensions.js'
-import { assertInterventionMutable } from './closedInterventionPolicy.js'
+import { canWriteResponseProposals } from './proposalWritePolicy.js'
+import { beginInstitutionalWriteIntent } from './institutionalDocumentWrite.js'
+import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const fail = (code, status = 409) => { throw Object.assign(new Error(code), { status }) }
 const e = encodeURIComponent
 const operationMarker = (id) => `proposal-operation:${id}`
 
-// Real REST contract, deliberately quarantined: mutations only against an injected
-// fixture transport and a reserved .invalid host. No production flag or route.
+// The fixture transport and the institutional writer have separate activation rules.
 export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis.fetch, withDocument, simulationOnly = false, clock = () => new Date() } = {}) {
-  const allowed = () => simulationOnly === true && fetchImpl !== globalThis.fetch && new URL(settings.alfrescoTarget).hostname.endsWith('.invalid')
+  const allowed = () => simulationOnly === true
+    ? fetchImpl !== globalThis.fetch && new URL(settings.alfrescoTarget).hostname.endsWith('.invalid')
+    : canWriteResponseProposals(settings)
   async function request(path, session, { method = 'GET', body, binary = false, missing = false } = {}) {
     if (method !== 'GET' && !allowed()) fail('PROPOSAL_WRITES_DISABLED', 503)
     const headers = { Authorization: session.authorization }
@@ -52,7 +55,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
     const n = await node(id, session)
     if (n.id !== id || n.nodeType !== 'cm:content' || !n.isFile || n.content?.mimeType !== 'application/pdf' || !n.allowableOperations?.includes('update')) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
     const envelope = parseAssignments(n.properties?.['gd:asignaciones'], id)
-    assertInterventionMutable(envelope, String(session.dependency).toLowerCase())
+    await assertObligationWriteAllowed(settings, id, envelope, String(session.dependency).toLowerCase(), fetchImpl)
     return { node: n, raw: n.properties?.['gd:asignaciones'], envelope }
   }
   async function save(id, envelope, raw, session) {
@@ -62,6 +65,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
     const current = await readOriginal(id, session)
     if (current.raw !== raw) fail('PROPOSAL_EXTERNAL_MODIFICATION')
     assertEnvelopeExtensionsPreserved(current.envelope, envelope)
+    await beginInstitutionalWriteIntent(settings, id, envelope)
     await request(`/nodes/${e(id)}`, session, { method: 'PUT', body: {
       aspectNames: [...new Set([...(current.node.aspectNames || []), 'gd:tramite'])], properties: { 'gd:asignaciones': serialized },
     } })
@@ -279,16 +283,24 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
         },
         async verify(process, snapshot = process.snapshot) {
           const reader = createResponseProposalReader(settings, fetchImpl)
-          await reader.content(documentId, process.id, snapshot.versionId, session)
+          await reader.verifyVersion(process, snapshot.versionId, session)
           verifyProposalPdf(await request(`/nodes/${e(process.proposalDocumentId)}/content`, session, { binary: true }), process.snapshot.contentSha256)
         },
         async approvedContent(process) {
-          const bytes = await createResponseProposalReader(settings, fetchImpl).content(documentId, process.id, process.snapshot.versionId, session)
+          const bytes = await createResponseProposalReader(settings, fetchImpl).verifyVersion(process, process.snapshot.versionId, session)
           const n = await node(process.proposalDocumentId, session)
           if (proposalMetadataHash(n) !== process.snapshot.metadataSha256) fail('PROPOSAL_EXTERNAL_MODIFICATION')
           return { bytes, properties: n.properties }
         },
-        async findOfficial(requestKey) {
+        async findOfficial(requestKey, proposalDocumentId) {
+          if (typeof proposalDocumentId === 'string') {
+            const existing = await node(proposalDocumentId, session)
+            const officialFields = ['gd:numero', 'gd:cicloDocumental', 'gd:identidadEmision', 'gd:codigoDocumental']
+            if (!officialFields.some(key => existing.properties?.[key] != null)) return null
+            const record = decodeEmissionMetadata(existing)
+            if (record.requestKey !== requestKey) fail('REVIEW_OFFICIAL_IDENTITY_MISMATCH')
+            return existing.id
+          }
           const folder = settings.officeInboxNodeIds?.[identity.dependency]?.emitidos
           if (!folder) fail('OFFICIAL_EMITIDOS_CONFIGURATION_REQUIRED', 503)
           const result = await request(`/nodes/${e(folder)}?relativePath=${e(officialEmissionName(identity.person.id, requestKey))}&include=properties`, session, { missing: true })
@@ -298,9 +310,18 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           const n = await node(id, session)
           const record = decodeEmissionMetadata(n)
           const folder = settings.officeInboxNodeIds?.[identity.dependency]?.emitidos
-          if (!folder || n.parentId !== folder || n.createdByUser?.id !== identity.person.id ||
-              record.actorId !== identity.person.id || record.requestKey !== expected.requestKey || record.payloadHash !== expected.payloadHash || record.documentCode !== identity.dependency ||
-              !await scope(id, [folder], session)) fail('REVIEW_OFFICIAL_IDENTITY_MISMATCH')
+          const sameProposalNode = expected.proposalDocumentId === id
+          const proposalFolder = settings.proposalFolderNodeIds?.[identity.dependency]
+          if (!folder) fail('OFFICIAL_EMITIDOS_CONFIGURATION_REQUIRED', 503)
+          if (sameProposalNode && (!proposalFolder || n.parentId !== proposalFolder || !await scope(id, [proposalFolder], session))) {
+            fail('REVIEW_PROPOSAL_SCOPE_MISMATCH')
+          }
+          if (!sameProposalNode && (n.parentId !== folder || n.createdByUser?.id !== identity.person.id)) fail('REVIEW_OFFICIAL_IDENTITY_MISMATCH')
+          if (record.actorId !== identity.person.id || record.requestKey !== expected.requestKey) fail('REVIEW_OFFICIAL_IDENTITY_MISMATCH')
+          if (record.payloadHash !== expected.payloadHash) fail('REVIEW_OFFICIAL_PAYLOAD_MISMATCH')
+          if (!(record.documentCode === identity.dependency || record.documentCode.startsWith(`${identity.dependency}-`))) fail('REVIEW_OFFICIAL_CODE_MISMATCH')
+          const inEmitidos = await scope(id, [folder], session)
+          if (!inEmitidos && (requireDelivery || !sameProposalNode)) fail('REVIEW_OFFICIAL_EMITIDOS_SCOPE_MISMATCH')
           verifyProposalPdf(await request(`/nodes/${e(id)}/content`, session, { binary: true }), expected.contentSha256)
           if (proposalMetadataHash(n) !== expected.metadataSha256) fail('REVIEW_OFFICIAL_METADATA_MISMATCH')
           // A partial identity receipt preserves UUID/number after creation,

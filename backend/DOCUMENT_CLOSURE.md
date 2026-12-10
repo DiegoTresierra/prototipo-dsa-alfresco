@@ -7,7 +7,7 @@ funcional es preliminar; la aprobación institucional está pendiente.
 
 La bandeja «Aprobar cierres» usa `GET /api/documents/closure` sin parámetros para descubrir intervenciones por dependencia. Enumera por GET las bandejas institucionales configuradas, incluidas asociaciones secundarias `cm:contains`, pagina y deduplica UUID/ámbito. Cada fila reutiliza la evaluación protegida existente. Muestra cumplimiento, pendientes, responsables, cierres ya registrados y errores indeterminados; un PDF en Emitidos sin intervención no se convierte automáticamente en candidato. Una lectura denegada genera advertencia parcial y no publica los metadatos del nodo. Un fallo de paginación rechaza la consulta; no representa bandeja vacía.
 
-Al abrir una fila se obtiene una evaluación nueva mediante `GET /api/documents/closure?documentId=...`; ninguna evaluación de lista autoriza una escritura. La interfaz refresca tras atención/cierre y conserva el bloqueo `CLOSURE_REAL_READINESS_BLOCKED`. La bandeja no otorga autoridad para cerrar a Jefatura o Especialista, no cambia `gd:estado`, no mueve documentos y no confunde `MET` con un cierre formal.
+Al abrir una fila se obtiene una evaluación nueva mediante `GET /api/documents/closure?documentId=...`; ninguna evaluación de lista autoriza una escritura. La interfaz refresca tras atención/cierre y conserva las guardas de sesión, CSRF, competencia, ACL, integridad y conciliación. La bandeja no otorga autoridad para cerrar a Jefatura o Especialista, no cambia `gd:estado`, no mueve documentos y no confunde `MET` con un cierre formal.
 
 Las pestañas son Aptas, Pendientes y Cerradas. Aptas requiere cumplimiento documental MET sin bloqueos, operación pendiente ni incertidumbre; no habilita la escritura por sí misma. Pendientes distingue obligaciones sin atender de evidencia indeterminada. Cerradas exige un proceso V2/ALFRESCO/CERRADA validado junto con su operación COMMITTED y evento, leído del original y correspondiente a la dependencia consultada. El GET devuelve un recibo de lectura con UUID, proceso, operación, actor y fecha; los registros SIMULATED no producen ese recibo. Una operación incierta nunca basta para declarar cierre. Solo se muestran fecha y actor en la categoría acreditada. Los contadores se publican únicamente con cobertura completa de las bandejas configuradas y evaluaciones disponibles; en otro caso son null y la interfaz avisa de consulta parcial. No se afirma cobertura de ubicaciones ajenas al ámbito configurado.
 
@@ -298,10 +298,15 @@ También se exige piloto validado y lease de instancia única realmente adquirid
 este proceso. Cambiar ALFRESCO_TARGET no basta. Preproducción no está habilitada.
 La exclusión local no protege de otra máquina, otro lease o escritores externos.
 
-La validación final añadió CLOSURE_REAL_READINESS_BLOCKED: aun con variables y lease
-correctos, los destinos reales NO pueden escribir hasta implementar y verificar el
-protocolo duradero de envío y la exclusividad. Solo los transportes de fixtures .invalid
-continúan ejercitando PUT simulados. No quitar esta guarda para realizar la prueba.
+La regla anterior `CLOSURE_REAL_READINESS_BLOCKED` ya no se aplica al cierre ordinario
+de `dev-acceptance`: esa ruta usa el ámbito exacto DEV, lease local, intención durable,
+comparación del sobre y snapshot del nodo, y verificación posterior por GET. Esto no
+declara fencing global ni ofrece CAS frente a un escritor externo; el perfil limita
+el alcance a las carpetas de aceptación y mantiene ese riesgo residual explícito.
+La guarda `CLOSURE_REAL_READINESS_BLOCKED` sigue aplicándose a la ruta heredada de
+registro independiente, que no forma parte del cierre ordinario por asociaciones.
+La habilitación de configuración no equivale a una aceptación real: aún se requieren
+sesión autorizada, ACL efectiva y una prueba sobre un documento nuevo de ensayo.
 
 Una escritura incierta se verifica por GET y nunca se repite ciegamente. Si el diario
 PREPARED/COMMITTED existe, puede conciliarse tras recrear los servicios desde Alfresco;
@@ -420,10 +425,11 @@ para forzar MET. La ejecución real sigue sin autorizarse.
 ### Ventana coordinada y precondición de escritura
 
 La coordinación con otros desarrolladores reduce el riesgo, pero no impide escrituras
-de otros clientes, otra instancia o la misma cuenta técnica. No se registra como
-exclusividad global y no levanta CLOSURE_REAL_READINESS_BLOCKED. No se incorpora otro
-contador, base de datos ni fuente documental local; el diario de transporte anterior
-sigue siendo una propuesta operativa no implementada, no una autoridad documental.
+de otros clientes, otra instancia o la misma cuenta técnica. El perfil scoped DEV no
+se registra como exclusividad global: restringe el alcance y serializa esta instancia,
+pero conserva el riesgo de un escritor externo. La barrera `CLOSURE_REAL_READINESS_BLOCKED`
+permanece en la ruta heredada de registro independiente y para cualquier despliegue
+institucional que requiera fencing global.
 
 La inspección GET separa ETag de metadatos y de contenido. Un ETag en /content no prueba
 que proteja PUT /nodes/{id} ni cambios a gd:asignaciones. cm:versionable y versionLabel
@@ -475,6 +481,40 @@ Preparación de la ventana, todavía sin horario ni primera escritura autorizado
 Conclusión operativa: la prueba real sigue bloqueada hasta demostrar la precondición
 o un mecanismo equivalente del repositorio, y completar sesión y elegibilidad del PDF.
 
+### Evidencia de DEV y contrato institucional de recuperación
+
+La consulta GET de descubrimiento identificó Alfresco Content Services 26.2.0.0, esquema 21100. El GET del nodo devolvió HTTP 200 sin ETag ni Last-Modified. Un GET del mismo recurso con If-Match deliberadamente distinto devolvió 200. El GET de /content sí devolvió un ETag fuerte y Last-Modified. Las comprobaciones fueron de lectura y dejan sin acreditar una precondición para el PUT de propiedades. La documentación pública del SDK de Alfresco describe updateNode como una actualización sin bloqueo optimista. Véase [el contrato de updateNode](https://github.com/Alfresco/alfresco-js-api/blob/develop/src/api/content-rest-api/api/nodes.api.ts).
+
+La alternativa institucional propuesta es un servicio transaccional del repositorio. Alfresco conserva el sobre y el recibo. El servicio valida al actor, el acceso, la competencia y las obligaciones. La actualización del sobre y el recibo deben comprometerse en la misma transacción bajo una exclusión que cubra a todos sus escritores.
+
+1. Registrar la intención en Alfresco con identidad determinista por documento, dependencia y clave. Vincular actor, revisión esperada, huella de origen, huella del payload y fecha. Una restricción de unicidad transaccional debe impedir dos intenciones activas para el mismo UUID, porque las dependencias comparten sobre. Un reenvío de la misma identidad devuelve el registro existente si el payload coincide.
+2. Aplicar la decisión y confirmar el recibo en una transacción protegida. Verificar la revisión y huella dentro de esa transacción, volver a comprobar competencia y MET, conservar el historial, y cambiar exclusivamente las secciones de cierre. Un conflicto de revisión rechaza la escritura. El recibo queda ligado a la misma clave.
+3. Después de un timeout consultar por identidad. Con COMMITTED, entregar el recibo. Con PREPARED, revalidar y continuar exclusivamente con esa intención mediante el servicio transaccional. Sin recibo observado, mantener el estado indeterminado. Solo puede volver a presentarse la misma intención si el servicio garantiza deduplicación y protección contra solicitudes tardías. Una clave nueva exige que la anterior quede confirmada o invalidada de forma persistente por el repositorio.
+4. Obligar a todos los escritores del sobre a participar en ese protocolo o impedir que modifiquen la propiedad por vías alternativas. Una cola de Node, un lease local, una pausa coordinada y una anotación en el navegador no proporcionan esa garantía.
+
+Para ampliar el cierre a un perfil institucional se exige demostrar en la distribución
+y configuración objetivo que una revisión obsoleta pierde sin modificar el nodo, que
+dos escritores y una petición tardía no pueden sobrescribir decisiones, que los recibos
+sobreviven a la pérdida del proceso y del navegador, y que los clientes alternativos
+quedan cubiertos. La aceptación DEV scoped tiene un alcance menor y no elimina este
+requisito de expansión institucional ni declara fencing global.
+
+### Rotación de secretos tras exposición en el IDE
+
+Rotar SESSION_SECRET y las contraseñas ALFRESCO_DISTRIBUTION_SERVICE_PASSWORD y ALFRESCO_HIERARCHY_SERVICE_PASSWORD. Coordinar la ventana con los responsables de Alfresco, del gestor de secretos y del backend operativo. Inventariar consumidores de ambas cuentas y preparar valores nuevos e independientes. Si el repositorio no admite convivencia temporal de credenciales, pausar los consumidores antes de revocar los valores anteriores. Actualizar la configuración privada por el canal institucional. Validar por GET la identidad de las cuentas, sus permisos mínimos y la configuración. En la ventana autorizada, recargar los consumidores y comprobar inicio de sesión y lecturas. El cambio del secreto de sesión puede invalidar sesiones existentes. Revocar valores anteriores, verificar que ya no se aceptan y revisar los registros de acceso. Si hay un fallo, coordinar un secreto nuevo de reemplazo. El valor expuesto queda revocado.
+
+### Cierre lógico y ubicación del original
+
+La decisión ordinaria cierra una intervención por dependencia. El proceso confirmado y su recibo en gd:asignaciones determinan la pestaña Cerradas de Dirección. La decisión conserva el PDF, la ubicación, las ACL, las asociaciones, gd:estado y el estado individual de cada encargo. Los lectores siguen sujetos a la ACL y a la cobertura de las bandejas autorizadas. La pestaña no constituye un archivo físico ni un inventario global.
+
+Por GET se comprobó que el PDF de ensayo tiene padre primario en Emitidos DTI y un cm:contains secundario en Por atender DSA. La ACL tiene herencia activa. No hay destino Cerrados DSA configurado en el contrato de bandejas. Un movimiento cambiaría la ubicación primaria de un PDF compartido y podría cambiar permisos efectivos. Las asociaciones secundarias deben inspeccionarse por separado. Un traslado no garantiza la salida de Por atender. Un eventual archivo físico requiere una política institucional para el original, autoridad sobre ambas ubicaciones y verificación independiente de ACL y asociaciones. Queda fuera del cierre ordinario por dependencia.
+
+El GET protegido expone closureOperationState. COMMITTED significa recibo de la intervención acreditado. PREPARED señala conciliación pendiente, incluso cuando la operación pertenece a otro actor. Solo se devuelven los datos del intento al actor autorizado de esa operación. UNCERTAIN identifica un resultado incierto conocido por el proceso. NO_RECORD_OBSERVED describe la lectura actual y no permite reintentar una solicitud ambigua. Las operaciones ordinarias de la dependencia cerrada se bloquean. Los encargos y las intervenciones de otras dependencias conservan sus estados.
+
+Ante una interrupción se consulta el sobre por GET y se cotejan operación, dependencia, revisión y recibo. Si hubiera un proceso de archivo físico futuro, la verificación debe comprobar por separado padre primario, asociaciones y permisos. Una decisión confirmada con ubicación anterior sería un archivo pendiente. Un movimiento sin recibo acreditado sería una inconsistencia. Se detendría la secuencia en ambos casos hasta conciliar, sin repetir automáticamente la solicitud.
+
+El cierre lógico evita la segunda mutación sobre el nodo. Sigue requiriendo resolver el primer PUT ambiguo y acreditar exclusividad o una precondición atómica para el sobre compartido. El bloqueo en el backend no impide escrituras de clientes externos.
+
 ### Seguimiento de la prueba HTTP de despacho
 
 - Prueba: `HTTP hierarchical dispatch preserves one PDF, parent obligations,
@@ -499,3 +539,69 @@ su identidad y no se reintenta la escritura automáticamente. Esto no demuestra 
 ese fallo sea la causa del 502 histórico. Las ejecuciones de integración posteriores
 no lo reprodujeron. La persistencia institucional continúa en Alfresco; no se añadió
 un almacén documental ni un contador local.
+
+### Implementación previa de registros independientes en fixtures
+
+El prototipo previo usaba el registro independiente para decidir y conciliar. El sobre del original solo se lee. El GET sigue reconociendo recibos históricos. DOCUMENT_CLOSURE_INDEPENDENT_FOLDER_ID designa una carpeta cm:folder dedicada. La barrera real se conserva aun con la configuración presente. Los permisos de la cuenta escritora y la protección de los registros deben validarse antes de habilitar la operación.
+
+El registro crea como máximo una preparación y un resultado terminal por UUID y dependencia. Ambos son archivos JSON cm:content con nombres derivados de SHA-256. El resultado COMMITTED o ABORTED ocupa el mismo nombre de destino, incluye la huella de la preparación y se lee por ruta exacta. El adaptador no emite PUT, DELETE, movimientos ni asociaciones. Un resultado ABORTED es terminal. Un nuevo ciclo o reapertura requiere otro contrato. El estado conocido de una solicitud sin respuesta se conserva en memoria hasta observar el registro. Si se reinicia antes de que exista PREPARED, su ausencia no permite conciliar ni prueba que una petición tardía no llegue. Una preparación tardía por sí sola no puede cerrar. Si se perdió la memoria, el nombre compartido debe resolver la carrera entre preparaciones. El servidor vuelve a evaluar antes de confirmar.
+
+Las rutas ordinarias de despacho, atención, vinculación, distribución y los adaptadores internos consultan los cierres del sobre y el registro independiente bajo la cola por documento que controla la aplicación. Una preparación en cualquiera de las dependencias bloquea cambios del mismo documento. Un cierre confirmado afecta a su dependencia. La cola es local al proceso. Un consumidor externo puede cambiar el sobre o evidencias relacionadas sin pasar por la barrera. Tampoco se garantiza detectar el borrado de ambos archivos del registro. La política de ACL debe impedir alteración, borrado, renombrado y movimiento fuera del protocolo.
+
+Prueba de aceptación de unicidad pendiente y sujeta a autorización:
+
+1. Usar una carpeta de ensayo autorizada y una cuenta limitada. Generar una referencia sintética aislada de documentos reales y nombres deterministas reservados para la prueba. Acreditar carpeta, identidad, aislamiento y permisos con GET.
+2. Enviar dos POST concurrentes a children de esa carpeta con autoRename=false y el mismo nombre de preparación. Comparar primero payloads idénticos y luego, con otra referencia sintética, claves y payloads diferentes. Esperar una sola creación y un conflicto. Leer por relativePath y enumerar todas las páginas para confirmar un único cm:contains primario, sin archivos renombrados. Cada escenario puede dejar un archivo de preparación.
+3. Repetir con pérdida de respuesta y reinicio del cliente, usando GET para verificar UUID, padre y contenido. Probar dos resultados terminales competidores con el mismo nombre. Debe conservarse uno solo. La prueba puede crear un archivo de resultado por referencia y deja evidencias en la carpeta.
+4. Verificar con los roles previstos que edición, borrado y renombrado están prohibidos. Toda comprobación mutante de permisos requiere autorización específica sobre los archivos de ensayo. No autorizar la operación institucional hasta comprobar que todos los escritores relevantes respetan la barrera o quedan excluidos técnicamente.
+
+### Plan ejecutable de aceptación del registro independiente en DEV
+
+Estado previo. La cuenta definida por ALFRESCO_DISTRIBUTION_SERVICE_USERNAME respondió a GET /people/-me- como su identidad exacta, habilitada y sin privilegios de administrador. DOCUMENT_CLOSURE_INDEPENDENT_FOLDER_ID está sin configurar. La búsqueda exacta de GD_CIERRES_ENSAYO bajo -root- y -shared- devolvió 404 con esa identidad. Solo quedan descartadas esas dos ubicaciones visibles. Se propone una carpeta dedicada llamada GD_CIERRES_ENSAYO fuera de las bandejas, del contenedor de jerarquía y de su auditoría. Su responsable debe designarla o aprovisionarla en una acción separada y entregar su UUID por canal privado.
+
+Precondiciones. Verificar por GET el ambiente DEV, la cuenta técnica, el tipo cm:folder, el padre y el ámbito con include=path,allowableOperations,permissions. Enumerar hijos con paginación y comprobar que los ocho nombres previstos estén libres por ruta exacta. Su propietario debe confirmar el aislamiento, qué identidades pueden crear y leer, quién puede limpiar y la política de retención. Consultar también con una identidad institucional sin escritura, idealmente con lectura sobre los archivos de ensayo para distinguir lectura de modificación. Los permisos anunciados por GET son evidencia previa. La negativa efectiva de modificación se prueba después sobre archivos sintéticos con autorización específica. Si falta la carpeta, el alcance de permisos o el responsable de limpieza, detener el ensayo.
+
+La prueba del registro independiente usa un cliente aislado y autorizado que contacta
+únicamente con la API REST de la carpeta dedicada. Esa ruta heredada conserva
+`CLOSURE_REAL_READINESS_BLOCKED`; no confundirla con el cierre ordinario por asociaciones
+secundarias descrito arriba. No se instala un puente entre el transporte real y el
+adaptador de fixtures. Usar una sola ejecución identificada por un UUID aleatorio y
+cuatro referencias sintéticas A, B, C y D derivadas de esa ejecución, sin UUID de nodos
+documentales reales. Mantener un manifiesto privado con la carpeta, nombres, UUID
+creados, hashes de los JSON y resultado esperado. No guardar credenciales en el manifiesto.
+
+Operaciones del ensayo, bajo /alfresco/api/-default-/public/alfresco/versions/1:
+
+- Crear únicamente por POST /nodes/{carpeta}/children?autoRename=false. Enviar multipart con filedata JSON, name, nodeType=cm:content y autoRename=false en el cuerpo. Los nombres son gd-closure-{sha256(canonicalJson([referencia, dependencia]))}-prepared.json y el mismo prefijo con -outcome.json. Usar DSA en minúsculas como dependencia sintética. Aplicar el esquema y la función de huella del adaptador para los JSON. La identidad, motivo y evidencia incluidos son sintéticos.
+- Verificar por GET /nodes/{carpeta}?relativePath={nombre}, GET /nodes/{uuid}/content y GET /nodes/{carpeta}/children con paginación completa. Comparar padre primario, tipo, nombre, UUID, contenido y huella. Contar los resultados y comprobar que no aparezca un sufijo de renombrado. Registrar estado HTTP y hora, sin tokens.
+- A, dos creaciones simultáneas del mismo PREPARED con payload y clave idénticos. Aceptar un HTTP 201 y un conflicto HTTP 409, una sola entrada y coincidencia exacta del contenido. La repetición idempotente se resuelve por GET. Crear luego un único COMMITTED enlazado a ese PREPARED.
+- B, lanzar dos creaciones del mismo PREPARED con claves y payloads distintos. Acreditar un solo ganador mediante GET. La clave perdedora queda en conflicto. A continuación enfrentar un COMMITTED y un ABORTED sintéticos por el mismo nombre outcome. Acreditar un solo resultado terminal y verificar que corresponde a la preparación ganadora.
+- C, reproducir el timeout anterior a la respuesta con un intermediario de ensayo que difiere y reenvía exactamente una solicitud. Consultar antes de liberar la petición. Un 404 se registra como incierto. Reiniciar solo el cliente aislado y repetir la consulta sin crear. Liberar una vez la solicitud original, verificar el PREPARED por GET y crear un COMMITTED. Para este resultado, perder deliberadamente el acuse después del envío y verificar el recibo por GET tras reiniciar el cliente. Mantener la misma clave, sin reenvío automático.
+- D, crear PREPARED y ABORTED de prueba, enlazados entre sí, para verificar su lectura y preparar controles de ACL. Con una identidad de lectura sin escritura, y solo con autorización específica para estos intentos, probar PUT /nodes/{uuid} con un renombrado, PUT /nodes/{uuid}/content con contenido sintético distinto y DELETE /nodes/{uuid} sobre los archivos D. Esperar HTTP 403. Comprobar con la cuenta lectora de control que ambos archivos y su huella siguen intactos y que el nombre alternativo no existe. Un 404 para una identidad sin lectura acredita ocultación, no demuestra el rechazo de escritura de una identidad que sí puede leer. Un 2xx, un iniciador inesperado o una modificación obliga a detenerse.
+- Probar en el backend aislado con fixtures el bloqueo de despacho, atención y demás escritores bajo PREPARED. Cambiar la revisión o retirar MET después de preparar y antes de decidir. Esperar rechazo o ABORTED acreditado, ningún COMMITTED y ninguna mutación documental. Reiniciar el backend aislado conservando el repositorio simulado y comprobar recuperación de la misma clave. Las pruebas REST reales validan el almacenamiento, los conflictos y la protección de archivos. El recorrido integrado del backend contra DEV requiere autorización futura y una barrera de escritores acreditada.
+
+Se esperan hasta ocho archivos sintéticos, dos por referencia. Un resultado B terminal puede ser COMMITTED o ABORTED según la carrera y en ningún caso se esperan ambos. Registrar cada ganador, sus huellas y cualquier resultado incierto. Un duplicado, un renombrado automático, un resultado incompatible con su preparación, una escritura inesperada, pérdida de cobertura, permiso insuficiente o una solicitud cuyo alcance ya no pueda acotarse obliga a parar.
+
+Conciliación y limpieza. Ante 409, timeout o respuesta perdida, conservar la clave y los bytes enviados. Hacer GET por nombre exacto, comprobar UUID, huella y padre, y verificar que no quedan peticiones en vuelo. Sin recibo acreditado, conservar incertidumbre y cerrar la ventana sin cambiar de clave ni limpiar. Después de conciliar y conservar el manifiesto, un custodio autorizado puede borrar exclusivamente los UUID del manifiesto tras revalidar cada pareja por GET, primero el resultado y luego su preparación. La limpieza necesita autorización explícita, respeta retención y papeleras, y se verifica con GET y listado. Nunca se borra por prefijo, se purga la papelera ni se elimina la carpeta como parte de esta prueba. Si la política prohíbe borrar, conservar las evidencias sintéticas identificadas.
+
+Ciclo de vida. PREPARED vigente corresponde a una preparación válida sin resultado verificado. COMMITTED y ABORTED ocupan un solo nombre terminal. Una respuesta incierta exige conciliación y ninguna ausencia acredita un aborto. La versión actual tiene un único ciclo por UUID y dependencia. Un aborto se conserva y no libera el nombre para crear otra intención. La reapertura futura requerirá una decisión autorizada y un identificador de ciclo posterior, encadenado al recibo previo, con protección contra solicitudes tardías. Ningún resultado del ensayo da exclusividad sobre escritores externos.
+
+### Cierre por asociaciones secundarias
+
+El cierre nuevo de la API usa la carpeta porAtender y la carpeta cerrados de la misma dependencia en ALFRESCO_OFFICE_INBOX_NODE_IDS_JSON. No crea carpetas ni registros JSON independientes. Conserva la lectura de los cierres históricos. El diario PREPARED/COMMITTED se registra en las secciones de cierre del sobre, sin modificar dispatches, history ni asignaciones. La preparación conserva las carpetas exactas, la huella del nodo y las asociaciones ajenas al cierre. La conciliación exige la misma clave y comprueba el estado por GET antes de completar pasos pendientes.
+
+Solo se admite recepción secundaria cm:contains. Se crea la asociación secundaria en Cerrados, se comprueba que Dirección puede verla y se retira exclusivamente la asociación secundaria de Por atender con assocType=cm:contains. El nodo y su padre primario permanecen intactos. La confirmación se verifica mediante GET. gd:estado es global. Solo se escribe ATENDIDO, en el mismo PUT que confirma el recibo, cuando la dependencia de origen, el padre y las demás asociaciones y obligaciones acreditan exclusividad. En un documento compartido se conserva el valor anterior y se muestra la intervención cerrada por el recibo y la carpeta cerrados de la dependencia.
+
+Las pruebas automatizadas usan fixtures; no acreditan un cierre real. El perfil actual
+está preparado para aceptación DEV limitada, pero aún no se ha ejecutado un cierre
+contra Alfresco. Antes de la primera prueba, iniciar una sesión de Dirección autorizada,
+confirmar ACL efectivas, validar el valor de `gd:estado` y las asociaciones con GET, y
+usar solo un documento nuevo del árbol de aceptación. Mantener intactos el padre
+primario, PDF, versiones, ACL y asociaciones ajenas. El lease serializa esta instancia,
+pero no excluye otros escritores DEV.
+
+### Deuda de arquitectura para la expansión institucional
+
+Actualmente cada dependencia configura explícitamente los UUID de sus bandejas en ALFRESCO_OFFICE_INBOX_NODE_IDS_JSON. Antes de ampliar el sistema a nuevas direcciones, sustituir la incorporación manual por un resolutor que parta de una raíz institucional autorizada y determine la dependencia con la identidad institucional y la jerarquía vigente de Alfresco. Debe localizar Recibidos, Por atender, Emitidos y Cerrados, comprobar para cada carpeta su ruta, tipo, pertenencia institucional y permisos efectivos de lectura y uso. Debe rechazar de forma segura rutas inexistentes, coincidencias duplicadas, resultados ambiguos y accesos insuficientes.
+
+Durante la migración, conservar la compatibilidad con el mapeo explícito y verificar que ambos mecanismos produzcan destinos coherentes. La incorporación ordinaria de una nueva dirección debe poder completarse desde la estructura autorizada sin editar .env.local. Esta mejora queda pendiente de diseño e implementación.

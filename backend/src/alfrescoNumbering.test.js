@@ -22,12 +22,14 @@ function fixture() {
   }
   return { records, adapter, log }
 }
-const request = (requestKey, documentCode = 'DTI') => ({ requestKey, documentCode, now: new Date('2026-11-18T12:00:00Z') })
+const request = (requestKey, documentCode = 'DTI', documentType = 'Oficio') => ({
+  requestKey, documentCode, documentType, now: new Date('2026-11-18T12:00:00Z'),
+})
 
 test('same sequence waits through emission and GET; maximum includes cancelled records, not latest date', async () => {
   const { records, adapter, log } = fixture()
-  records.push({ documentId: 'old', documentCode: 'DTI', cycle: 2026, number: 9, status: 'ANULADO' },
-    { documentId: 'recent', documentCode: 'DTI', cycle: 2026, number: 2 })
+  records.push({ documentId: 'old', documentCode: 'DTI', documentType: 'Oficio', cycle: 2026, number: 9, status: 'ANULADO' },
+    { documentId: 'recent', documentCode: 'DTI', documentType: 'Oficio', cycle: 2026, number: 2 })
   const issue = createAlfrescoNumberedIssuer(adapter)
   const results = await Promise.all([issue(request('a')), issue(request('b'))])
   assert.deepEqual(results.map((r) => r.number), [10, 11])
@@ -44,6 +46,7 @@ test('complete codes and January 2 cycles remain independent', async () => {
   assert.deepEqual(results.map((r) => r.number), [1, 1, 1])
   assert.equal((await issue({ ...request('jan1'), now: new Date('2027-01-01T20:00:00Z') })).number, 2)
   assert.equal((await issue({ ...request('jan2'), now: new Date('2027-01-02T05:00:00Z') })).number, 1)
+  assert.equal((await issue(request('same-code-different-type', 'DTI', 'Memorando'))).number, 1)
 })
 
 test('timeout after creation is reconciled before new allocation; unknown result quarantines sequence', async () => {
@@ -66,7 +69,7 @@ test('read-after-write failure, invalid metadata and missing coverage fail close
   await assert.rejects(issue(request('invisible')), /NUMBERING_RESULT_UNCERTAIN/)
   await assert.rejects(issue(request('next')), /NUMBERING_RESULT_UNCERTAIN/)
   const broken = fixture().adapter
-  broken.list = async () => [{ documentCode: 'DTI', cycle: 2026, number: '9' }]
+  broken.list = async () => [{ documentCode: 'DTI', documentType: 'Oficio', cycle: 2026, number: '9' }]
   await assert.rejects(createAlfrescoNumberedIssuer(broken)(request('bad')), /NUMBERING_INVALID_OFFICIAL_RECORD/)
   broken.assertReady = async () => { throw new Error('NUMBERING_COVERAGE_NOT_VERIFIED') }
   await assert.rejects(createAlfrescoNumberedIssuer(broken)(request('no-coverage')), /NUMBERING_COVERAGE_NOT_VERIFIED/)
@@ -81,6 +84,7 @@ test('failed preflight releases queue; existing duplicate official numbers block
   assert.equal((await issue(request('recovered'))).number, 1)
   records.push({ ...records[0], documentId: 'external-duplicate' })
   await assert.rejects(issue(request('duplicate')), /NUMBERING_DUPLICATE_OFFICIAL_RECORD/)
+  await assert.rejects(issue(request('recovered')), /NUMBERING_DUPLICATE_OFFICIAL_RECORD/)
   assert.equal(records.length, 2)
 })
 
@@ -98,7 +102,7 @@ test('direct enumeration paginates cm:contains, includes secondary and cancelled
     } } }
   }
   const result = await enumerateIssuedRecords({ rootIds: ['root', 'secondary'], get,
-    decode: async (node) => ({ documentCode: 'DTI', cycle: 2026, number: node.id === 'cancelled' ? 8 : 2 }) })
+    decode: async (node) => ({ documentCode: 'DTI', documentType: 'Oficio', cycle: 2026, number: node.id === 'cancelled' ? 8 : 2 }) })
   assert.deepEqual(result.map((r) => r.number), [8, 2])
   assert.ok(calls.filter((url) => url.includes('/children?')).every((url) => url.includes('where=%28assocType%3D%27cm%3Acontains%27%29')))
   assert.equal(calls.filter((url) => url.startsWith('/nodes/secondary?')).length, 1)

@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { listInstitutionalEmitted } from './emittedDocuments.js'
 import { emittedFixture } from './testFixtures/emitted.js'
+import { actor, attentionFixture, originalId } from './testFixtures/attention.js'
+import { encodeEmissionMetadata } from './officialEmissionContract.js'
 
 test('institutional originals include all creators and historical numbers; secondary distribution and dispatch never change origin/UUID', async () => {
   const f = emittedFixture()
@@ -70,4 +72,40 @@ test('verified membership plus declared original origin is sufficient even when 
   f.nodes.get('dti-original').properties = { 'gd:asignaciones': 'dispatcher-is-not-origin' }
   const unknown = await listInstitutionalEmitted(f.settings, f.session('DTI'), f.fetch)
   assert.equal(unknown.documents.some((n) => n.id === 'dti-original'), false)
+})
+
+test('DTI official emitter reads DSA attention from the repository in a separate session', async () => {
+  const f = attentionFixture()
+  const dispatch = await f.seed()
+  const original = f.nodes.get(originalId)
+  const emitter = { ...actor('fixture_director_b', 'direccion'), dependency: 'DTI' }
+  original.properties['gd:tipoDocumental'] = 'OFICIO'
+  Object.assign(original.properties, encodeEmissionMetadata({ documentCode: 'DTI', documentType: 'OFICIO', cycle: 2026, number: 1,
+    actorId: emitter.alfresco.id, requestKey: 'origin-emission', payloadHash: 'a'.repeat(64) }))
+  const emissions = () => listInstitutionalEmitted(f.settings, emitter, f.fetchImpl)
+  const before = await emissions()
+  assert.equal(before.dispatchRecords.length, 1)
+  assert.equal(before.dispatchRecords[0].recipients.every(a => a.status === 'ASIGNADO'), true)
+  const chosen = dispatch.recipients.find(a => a.userId === 'staff')
+  await f.repository.attendAssignment({ documentId: originalId, assignmentId: chosen.id, requestKey: 'attend-cross-dependency',
+    responseDocumentId: null }, actor('staff', 'especialista'))
+  const after = await emissions()
+  const visible = after.dispatchRecords[0]
+  assert.equal(visible.documentId, originalId)
+  assert.equal(visible.recipients.find(a => a.id === chosen.id).status, 'ATENDIDO')
+  assert.equal(visible.recipients.find(a => a.id === chosen.id).attendedByUserId, 'staff')
+  assert.ok(visible.recipients.find(a => a.id === chosen.id).attendedAt)
+  assert.equal(visible.recipients.some(a => a.status === 'ASIGNADO'), true)
+  assert.equal(after.documents[0].properties['gd:estado'], 'unchanged')
+  assert.equal(after.documents[0].properties['gd:asignaciones'], undefined)
+  assert.deepEqual(after.assignmentErrors, [])
+  assert.deepEqual((await listInstitutionalEmitted(f.settings, actor('director', 'direccion'), f.fetchImpl)).dispatchRecords, [])
+  const withoutFormalRecord = original.properties['gd:identidadEmision']
+  delete original.properties['gd:identidadEmision']
+  assert.deepEqual((await emissions()).dispatchRecords, [])
+  original.properties['gd:identidadEmision'] = withoutFormalRecord
+  original.properties['gd:responsablesActuales'] = ['unverified']
+  const inconsistent = await emissions()
+  assert.deepEqual(inconsistent.dispatchRecords, [])
+  assert.deepEqual(inconsistent.assignmentErrors, [{ documentId: originalId, error: 'EMITTED_ASSIGNMENTS_UNVERIFIABLE' }])
 })

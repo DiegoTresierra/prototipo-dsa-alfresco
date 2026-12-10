@@ -201,6 +201,14 @@ test('post-write mismatch is reported; never attempts a destructive rollback', a
   assert.equal(state.calls.filter((call) => call.method === 'PUT').length, 1)
 })
 
+test('dispatch verifies Alfresco version and document placement remain unchanged after its property update', async () => {
+  const { create, state } = fixture()
+  state.node.properties['cm:versionLabel'] = '1.0'
+  state.onPut = () => { state.node.properties['cm:versionLabel'] = '2.0' }
+  await assert.rejects(create(), /DISPATCH_DOCUMENT_CHANGED_DURING_WRITE/)
+  assert.equal(state.calls.filter((call) => call.method === 'PUT').length, 1)
+})
+
 test('server error and transport failure report uncertain outcome; committed retry is idempotent and queue is released', async () => {
   const { create, state } = fixture()
   state.writeStatus = 500

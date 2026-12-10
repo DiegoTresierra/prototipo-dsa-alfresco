@@ -41,6 +41,7 @@ export async function confirmDocumentClosure(input, csrfToken, reconcile = false
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(input) })
   const body = await r.json()
   if (!r.ok) throw new Error(body.error || 'Resultado no confirmado; consulta y concilia sin crear otra operación.')
+  if (body.aborted === true && ['CLOSURE_STALE_REVISION', 'CLOSURE_STALE_EVALUATION', 'CLOSURE_REQUIREMENTS_NOT_MET'].includes(body.reason)) return body
   if (body.process?.documentId !== input.documentId || body.process?.executionMode !== 'ALFRESCO' || body.process?.state !== 'CERRADA') throw new Error('Resultado de cierre incompleto. Consulta y concilia antes de continuar.')
   return body
 }
@@ -67,28 +68,29 @@ export async function listEligibleDocumentRecipients() {
 }
 
 export async function listDocumentTypes() {
-  const unavailable = 'No se pudieron consultar los tipos documentales de Alfresco.'
-  const response = await apiFetch('/api/document-types', {
-    credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' },
-  }).catch(() => { throw new Error(unavailable) })
+  let response
+  try {
+    response = await apiFetch('/api/document-types', { credentials: 'include', headers: { Accept: 'application/json' } })
+  } catch {
+    throw new Error('No se pudieron consultar los tipos documentales de Alfresco.')
+  }
   const body = await response.json().catch(() => ({}))
   if (!response.ok) {
     const messages = {
-      DOCUMENT_TYPE_MODEL_REQUIRED: 'No se pudo consultar el modelo documental de Alfresco.',
-      DOCUMENT_TYPE_CATALOG_REQUIRED: 'El modelo gd:tipoDocumental de Alfresco no tiene un catálogo configurado.',
-      DOCUMENT_TYPE_CATALOG_INVALID: 'El catálogo de tipos documentales de Alfresco no es válido.',
+      DOCUMENT_TYPE_CATALOG_REQUIRED: 'El modelo gd:tipoDocumental de Alfresco no tiene un catálogo institucional configurado.',
+      DOCUMENT_TYPE_CATALOG_INVALID: 'El catálogo de tipos documentales en Alfresco no es válido.',
+      DOCUMENT_TYPE_MODEL_REQUIRED: 'No se puede consultar el modelo documental de Alfresco.',
+      DOCUMENT_TYPE_CATALOG_UNAVAILABLE: 'El catálogo de tipos documentales no está disponible.',
       401: 'La sesión expiró. Inicia sesión otra vez.',
       403: 'La sesión no tiene permiso para consultar los tipos documentales.',
     }
-    throw new Error(messages[body?.error] || messages[response.status] || unavailable)
+    throw new Error(messages[body.error] || messages[response.status] || 'No se pudieron consultar los tipos documentales.')
   }
-  const types = body?.documentTypes
-  if (!Array.isArray(types) || types.some(type =>
-    typeof type?.value !== 'string' || !type.value.trim() || typeof type?.label !== 'string' || !type.label.trim()) ||
-    new Set(types.map(type => type.value)).size !== types.length) {
+  if (!Array.isArray(body.documentTypes) || body.documentTypes.some(type =>
+    !type || typeof type.value !== 'string' || typeof type.label !== 'string')) {
     throw new Error('Alfresco devolvió un catálogo de tipos documentales no válido.')
   }
-  return types
+  return body.documentTypes
 }
 
 export async function listDispatchRecipients() {
@@ -145,9 +147,6 @@ async function hierarchyRequest(url, options = {}) {
       DIRECTOR_HIERARCHY_REQUIRED: 'Solo la Dirección autorizada de esta dependencia puede administrar su oficina.',
       INSTITUTIONAL_IDENTITY_REJECTED: 'Alfresco no confirma tu identidad o rol institucional vigente. Inicia sesión nuevamente.',
       INSTITUTIONAL_IDENTITY_UNAVAILABLE: 'No se pudo verificar tu identidad institucional en Alfresco. No se guardaron cambios; reintenta.',
-      RECIPIENT_DIRECTORY_FORBIDDEN: 'Tu función no autoriza consultar el directorio de destinatarios.',
-      RECIPIENT_DEPENDENCY_NOT_ALLOWED: 'La dependencia solicitada no está dentro de los destinos autorizados para tu sesión.',
-      RECIPIENT_DIRECTORY_UNAVAILABLE: 'No se pudo consultar el directorio institucional en Alfresco.',
       DISPATCH_DIRECTORY_CREDENTIALS_REQUIRED: 'Falta configurar la cuenta de consulta del directorio de Alfresco.',
       GROUP_MAPPINGS_REQUIRED: 'Faltan los grupos institucionales de dependencia y función.',
       DISPATCH_DIRECTORY_NESTED_GROUPS_UNSUPPORTED: 'Alfresco devolvió subgrupos; el directorio requiere revisar la política de membresías.',
@@ -214,7 +213,6 @@ async function hierarchyRequest(url, options = {}) {
       RESPONSE_TIMES_OPERATION_UNCERTAIN: 'No se pudo confirmar el resultado. Reintenta el guardado con los mismos valores para verificarlo.',
       RESPONSE_TIMES_VERIFICATION_FAILED: 'Alfresco no confirmó el guardado. Reintenta la misma operación para verificar su estado.',
       RESPONSE_TIMES_PILOT_DSA_ONLY: 'La escritura está habilitada únicamente para el piloto DSA.',
-      RESPONSE_TIMES_ALFRESCO_CONFIGURATION_INVALID: 'No se pudo validar la configuración institucional de tiempos en Alfresco. Contacta con soporte.',
       RESPONSE_TIMES_WRITE_PERMISSION_UNAVAILABLE: 'La cuenta técnica no tiene los permisos efectivos necesarios para guardar.',
       RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE: 'El bloqueo exclusivo del piloto no está disponible. No se guardaron cambios.',
       RESPONSE_TIMES_WRITES_DISABLED: 'El backend mantiene deshabilitada la escritura de tiempos de respuesta.',
@@ -267,25 +265,6 @@ async function hierarchyRequest(url, options = {}) {
 }
 
 export const getHierarchy = () => hierarchyRequest('/api/hierarchy')
-export async function getRecipientDependencies() {
-  const result = await hierarchyRequest('/api/documents/recipient-directory')
-  if (result.source !== 'institutional-configuration' || !Array.isArray(result.dependencies) ||
-      new Set(result.dependencies.map(item => item.id)).size !== result.dependencies.length ||
-      result.dependencies.some(item => typeof item.id !== 'string' || typeof item.name !== 'string' || item.consultable !== true ||
-        typeof item.currentEmissionFlowSupportsReception !== 'boolean')) {
-    throw new Error('El catálogo autorizado de dependencias no es válido.')
-  }
-  return result.dependencies
-}
-export async function getRecipientDirectory(dependency) {
-  const result = await hierarchyRequest(`/api/documents/recipient-directory?dependency=${encodeURIComponent(dependency)}`)
-  if (result.source !== 'alfresco' || result.dependency?.id !== String(dependency).toUpperCase() ||
-      !['UNIQUE', 'AMBIGUOUS', 'NOT_FOUND'].includes(result.directorResolution) ||
-      !Array.isArray(result.directors) || !Array.isArray(result.principals) || !Array.isArray(result.specialists) || !Array.isArray(result.units)) {
-    throw new Error('El directorio de destinatarios no devolvió una estructura válida.')
-  }
-  return result
-}
 export const getResponseTimes = () => hierarchyRequest('/api/settings/response-times')
 export const updateResponseTimes = ({ operationId, expectedRevision, values }, csrfToken) => hierarchyRequest('/api/settings/response-times', {
   method: 'PUT',
@@ -396,9 +375,20 @@ export async function reconcileDispatch(payload) {
   const query = new URLSearchParams({ documentId: payload.documentId, requestKey: payload.requestKey })
   if (payload.originAssignmentId) query.set('originAssignmentId', payload.originAssignmentId)
   const response = await apiFetch('/api/documents/dispatches?' + query, { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(45000) })
-  if (!response.ok) throw new Error('No se pudo verificar el despacho con la sesión vigente.')
-  const body = await response.json()
-  return body.persistence === 'alfresco' && body.outcome === 'CONFIRMED' ? body.dispatch : null
+  const body = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(dispatchHttpFailure('La verificación fue rechazada', response, body))
+  if (body?.outcome === 'INDETERMINATE') {
+    throw new Error('Alfresco no acredita un despacho confirmado para esta clave (INDETERMINATE).')
+  }
+  if (body?.persistence !== 'alfresco' || body.outcome !== 'CONFIRMED' || !body.dispatch) {
+    throw new Error('La respuesta de verificación no contiene un despacho confirmado.')
+  }
+  return body.dispatch
+}
+
+function dispatchHttpFailure(message, response, body) {
+  const code = typeof body?.error === 'string' && /^[A-Z_][A-Z0-9_]{0,100}$/.test(body.error) ? ` · ${body.error}` : ''
+  return `${message} (HTTP ${response.status}${code}).`
 }
 
 export async function dispatchDocument(payload, csrfToken) {
@@ -425,7 +415,8 @@ export async function dispatchDocument(payload, csrfToken) {
       DISTRIBUTION_SERVICE_NOT_CONFIGURED: 'La cuenta técnica de distribución no está configurada.',
       DISTRIBUTION_SERVICE_AUTH_FAILED: 'No se pudo autenticar la cuenta técnica de distribución.',
     }
-    const error = new Error(dispatchPersistenceError(body.error, messages[body.error] || 'No se pudo completar el despacho documental.'))
+    const detail = dispatchPersistenceError(body.error, messages[body.error] || 'No se pudo completar el despacho documental')
+    const error = new Error(dispatchHttpFailure(detail.replace(/\.$/, ''), response, body))
     error.code = body.error
     error.status = response.status
     error.rejectedBeforeWrite = response.status < 500 && body.outcome === 'REJECTED_BEFORE_WRITE' && body.requestKey === payload.requestKey
@@ -502,6 +493,19 @@ export async function listNodeChildren(nodeId, options = {}) {
   return entries.map(({ entry }) => nodeToDocument(entry))
 }
 
+export async function listReceivedNodeChildren(nodeId) {
+  const response = await apiFetch(`/api/documents/received/${encodeURIComponent(nodeId)}`, {
+    credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' },
+  })
+  const body = await response.json().catch(() => ({}))
+  if (response.status === 403 && body.error === 'DIRECTOR_RECEIPT_ROUTE_NOT_APPLICABLE') {
+    return listNodeChildren(nodeId, { where: '(isFile=true)', allPages: true })
+  }
+  if (!response.ok) throw Object.assign(new Error(`ALFRESCO_HTTP_${response.status}`), { status: response.status })
+  if (!Array.isArray(body.documents)) throw new Error('ALFRESCO_INVALID_LIST_RESPONSE')
+  return body.documents.map(nodeToDocument)
+}
+
 export async function searchDocuments(query, options = {}) {
   const response = await request(`${searchApiPrefix}/search`, {
     method: 'POST',
@@ -531,6 +535,9 @@ async function attentionRequest(path, body, csrfToken) {
   const result = await response.json().catch(() => ({}))
   if (!response.ok) {
     const messages = {
+      RESPONSE_LINK_WRITES_DISABLED: 'La vinculación de respuestas está deshabilitada para este entorno.',
+      DOCUMENT_WRITE_RECONCILIATION_REQUIRED: 'Existe una escritura pendiente de conciliación para el documento. Consulta el encargo antes de intentar otra atención.',
+      DISPATCH_WRITE_OUTCOME_UNKNOWN: 'Alfresco no confirmó la escritura. Consulta el encargo antes de intentar otra atención.',
       ATTENTION_ASSIGNMENT_NOT_OWNED: 'Solo puedes atender tus propias asignaciones.',
       ATTENTION_REQUIRED: 'Tu sesión no está autorizada para registrar atención individual.',
       INVALID_ATTENTION_REQUEST: 'La solicitud de atención o vinculación no tiene un formato válido.',
@@ -546,11 +553,22 @@ async function attentionRequest(path, body, csrfToken) {
       ATTENTION_RESPONSE_NOT_LINKED: 'La respuesta no tiene un vínculo verificado con el original.',
       ALFRESCO_ATTENTION_REQUIRED: 'La atención individual requiere persistencia Alfresco activa.',
     }
-    throw new Error(dispatchPersistenceError(result.error, messages[result.error] || result.error || 'No se pudo registrar la atención.'))
+    throw Object.assign(new Error(dispatchPersistenceError(result.error, messages[result.error] || result.error || 'No se pudo registrar la atención.')), { code: result.error })
   }
   return result
 }
 export const attendAssignment = (input, csrfToken) => attentionRequest('/api/documents/assignments/attend', input, csrfToken)
+export async function reconcileAssignmentAttention(input) {
+  const query = new URLSearchParams({ documentId: input.documentId, assignmentId: input.assignmentId, requestKey: input.requestKey,
+    ...(input.responseDocumentId ? { responseDocumentId: input.responseDocumentId } : {}) })
+  const result = await attentionRequest(`/api/documents/assignments/attend?${query}`)
+  if (result.persistence !== 'alfresco' || !['CONFIRMED', 'INDETERMINATE'].includes(result.outcome) ||
+      result.outcome === 'CONFIRMED' && (result.assignment?.id !== input.assignmentId || result.assignment?.status !== 'ATENDIDO' ||
+      !result.assignment.attendedAt || result.dispatch?.documentId !== input.documentId)) {
+    throw new Error('La verificación de atención no pudo confirmar el encargo.')
+  }
+  return result
+}
 export const linkAssignmentResponse = (input, csrfToken) => attentionRequest('/api/documents/assignments/response', input, csrfToken)
 export const listResponseCandidates = () => attentionRequest('/api/documents/response-candidates')
 export const getLinkedResponses = (documentId) => attentionRequest(`/api/documents/assignment-responses?documentId=${encodeURIComponent(documentId)}`)
@@ -656,6 +674,7 @@ export async function uploadPdfToDirectorInbox(file, { title, description, recip
     const body = await response.json().catch(() => ({}))
     const knownErrors = {
       DISTRIBUTION_SERVICE_NOT_CONFIGURED: 'Falta configurar la cuenta de distribución en el servidor. El PDF no se ha vuelto a cargar.',
+      DIRECTOR_DELIVERY_RETRY_WRITES_DISABLED: 'El reintento de distribución está deshabilitado hasta verificar el destino y sus permisos.',
       OFFICIAL_EMISSION_ENDPOINT_REQUIRED: 'Las emisiones nuevas deben usar el flujo oficial. No se creó otro PDF.',
       OFFICIAL_RETRY_ENDPOINT_REQUIRED: 'Este documento es una emisión oficial. Reintenta con la misma clave y PDF mediante el flujo oficial.',
       DIRECTOR_RECIPIENT_NODE_READ_REQUIRED: 'El PDF ya existe en Emitidos, pero falta confirmar la lectura institucional del destinatario. Conserva el UUID; no se cambiaron permisos ni se creó otro PDF.',
@@ -726,8 +745,8 @@ export async function getNodePermissions(nodeId) {
 export async function emitOfficialDocument(file, fields, csrfToken) {
   const form = new FormData()
   form.set('filedata', file, file.name)
-  for (const key of ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory',
-    'recipientUserId', 'recipientRole', 'recipientUnitId', 'specificRecipientUserId', 'deliveryMode']) form.set(key, fields[key] || '')
+  for (const key of ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory']) form.set(key, fields[key] || '')
+  if (fields.reconcileOnly) form.set('reconcileOnly', 'true')
   let response
   try { response = await apiFetch('/api/documents/official-emissions', { method: 'POST', credentials: 'include', headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken }, body: form }) }
   catch { const error = new Error('No se pudo confirmar la emision. Conserva la misma clave y PDF para conciliar antes de reintentar.'); error.uncertain = true; throw error }
@@ -735,20 +754,6 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
   if (!response.ok) {
     const messages = {
       OFFICIAL_EMISSION_WRITES_DISABLED: 'La emision oficial esta deshabilitada hasta completar las validaciones del piloto.',
-      OFFICIAL_RECIPIENT_SELECTION_REQUIRED: 'Selecciona una persona autorizada de la oficina elegida.',
-      OFFICIAL_RECIPIENT_SELECTION_INVALID: 'Los datos del destinatario no coinciden con las selecciones permitidas.',
-      OFFICIAL_RECIPIENT_DIRECTORY_UNAVAILABLE: 'No se pudo validar la estructura vigente de la oficina destinataria. No se emitió el documento.',
-      OFFICIAL_RECIPIENT_NOT_ALLOWED: 'La persona seleccionada no pertenece a la oficina autorizada o no puede recibir documentos.',
-      OFFICIAL_RECIPIENT_HIERARCHY_MISMATCH: 'La unidad del destinatario no coincide con su asignación vigente.',
-      OFFICIAL_SPECIFIC_RECIPIENT_NOT_ALLOWED: 'El especialista no pertenece a la estructura del destinatario principal.',
-      OFFICIAL_RECIPIENT_INBOX_NOT_CONFIGURED: 'No se ha configurado la bandeja personal del destinatario seleccionado.',
-      OFFICIAL_RECIPIENT_INBOX_READ_REQUIRED: 'Alfresco no confirma que el destinatario pueda leer su bandeja personal.',
-      OFFICIAL_RECIPIENT_MODEL_REQUIRED: 'El modelo existente gd:tramite/gd:asignaciones no está disponible para registrar la entrega.',
-      OFFICIAL_RECIPIENT_METADATA_UPDATE_FORBIDDEN: 'Alfresco no permite registrar los datos de entrega en el documento emitido.',
-      OFFICIAL_RECIPIENT_METADATA_VERIFY_FAILED: 'No se pudo verificar la persistencia de los destinatarios en Alfresco.',
-      OFFICIAL_RECIPIENT_METADATA_CONFLICT: 'Los metadatos de destinatario ya existen con otros datos. Se requiere revisión antes de reintentar.',
-      OFFICIAL_RECIPIENT_METADATA_SIZE_LIMIT: 'El registro documental alcanzó el límite de tamaño permitido.',
-      OFFICIAL_DELIVERY_MODE_MISMATCH: 'La modalidad de emisión no coincide con las dependencias verificadas.',
       OFFICIAL_RECIPIENT_READ_CONFIGURATION_REQUIRED: 'La configuracion documental no permite compartir este PDF sin cambiar permisos. No se ha emitido.',
       OFFICIAL_RECIPIENT_NODE_READ_REQUIRED: 'El PDF ya está registrado en Emitidos. Falta autorizar la lectura del destinatario sobre ese nodo; conserva el UUID y la misma clave para conciliar, sin volver a emitir.',
       OFFICIAL_NUMBER_RECONCILIATION_REQUIRED: 'Existen documentos incompatibles pendientes de conciliacion administrativa.',
@@ -761,13 +766,30 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
       DOCUMENT_ISSUER_CODE_CONFLICT: 'El código documental configurado es incompatible o está duplicado. Requiere revisión institucional.',
       DOCUMENT_DISTRIBUTION_AUTHORITY_PENDING: 'La distribución de documentos de Jefatura o Especialista requiere un circuito autorizado. Puedes emitir sin destinatario.',
     }
-    const error = new Error(messages[body.error] || body.error || 'No se pudo confirmar la emision oficial.')
+    const message = body.alfrescoError || messages[body.error] || body.error || 'No se pudo confirmar la emision oficial.'
+    const error = new Error(body.numberingCleanupPending ? message + ' La intención de numeración requiere revisión.' : message)
     error.uncertain = body.uncertain === true
     error.emittedNodeId = body.emittedNodeId || ''
     throw error
   }
-  if (!body.officialEmission || !body.emittedEntry?.id || (body.distributed === false ? body.receivedEntry !== null || Boolean(fields.recipientDependency) : body.receivedEntry?.id !== body.emittedEntry.id)) {
+  const pending = body.emissionConfirmed === true && body.distributionPending === true
+  if (!body.officialEmission || !body.emittedEntry?.id || (body.distributed === false ? body.receivedEntry !== null || Boolean(fields.recipientDependency) && !pending : body.receivedEntry?.id !== body.emittedEntry.id)) {
     const error = new Error('No se pudo verificar el resultado de la emision. Conserva la misma clave para conciliar.'); error.uncertain = true; throw error
+  }
+  return body
+}
+
+export async function retryOfficialDistribution(nodeId, requestKey, csrfToken) {
+  const response = await apiFetch('/api/documents/official-emissions', {
+    method: 'POST', credentials: 'include',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+    body: JSON.stringify({ nodeId, requestKey }),
+  })
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(body.alfrescoError || body.error || 'No se pudo confirmar la distribución.')
+  if (body.emissionConfirmed !== true || body.emittedEntry?.id !== nodeId ||
+      (body.distributed ? body.receivedEntry?.id !== nodeId : body.distributionPending !== true)) {
+    throw new Error('No se pudo confirmar la distribución.')
   }
   return body
 }

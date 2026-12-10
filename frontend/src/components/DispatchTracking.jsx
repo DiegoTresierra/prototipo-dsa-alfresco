@@ -17,6 +17,7 @@ function AssignmentTable({ rows, openDocument, showAssignmentMetadata = false })
         <th scope="col">Responsable</th>
         <th scope="col">Estado del encargo</th>
         <th scope="col">Fecha del despacho</th>
+        {showAssignmentMetadata && <th scope="col">Registro de atención</th>}
         {showAssignmentMetadata && <><th scope="col">Fecha de asignación individual</th><th scope="col">Prioridad del encargo</th></>}
         <th scope="col">Fecha límite</th>
         <th scope="col">Plazo</th>
@@ -27,6 +28,7 @@ function AssignmentTable({ rows, openDocument, showAssignmentMetadata = false })
         <td>{row.responsible}</td>
         <td><span className="status-label">{row.status}</span></td>
         <td>{formatDocumentDate(row.date)}</td>
+        {showAssignmentMetadata && <td>{row.assignment.status === 'ATENDIDO' ? <>{formatDocumentDate(row.assignment.attendedAt)}{row.assignment.attendedByUserId && <> · {row.assignment.attendedByUserId}</>}</> : '—'}</td>}
         {showAssignmentMetadata && <><td>{formatDocumentDate(row.assignedAt)}</td><td>{row.priority || 'No registrada'}</td></>}
         <DeliveryDeadlineCells assignment={row.assignment} now={now} />
       </tr>)}</tbody>
@@ -37,7 +39,9 @@ function AssignmentTable({ rows, openDocument, showAssignmentMetadata = false })
 export function DispatchAssignmentDetails({ rows }) {
   const active = rows.filter((row) => row.active)
   const history = rows.filter((row) => !row.active)
+  const attended = history.filter(row => row.assignment.status === 'ATENDIDO').length
   return <section className="dispatch-summary" aria-label="Detalle de encargos">
+    <p>Pendientes {active.length} · Atendidos {attended} · Encargos visibles {rows.length}</p>
     <h3>Encargos activos</h3>
     {active.length ? <AssignmentTable rows={active} showAssignmentMetadata /> : <p>No hay encargos activos.</p>}
     <h3>Historial de encargos</h3>

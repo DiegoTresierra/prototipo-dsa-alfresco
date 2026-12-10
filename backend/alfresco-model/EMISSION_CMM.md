@@ -4,6 +4,7 @@
 
 - [gd-identificacion-emission.cmm.json](gd-identificacion-emission.cmm.json): propiedades aditivas del aspecto existente gd:identificacion.
 - [gd-tramite-dispatch.cmm.json](gd-tramite-dispatch.cmm.json): asignaciones y proyecciones de gd:tramite.
+- [gd-document-types.json](gd-document-types.json): catálogo inicial aprobado para la propiedad existente gd:tipoDocumental.
 
 Son entradas de scripts y pruebas; no reemplazan el modelo completo ni prueban por sí solas que un entorno esté desplegado. No cambiar nombres técnicos para anonimizar evidencias.
 
@@ -42,3 +43,7 @@ Antes de un despliegue autorizado, obtener y respaldar íntegramente modelo/aspe
 El helper de despacho tiene una opción de aplicación separada; no equivale a autorización para usarla. El contrato de emisión se despliega manualmente bajo aprobación independiente. Verificar de nuevo CMM/runtime por GET después.
 
 Modelo compatible no significa permisos efectivos, conciliación aprobada ni emisión habilitada. Véanse [emisión](../OFFICIAL_EMISSION_INTEGRATION.md) y [operación](../ALFRESCO_DISPATCH_PILOT.md).
+
+El catálogo de tipos se aplica de forma independiente con `node backend/scripts/prepare-document-type-catalog.mjs --apply`. El modo sin `--apply` es GET-only. La restricción LIST almacena los códigos canónicos como valores de texto; las etiquetas de presentación se mantienen en el backend. La operación conserva la definición existente de `gd:tipoDocumental` y el resto de propiedades de `gd:clasificacion`; no crea aspectos, carpetas ni copias de seguridad. `--apply` solo funciona con `ALFRESCO_MODEL_AUTHORIZATION` configurada localmente por un administrador CMM ya autorizado y valida el resultado CMM/runtime por GET. Nunca utilizar la cuenta de distribución como sustituto de administración.
+
+`ALFRESCO_MODEL_AUTHORIZATION` es el valor completo del header HTTP `Authorization`: `Basic <base64(utf8(username:password))>` o `Bearer <access-token>`. El aplicador verifica por GET `/people/-me-` que la identidad está activa y tiene `capabilities.isAdmin=true` antes de enviar el único PUT. Mantener el valor privado en `backend/.env.local`; no reutilizar ni reemplazar las identidades de distribución y jerarquía.

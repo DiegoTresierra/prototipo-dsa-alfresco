@@ -14,6 +14,14 @@ test('HTTP attention, existing institutional emission, verified response relatio
   const { config } = await import('./config.js')
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'attention-http-'))
   Object.assign(config, f.settings, { port: 0, sessionSecret: 'attention-test-only' })
+
+  // Esta prueba utiliza documentos existentes: no necesita emitir otros.
+  // Evita heredar la emisión habilitada en .env.local.
+  config.officialEmission = {
+    ...config.officialEmission,
+    writesEnabled: false,
+  }
+
   config.dispatchPilot.leasePath = path.join(temporary, 'pilot.lock')
   const originalFetch = globalThis.fetch
   const actors = new Map()
@@ -43,7 +51,7 @@ test('HTTP attention, existing institutional emission, verified response relatio
   const emptyProposals = await fetch(proposalUrl, { headers: director })
   assert.equal(emptyProposals.status, 200)
   assert.equal(emptyProposals.headers.get('cache-control'), 'no-store')
-  assert.deepEqual(await emptyProposals.json(), { proposals: [], persistence: 'alfresco', writesEnabled: false })
+  assert.deepEqual(await emptyProposals.json(), { proposals: [], persistence: 'alfresco', writesEnabled: false, officialEmissionEnabled: false })
   assert.equal((await fetch(base + `/api/documents/proposal-version-content?documentId=${originalId}&processId=forged&versionId=1.0`, { headers: director })).status, 403)
   f.state.denyActor = true
   assert.equal((await fetch(proposalUrl, { headers: director })).status, 403)

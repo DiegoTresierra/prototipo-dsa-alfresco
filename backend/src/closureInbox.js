@@ -8,7 +8,7 @@ export function closureCategory(result) {
   if (result.closed === true && r?.schemaVersion === 2 && r.executionMode === 'ALFRESCO' && r.documentId === result.evaluation?.documentId &&
       r.dependency === result.evaluation?.scope?.dependency && r.at === result.closedAt && r.actorUserId === result.closedBy &&
       r.processId === result.closureProcessId && r.operationId && !result.uncertain && !result.evaluationFailed) return 'CERRADAS'
-  if (!result.closed && !result.uncertain && !result.pendingOperation && !result.evaluationFailed &&
+  if (!result.closed && !result.uncertain && !result.placementBlockReason && !result.pendingOperation && !['PREPARED', 'UNCERTAIN', 'ABORTED'].includes(result.closureOperationState) && !result.evaluationFailed &&
       result.evaluation?.preliminaryCompliance === 'MET' && !result.evaluation.blockingReasons.length &&
       result.evaluation.knowledgeSummary?.exclusivelyKnowledge === false) return 'APTAS'
   return 'PENDIENTES'
@@ -63,7 +63,7 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
         envelope.closureEvidence?.classifications?.some(c => c.dependency === dependency)
       // Unclassified received documents remain visible as indeterminate. Bare emitted
       // originals without an intervention are not candidates just because of their folder.
-      if (!own && !memberOf.has(folders.porAtender) && !memberOf.has(folders.porConocimiento)) continue
+      if (!own && !memberOf.has(folders.porAtender) && !memberOf.has(folders.porConocimiento) && !memberOf.has(folders.cerrados)) continue
       result = await evaluate(id, session)
       // The list metadata and the protected evaluation must describe the same
       // snapshot. A successful evaluation cannot certify older responsibilities.
@@ -74,7 +74,10 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
         closed: false, canClose: false, writesEnabled: false, evaluationFailed: true }
     }
     const value = result.evaluation
-    documents.push({ ...node, closure: { ...result, category: closureCategory(result), key: `${id}:${dependency}`, dependency,
+    // Expose the evaluated summary without the raw envelope or other actors' intent payloads.
+    const properties = { ...node.properties }
+    delete properties['gd:asignaciones']
+    documents.push({ ...node, properties, closure: { ...result, category: closureCategory(result), key: `${id}:${dependency}`, dependency,
       responsibleUserIds: (() => { try { return [...new Set(parseAssignments(node.properties?.['gd:asignaciones'], id).dispatches
         .flatMap(d => d.recipients).filter(a => a.dependency === dependency).map(a => a.userId))] } catch { return [] } })(),
       // This metadata snapshot is for display only; actions must obtain a fresh evaluation.

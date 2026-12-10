@@ -1,7 +1,6 @@
 import { applyReviewEvent } from './responseReview.js'
 
-// No production enable flag exists. The REST adapter remains quarantined to
-// fixture transports; the pure simulation engine also covers future decisions.
+// The pure evaluator and the REST adapters share the review state machine.
 export function createResponseProposalOperations({ withDocument, simulationAdapter, alfrescoAdapter, decisionService, emissionService } = {}) {
   async function execute(process, event, authority) {
     if (!simulationAdapter || simulationAdapter.simulationOnly !== true || !withDocument) {

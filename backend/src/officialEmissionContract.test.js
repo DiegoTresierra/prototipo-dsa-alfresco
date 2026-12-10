@@ -4,9 +4,9 @@ import { assertEmissionModel, encodeEmissionMetadata, decodeEmissionMetadata, pr
 import { createInstitutionalEmissionReader, createAlfrescoNumberedIssuer } from './alfrescoNumbering.js'
 import { isForbiddenRetentionMutation } from './emittedRetentionPolicy.js'
 
-const record = { documentId: 'pdf', documentCode: 'DTI-UNIT', cycle: 2026, number: 12, actorId: 'issuer', requestKey: 'request', payloadHash: 'a'.repeat(64) }
+const record = { documentId: 'pdf', documentCode: 'DTI-UNIT', documentType: 'Oficio', cycle: 2026, number: 12, actorId: 'issuer', requestKey: 'request', payloadHash: 'a'.repeat(64) }
 const node = (value) => ({ id: value.documentId, nodeType: 'cm:content', isFile: true, content: { mimeType: 'application/pdf' }, properties: {
-  ...encodeEmissionMetadata(value), 'gd:estado': 'ANULADO',
+  ...encodeEmissionMetadata(value), 'gd:tipoDocumental': value.documentType, 'gd:estado': 'ANULADO',
 } })
 const modelProperties = Object.fromEntries(Object.entries(proposedEmissionProperties).map(([key, id]) => [id, {
   dataType: key === 'cycle' ? 'd:int' : 'd:text', multiValued: false,
@@ -80,13 +80,16 @@ test('full reader/issuer path computes numeric maximum from text gd:numero and s
       return emitted
     },
   })
-  assert.equal((await issue({ documentCode: record.documentCode, requestKey: 'new', now: new Date('2026-11-18T12:00:00Z') })).number, 11)
+  assert.equal((await issue({ documentCode: record.documentCode, documentType: record.documentType, requestKey: 'new',
+    now: new Date('2026-11-18T12:00:00Z') })).number, 11)
 })
 
 test('known other code/cycle records cannot block a valid sequence; unclassified or same-scope invalid records do', async () => {
   const documents = [node(record),
-    { ...node({ ...record, documentId: 'other-code', documentCode: 'DTI-OTHER' }), properties: { 'gd:codigoDocumental': 'DTI-OTHER', 'gd:cicloDocumental': 2026, 'gd:numero': 'LEGACY' } },
-    { ...node({ ...record, documentId: 'other-cycle' }), properties: { 'gd:codigoDocumental': record.documentCode, 'gd:cicloDocumental': 2025, 'gd:numero': 'LEGACY' } }]
+    { ...node({ ...record, documentId: 'other-code', documentCode: 'DTI-OTHER' }), properties: {
+      'gd:tipoDocumental': record.documentType, 'gd:codigoDocumental': 'DTI-OTHER', 'gd:cicloDocumental': 2026, 'gd:numero': 'LEGACY' } },
+    { ...node({ ...record, documentId: 'other-cycle' }), properties: {
+      'gd:tipoDocumental': record.documentType, 'gd:codigoDocumental': record.documentCode, 'gd:cicloDocumental': 2025, 'gd:numero': 'LEGACY' } }]
   const reader = createInstitutionalEmissionReader({ folderId: 'emitted', modelProperties, get: async (path) => {
     if (path.includes('/children?')) return { list: { entries: documents.map((n) => ({ entry: { id: n.id, association: { assocType: 'cm:contains' } } })),
       pagination: { totalItems: documents.length, skipCount: 0, count: documents.length, hasMoreItems: false } } }

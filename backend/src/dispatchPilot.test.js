@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { pilotAcknowledgements, validatePilotEnvironment } from './dispatchPilot.js'
+import { acquirePilotLease, pilotAcknowledgements, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
 import { dispatchPilotSettings } from './config.js'
+import os from 'node:os'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 
 const devTarget = 'https://dev.invalid'
 const preprodTarget = 'https://preprod.invalid'
@@ -84,5 +87,74 @@ test('insecure URLs and accidental target changes are rejected before any lease 
     config.alfrescoTarget = target
     config.dispatchPilot.environments.dev.expectedTarget = target
     assert.throws(() => validatePilotEnvironment(config), /DISPATCH_PILOT_ENVIRONMENT_REQUIRED/)
+  }
+})
+
+test('institutional destination is explicit and cannot resolve to the configured DEV origin', () => {
+  const config = settings()
+  config.alfrescoTarget = 'https://institutional.invalid'
+  Object.assign(config.dispatchPilot, { environment: 'institutional', writeProfile: 'institutional',
+    externalWritersFenced: true, leasePath: process.cwd() + '/institutional-fixture.lock' })
+  config.dispatchPilot.environments.institutional = {
+    enabled: true, expectedTarget: config.alfrescoTarget, acknowledgement: pilotAcknowledgements.institutional,
+  }
+  assert.equal(validatePilotEnvironment(config).environment, 'institutional')
+  config.alfrescoTarget = devTarget
+  config.dispatchPilot.environments.institutional.expectedTarget = devTarget
+  assert.throws(() => validatePilotEnvironment(config), /DISPATCH_PILOT_ENVIRONMENT_REQUIRED/)
+})
+
+test('DEV acceptance requires its exact mapped folders, active expiry and scoped profile', () => {
+  const folderIds = Array.from({ length: 5 }, (_, index) =>
+    `20000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`)
+  const config = {
+    alfrescoTarget: devTarget,
+    officeInboxNodeIds: {
+      DSA: { porAtender: folderIds[0], emitidos: folderIds[1] },
+      DTI: { porAtender: folderIds[2] },
+    },
+    proposalFolderNodeIds: { DSA: folderIds[3] },
+    officialEmission: { draftFolders: { DSA: folderIds[4] } },
+    documentClosure: { independentFolderId: '' },
+    documentWriteAcceptance: {
+      expiry: Date.now() + 60_000,
+      folderIds: new Set(folderIds),
+      readOnlyDocumentIds: new Set(['20000000-0000-4000-8000-000000000006']),
+    },
+    dispatchPilot: {
+      writesEnabled: true,
+      environment: 'dev',
+      writeProfile: 'dev-acceptance',
+      externalWritersFenced: false,
+      leasePath: 'C:\\institutional\\acceptance.lock',
+      environments: {
+        dev: { enabled: true, acknowledgement: pilotAcknowledgements.dev, expectedTarget: devTarget },
+        preprod: { enabled: false, acknowledgement: '', expectedTarget: '' },
+      },
+    },
+  }
+  const scope = validatePilotEnvironment(config)
+  assert.equal(scope.environment, 'dev')
+  assert.equal(scope.writerScope.globallyFenced, false)
+
+  config.officeInboxNodeIds.DTI.emitidos = '20000000-0000-4000-8000-000000000006'
+  assert.throws(() => validatePilotEnvironment(config), /DOCUMENT_DEV_ACCEPTANCE_PREFLIGHT_REQUIRED/)
+  delete config.officeInboxNodeIds.DTI.emitidos
+  config.dispatchPilot.writeProfile = 'institutional'
+  config.dispatchPilot.externalWritersFenced = true
+  assert.throws(() => validatePilotEnvironment(config), /DOCUMENT_DEV_ACCEPTANCE_PROFILE_REQUIRED/)
+})
+
+test('closure can acquire the shared document lease with dispatch independently disabled', () => {
+  const config = settings()
+  config.dispatchPersistence = 'alfresco'
+  config.dispatchPilot.writesEnabled = false
+  config.dispatchPilot.leasePath = path.join(os.tmpdir(), `closure-writer-${randomUUID()}.lock`)
+  config.documentClosure = { writesEnabled: true }
+  const release = acquirePilotLease(config)
+  try {
+    assert.equal(pilotLeaseIsHeld(config), true)
+  } finally {
+    release()
   }
 })

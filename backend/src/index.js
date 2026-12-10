@@ -3,31 +3,39 @@ import { acquireHierarchyPilotLease, hierarchyPilotConfigurationReady, hierarchy
 import { createInstitutionalHierarchyProvider, readPendingHierarchyOperations } from './institutionalHierarchyProvider.js'
 import express from 'express'
 import { assertTrialInput, documentTrialHttpGate, documentTrialTransport, trialActorAllowed, trialRecipientAllowed } from './documentWriteTrial.js'
+import { installResponseProposalWrites } from './responseProposalRoutes.js'
+import { installApprovedResponseEmissionRoutes } from './approvedResponseEmissionRoutes.js'
+import { canWriteResponseProposals } from './proposalWritePolicy.js'
 import { createResponseProposalReader } from './responseProposalReader.js'
+import { createAlfrescoProposalAdapter } from './alfrescoProposalAdapter.js'
+import { createApprovedResponseEmission } from './approvedResponseEmission.js'
 import { getDistributionAuthorization, invalidateDistributionAuthorization } from './distributionService.js'
 import crypto from 'node:crypto'
 import * as cookie from 'cookie'
 import { Issuer, generators } from 'openid-client'
 import { Buffer } from 'node:buffer'
 import { config } from './config.js'
-import { authenticateBasic, authenticateBearer, buildAlfrescoUrl } from './alfrescoClient.js'
+import { authenticateBasic, authenticateBearer, buildAlfrescoUrl, getAlfrescoIdentity } from './alfrescoClient.js'
 import { createDispatchRepository } from './dispatchRepository.js'
-import { buildDirectorWorkload } from './directorWorkload.js'
-import { acquirePilotLease, pilotLeaseIsHeld } from './dispatchPilot.js'
-import { allowedRecipientRoles, canDispatch, dispatchIdentity, dispatchRequestMatches, parseDispatchRequest, requiresDispatchUnit, validateDispatchRequest } from './dispatchPolicy.js'
+import { annotateWorkloadClosures, buildDirectorWorkload } from './directorWorkload.js'
+import { acquirePilotLease, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
+import { continuousEmissionProfile, isBoundedWriteProfile, isEmissionCodeAllowed } from './documentWriteAcceptance.js'
+import { allowedRecipientRoles, canDispatch, dispatchDirectoryRoles, dispatchIdentity, dispatchRequestMatches, parseDispatchRequest, requiresDispatchUnit, validateDispatchRequest } from './dispatchPolicy.js'
 import { reserveDocumentNumber } from './numberingStore.js'
 import { isForbiddenRetentionMutation } from './emittedRetentionPolicy.js'
 import { createOidcTransaction, createSession, consumeOidcTransaction, deleteSession, getSession } from './sessionStore.js'
-import { resolveRole } from './roleResolver.js'
 import { loadDispatchDirectory, loadInstitutionalDirectory } from './dispatchDirectory.js'
 import { loadUnitDispatchDirectory, resolveManagedRecipients, resolveUnitDispatchRecipients } from './organizationalHierarchy.js'
 import { authorizeNodeRead, filterDocumentCollection, validateDocumentReadRequest } from './documentReadPolicy.js'
 import { canAttendSession, canIssueResponse, canLinkResponse, validateAttentionInput } from './attentionPolicy.js'
 import { isServiceIdentity, revalidateInstitutionalIdentity } from './institutionalIdentity.js'
+import { resolveDocumentIssuerWithService } from './documentIssuer.js'
 import { buildGenericPdfForm } from './pdfCreation.js'
 import { documentTypesForRole } from './documentTypeCatalog.js'
 import { genericActorGet, verifyGenericRecipient } from './genericCreation.js'
+import { createOfficialDrafts, officialDraftPolicy } from './officialDrafts.js'
 import { createOfficialEmissionService, hasInstitutionalRead } from './officialEmissionService.js'
+import { createSharedOfficialNumbering } from './sharedOfficialNumbering.js'
 import { listInstitutionalEmitted } from './emittedDocuments.js'
 import { createHierarchyDirectory } from './hierarchyDirectory.js'
 import { createHierarchyRepository } from './hierarchyRepository.js'
@@ -44,9 +52,9 @@ import { createResponseTimesAlfrescoRepository, responseTimesAlfrescoConfigurati
 import { acquireResponseTimesPilotLease, responseTimesPilotLeaseIsHeld, setResponseTimesPilotPendingOperation } from './responseTimesPilot.js'
 import { assertHierarchyReadConfiguration, createHierarchyReadService, hierarchyStorageMode, safeHierarchyReadError } from './hierarchyReadService.js'
 import { installClosureRoutes } from './closureRoutes.js'
-import { assertInterventionMutable } from './closedInterventionPolicy.js'
+import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
+import { independentClosureRepository } from './independentClosureRepository.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
-import { projectDispatchDeadlines } from './assignmentDeadline.js'
 import { listRecipientDependencies, readRecipientDirectory } from './recipientDirectory.js'
 import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession } from './adminGeneralAuthority.js'
 import { readAdminGeneralDirectory } from './adminGeneralDirectory.js'
@@ -92,7 +100,6 @@ const hierarchyHeadChangesAvailable = institutionalWriteReadiness('changeHeads')
 const hierarchySpecialistReassignmentsAvailable = institutionalWriteReadiness('reassignSpecialists') && config.hierarchyService.specialistReassignmentsEnabled === true
 const hierarchyAnyWritesAvailable = hierarchyUnitWritesAvailable || hierarchyUnitEditsAvailable || hierarchyHeadWritesAvailable || hierarchySpecialistWritesAvailable || hierarchyHeadChangesAvailable || hierarchySpecialistReassignmentsAvailable
 const hierarchyDirectory = createHierarchyDirectory(config)
-config.institutionalGroupReader = hierarchyDirectory.getConfiguredGroupsForPerson
 const hierarchyReadService = createHierarchyReadService({
   repository: createHierarchyRepository(config),
   directory: hierarchyDirectory,
@@ -173,19 +180,31 @@ const responseTimesService = createResponseTimesService({
   persistenceConfigurationInvalid: responseTimesPersistenceConfigured && !responseTimesAlfrescoReady,
   onPendingOperation: (operation) => setResponseTimesPilotPendingOperation(config, operation),
 })
-const officialEmissionService = createOfficialEmissionService(config, undefined, undefined, {
-  readRecipientDirectory: async (session, dependency) => {
-    const dependencyCatalog = await hierarchyDirectory.listDependencyCatalog()
-    return readRecipientDirectory({ dependency, session, settings: config, hierarchyReadService, directory: hierarchyDirectory, dependencyCatalog })
-  },
-})
-process.once('exit', officialEmissionService.release)
+const continuous = config.dispatchPilot.writeProfile === continuousEmissionProfile
+let releasePilotLease = () => {}
+try { releasePilotLease = acquirePilotLease(config) } catch (error) {
+  if (!continuous) throw error
+  console.warn('[dispatch-pilot] workflow writes unavailable', { code: error.message })
+}
+process.once('exit', releasePilotLease)
+let sharedCoordinator
+if (continuous && (config.officialEmission.writesEnabled || pilotLeaseIsHeld(config))) {
+  if (config.officialEmission.writesEnabled) validatePilotEnvironment(config, 'emit')
+  sharedCoordinator = createSharedOfficialNumbering(config.alfrescoTarget, config.officialEmission.sharedDatabase)
+}
 const dispatchRepository = createDispatchRepository(config, undefined, {
   readResponseTimes: (dependency) => responseTimesService.read(dependency),
   trialTransport,
+  coordinateDocument: sharedCoordinator && ((id, operation) => sharedCoordinator.withClaim('document', id.toLowerCase(), operation)),
 })
-const releasePilotLease = acquirePilotLease(config)
-process.once('exit', releasePilotLease)
+const officialEmissionService = createOfficialEmissionService(config, undefined, undefined, dispatchRepository.withDocument, sharedCoordinator)
+process.once('exit', officialEmissionService.release)
+const officialDrafts = createOfficialDrafts(config, undefined, dispatchRepository.withDocument)
+function draftCapability(session) {
+  if (!canAttendSession(session)) return false
+  try { officialDraftPolicy(config, session.dependency) } catch { return false }
+  return true
+}
 const { createDispatch, findAttentionAssignment, findDispatch } = dispatchRepository
 function createReadContext(session) {
   let pending
@@ -239,17 +258,58 @@ function sessionIdFromRequest(request) {
   return id
 }
 
-function publicSession(session) {
+function isolatedDraftWriteAvailable(operation, session) {
+  if (operation === 'formalize' && officialEmissionService.status().shared) {
+    return !trial && draftCapability(session)
+  }
+  if (trial || !draftCapability(session) || !pilotLeaseIsHeld(config)) return false
+  if (operation === 'formalize' && !pilotLeaseIsHeld({ dispatchPilot: config.officialEmission })) return false
+  try { validatePilotEnvironment(config, operation); return true } catch { return false }
+}
+
+function directorDeliveryRetryAvailable(session) {
+  if (!config.directorDeliveryRetryWritesEnabled || !pilotLeaseIsHeld(config) ||
+      session.authorizationStatus !== 'active' || session.functionalRole !== 'direccion' ||
+      !session.capabilities?.includes('documents:write')) return false
+  try { validatePilotEnvironment(config, 'deliveryRetry'); return true } catch { return false }
+}
+
+async function sessionDocumentIssuer(session) {
+  if (!session || session.authorizationStatus !== 'active' ||
+      !['direccion', 'jefe-unidad', 'especialista'].includes(session.functionalRole)) return null
+  try {
+    const identity = await revalidateInstitutionalIdentity(config, session)
+    return await resolveDocumentIssuerWithService(config, identity)
+  } catch (error) {
+    return { error: /^[A-Z_]+$/.test(error.message) ? error.message : 'DOCUMENT_ISSUER_DIRECTORY_UNAVAILABLE' }
+  }
+}
+
+function officialEmissionScopeAllows(session, issuer) {
+  if (issuer?.code && !['dev-acceptance', continuousEmissionProfile].includes(config.dispatchPilot.writeProfile)) return true
+  return issuer?.code ? isEmissionCodeAllowed(config.documentWriteAcceptance, session.dependency, issuer.code) : false
+}
+
+function publicSession(session, issuer) {
   const holdsWriterLease = pilotLeaseIsHeld(config)
-  const dispatchWritesEnabled = config.dispatchPilot.writesEnabled === true && holdsWriterLease && trialActorAllowed(trial, 'dispatch', session)
+  const dispatchWritesEnabled = config.dispatchPilot.writesEnabled === true && holdsWriterLease &&
+    canDispatch(session) && trialActorAllowed(trial, 'dispatch', session)
   const attentionWritesEnabled = config.dispatchPilot.attentionWritesEnabled === true && holdsWriterLease && trialActorAllowed(trial, 'attend', session)
-  const officialWritesAvailable = officialEmissionService.status().enabled && pilotLeaseIsHeld({ dispatchPilot: config.officialEmission })
+  const officialWritesAvailable =
+    officialEmissionService.status().enabled &&
+    (officialEmissionService.status().shared || pilotLeaseIsHeld({ dispatchPilot: config.officialEmission })) &&
+    officialEmissionScopeAllows(session, issuer) &&
+    (
+      !isBoundedWriteProfile(config.dispatchPilot.writeProfile) ||
+      !config.officialEmission.draftFolders?.[session.dependency] ||
+      config.officialEmission.directWritesEnabled === true
+    )
   return {
     authenticated: true,
     provider: session.provider,
     user: session.user,
     alfresco: session.alfresco,
-    groups: session.roleId === 'admin-general' ? [] : session.groups,
+    groups: session.groups,
     dependency: session.dependency,
     unit: session.unit,
     userInboxNodeId: session.userInboxNodeId,
@@ -259,23 +319,36 @@ function publicSession(session) {
     authorizationStatus: session.authorizationStatus,
     capabilities: session.capabilities,
     dispatchWritesEnabled,
+    dispatchDirectoryReadEnabled: dispatchDirectoryRoles(session).length > 0,
     attentionWritesEnabled,
+    genericCreationAvailable: !trial && session.authorizationStatus === 'active' &&
+      session.capabilities?.includes('documents:write') === true && Object.values(config.userInboxNodeIds).some(inboxAllowsGenericCreation),
+    directorDeliveryRetryAvailable: directorDeliveryRetryAvailable(session),
     documentWriteTrialActive: Boolean(trial),
     ...(trial && (dispatchWritesEnabled || attentionWritesEnabled) ? { writeTrialDocumentId: trial.documentId } : {}),
     officialWritesEnabled: officialWritesAvailable,
-    distributionDependencies: session.roleId === 'admin-general' ? [] : Object.keys(config.groupMappings.dependencies || {}).filter(key =>
+    officialDraftsAvailable: draftCapability(session),
+    officialDraftWritesEnabled: isolatedDraftWriteAvailable('draft', session),
+    officialFormalizationEnabled: isolatedDraftWriteAvailable('formalize', session) && Boolean(issuer?.code),
+    distributionDependencies: Object.keys(config.groupMappings.dependencies || {}).filter(key =>
       ['DTI', 'DSA'].includes(key) && key !== session.dependency && config.officeGroupIds[key] &&
       config.officeInboxNodeIds[key]?.porAtender),
-    institutionalDocumentCode: session.functionalRole === 'direccion' && session.authorizationStatus === 'active' ? session.dependency : '',
+    institutionalDocumentCode: issuer?.code || '',
+    documentIssuerError: issuer?.error || '',
     unitVerified: false,
     dispatchRecipientRoles: allowedRecipientRoles(session),
     canReviewOwnAttention: canAttendSession(session),
     canAttendAssignments: attentionWritesEnabled && canAttendSession(session),
     canIssueInstitutionalResponse: officialWritesAvailable && canIssueResponse(session),
-    canLinkOfficialResponse: !trial && config.dispatchPilot.writesEnabled === true && holdsWriterLease && canLinkResponse(session),
+    canLinkOfficialResponse: !trial && responseLinkEnabled() && holdsWriterLease && canLinkResponse(session),
     csrfToken: session.csrfToken,
     expiresAt: session.expiresAt,
   }
+}
+function approvedResponseEmissionAvailable(session, issuer) {
+  return session.authorizationStatus === 'active' && session.capabilities?.includes('documents:write') &&
+    session.functionalRole === 'direccion' && canIssueResponse(session) &&
+    publicSession(session, issuer).officialWritesEnabled && canWriteResponseProposals(config, session)
 }
 
 async function getKeycloakClient() {
@@ -295,8 +368,8 @@ async function createAlfrescoSession(provider, authentication, user) {
     throw Object.assign(new Error('INSTITUTIONAL_IDENTITY_REJECTED'), { status: 403, category: 'authorization' })
   }
   const role = await resolveAuthenticatedApplicationRole(config, authentication.identity, authentication.groups)
-  const adminGeneral = role.roleId === 'admin-general'
   const userId = authentication.identity.id
+  const isAdminGeneral = role.roleId === 'admin-general'
   return createSession({
     provider,
     user,
@@ -309,13 +382,22 @@ async function createAlfrescoSession(provider, authentication, user) {
     authorizationStatus: role.authorizationStatus,
     unit: null,
     userInboxNodeId: config.userInboxNodeIds?.[userId] || '',
-    capabilities: adminGeneral ? ['admin:general'] : role.roleId ? ['documents:read', 'documents:write'] : [],
+    capabilities: isAdminGeneral ? ['admin:general'] : role.roleId ? ['documents:read', 'documents:write'] : [],
     authorization: authentication.authorization,
     ticket: authentication.ticket,
     accessToken: authentication.accessToken,
     refreshToken: authentication.refreshToken,
     tokenExpiresAt: authentication.tokenExpiresAt,
   })
+}
+
+async function getConfiguredRecipients(_session, { requireInbox = true } = {}) {
+  const { recipients } = await loadInstitutionalDirectory(config)
+  return recipients.map((recipient) => {
+    const folderId = config.userInboxNodeIds?.[recipient.id]
+    return { ...recipient, inboxNodeId: inboxAllowsGenericCreation(folderId) ? folderId : '' }
+  })
+    .filter((recipient) => !requireInbox || recipient.inboxNodeId)
 }
 
 async function requireAdminGeneral(request, response, next) {
@@ -327,7 +409,7 @@ async function requireAdminGeneral(request, response, next) {
   }
 }
 
-function requireAdminGeneralWrite(request, response, next) {
+function requireAdminGeneralWrite(_request, response, next) {
   if (!adminGeneralWriteReady(config)) return response.status(503).json({ error: 'ADMIN_GENERAL_WRITES_NOT_READY' })
   return next()
 }
@@ -335,12 +417,6 @@ function requireAdminGeneralWrite(request, response, next) {
 function adminGeneralServiceFor(request) {
   return createAdminGeneralService({ settings: config, authorization: request.session.authorization,
     writesReady: adminGeneralWriteReady(config) })
-}
-
-async function getConfiguredRecipients(_session, { requireInbox = true } = {}) {
-  const { recipients } = await loadInstitutionalDirectory(config)
-  return recipients.map((recipient) => ({ ...recipient, inboxNodeId: config.userInboxNodeIds?.[recipient.id] || '' }))
-    .filter((recipient) => !requireInbox || recipient.inboxNodeId)
 }
 
 async function loadRecipientDependencyCatalog() {
@@ -351,14 +427,17 @@ async function loadRecipientDependencyCatalog() {
   const byCode = new Map(configured.map(office => [String(office.id).toUpperCase(), office]))
   for (const office of persisted) {
     const code = office.codigoOficina.toUpperCase()
-    const dependencyGroups = config.groupMappings.dependencies?.[code]
-    const mappedGroups = (Array.isArray(dependencyGroups) ? dependencyGroups : [dependencyGroups]).filter(Boolean)
-    const groupStillMatches = mappedGroups.includes(office.grupoOficina) && config.officeGroupIds?.[code] === office.grupoOficina
-    if (!groupStillMatches) continue
+    const configuredGroup = config.groupMappings.dependencies?.[code]
+    const groups = (Array.isArray(configuredGroup) ? configuredGroup : [configuredGroup]).filter(Boolean)
+    if (!groups.includes(office.grupoOficina) || config.officeGroupIds?.[code] !== office.grupoOficina) continue
     byCode.set(code, { id: code, acronym: office.siglaOficina, name: office.nombreOficina,
       description: office.descripcionOficina || '', officeActive: office.oficinaActiva })
   }
   return [...byCode.values()]
+}
+
+function inboxAllowsGenericCreation(folderId) {
+  return Boolean(folderId && (!continuous || config.documentWriteAcceptance?.folderIds.has(folderId)))
 }
 
 function sessionFromRequest(request) {
@@ -445,7 +524,7 @@ app.get('/api/auth/callback', async (request, response) => {
     })
     const user = await client.userinfo(tokens.access_token)
     const authentication = config.ssoAuthMode === 'bearer'
-      ? await authenticateBearer(config.alfrescoTarget, tokens.access_token, config.institutionalGroupReader)
+      ? await authenticateBearer(config.alfrescoTarget, tokens.access_token)
       : null
     if (!authentication) return response.status(503).send('Alfresco SSO integration is not configured.')
     const session = await createAlfrescoSession('keycloak-oidc', {
@@ -469,7 +548,7 @@ app.post(['/api/auth/basic', '/api/auth/login'], async (request, response) => {
   if (!username || !password) return response.status(400).json({ error: 'CREDENTIALS_REQUIRED' })
   try {
     logAuthDiagnostic('basic-authentication', 'started')
-    const authentication = await authenticateBasic(config.alfrescoTarget, username, password, config.institutionalGroupReader)
+    const authentication = await authenticateBasic(config.alfrescoTarget, username, password)
     logAuthDiagnostic('basic-authentication', 'alfresco-identity-verified')
     const session = await createAlfrescoSession('alfresco-basic', authentication, {
       id: authentication.identity.id,
@@ -479,7 +558,7 @@ app.post(['/api/auth/basic', '/api/auth/login'], async (request, response) => {
     logAuthDiagnostic('basic-authentication', 'session-created')
     setCookie(response, SESSION_COOKIE, signedSessionId(session.id), cookieOptions())
     logAuthDiagnostic('basic-authentication', 'cookie-created')
-    return response.json(publicSession(session))
+    return response.json(publicSession(session, await sessionDocumentIssuer(session)))
   } catch (error) {
     logAuthDiagnostic('basic-authentication', `failed-${error.category || 'internal'}`)
     if (error.category === 'authorization' && error.status === 401) {
@@ -495,10 +574,85 @@ app.post(['/api/auth/basic', '/api/auth/login'], async (request, response) => {
   }
 })
 
-app.get('/api/auth/me', (request, response) => {
+app.get('/api/auth/me', async (request, response) => {
   const session = sessionFromRequest(request)
   if (!session) return response.status(401).json({ authenticated: false })
-  return response.json(publicSession(session))
+  return response.json(publicSession(session, await sessionDocumentIssuer(session)))
+})
+
+app.get('/api/document-types', requireSession, requireInstitutionalIdentity, async (request, response) => {
+  try {
+
+const result = await fetch(
+  config.alfrescoTarget + '/alfresco/api/-default-/private/alfresco/versions/1/cmm/gd_uac/aspects/clasificacion',
+  {
+    method: 'GET',
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Basic ${Buffer.from(
+        `${config.distributionService.username}:${config.distributionService.password}`
+      ).toString('base64')}`,
+    },
+  }
+)
+
+if (!result.ok) {
+  return response.status(503).json({ error: 'DOCUMENT_TYPE_MODEL_REQUIRED' })
+}
+
+const aspect = (await result.json()).entry
+const properties = aspect?.properties?.filter(
+  property => property.name === 'tipoDocumental'
+)
+
+if (properties?.length !== 1) {
+  return response.status(503).json({ error: 'DOCUMENT_TYPE_MODEL_REQUIRED' })
+}
+
+const model = {
+  properties: { 'gd:tipoDocumental': properties[0] },
+}
+
+return response.json({
+  documentTypes: documentTypesForRole(model, request.institutionalIdentity),
+})
+
+  } catch (error) {
+    const code = error.message.startsWith('DOCUMENT_TYPE_') ? error.message : 'DOCUMENT_TYPE_CATALOG_UNAVAILABLE'
+    return response.status(error.status || 503).json({ error: code })
+  }
+})
+
+app.get('/api/directory/recipients', requireSession, requireInstitutionalIdentity, async (request, response) => {
+  if (request.session.authorizationStatus !== 'active') return response.status(403).json({ error: 'ROLE_NOT_CONFIGURED' })
+  if (!Object.keys(config.groupMappings.dependencies || {}).length || !Object.keys(config.groupMappings.functions || {}).length) {
+    return response.status(503).json({ error: 'GROUP_MAPPINGS_REQUIRED' })
+  }
+  try {
+    const recipients = await getConfiguredRecipients(request.session, { requireInbox: false })
+    return response.json({ recipients })
+  } catch {
+    return response.status(502).json({ error: 'RECIPIENT_DIRECTORY_UNAVAILABLE' })
+  }
+})
+
+app.get('/api/documents/recipient-directory', requireSession, requireInstitutionalIdentity, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try {
+    const dependencyCatalog = await loadRecipientDependencyCatalog()
+    const dependencies = listRecipientDependencies(request.session, config, dependencyCatalog)
+    const dependency = request.query.dependency
+    if (!dependency) return response.json({ source: 'institutional-configuration', dependencies })
+    const result = await readRecipientDirectory({ dependency, session: request.session, settings: config,
+      hierarchyReadService, directory: hierarchyDirectory, dependencyCatalog })
+    return response.json(result)
+  } catch (error) {
+    const status = error.status || 503
+    const known = ['RECIPIENT_DIRECTORY_FORBIDDEN', 'RECIPIENT_DEPENDENCY_NOT_ALLOWED'].includes(error.code)
+    return response.status(status).json({ error: known ? error.code : 'RECIPIENT_DIRECTORY_UNAVAILABLE' })
+  }
 })
 
 app.get('/api/admin/general/capabilities', requireSession, requireAdminGeneral, async (request, response) => {
@@ -536,9 +690,8 @@ app.post('/api/admin/general/offices', requireSession, requireCsrf, requireAdmin
 
 app.post('/api/admin/general/offices/link-existing', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
   response.set('Cache-Control', 'no-store')
-  try {
-    return response.json({ offices: await adminGeneralServiceFor(request).linkExistingOffices(request.session.alfresco.id, request.body?.codes) })
-  } catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_LINK_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+  try { return response.json({ offices: await adminGeneralServiceFor(request).linkExistingOffices(request.session.alfresco.id, request.body?.codes) }) }
+  catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_LINK_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
 })
 
 app.put('/api/admin/general/offices/:officeId', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
@@ -546,6 +699,15 @@ app.put('/api/admin/general/offices/:officeId', requireSession, requireCsrf, req
   try { return response.json({ office: await adminGeneralServiceFor(request).updateOffice(request.params.officeId, request.body, request.session.alfresco.id) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_UPDATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
 })
+
+const officeManagementPath = '/api/admin/general/offices/:code'
+function officeManagementResponse(handler) {
+  return async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    try { return response.json(await handler(adminGeneralServiceFor(request), request)) }
+    catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_MANAGEMENT_UNAVAILABLE' }) }
+  }
+}
 
 app.get('/api/admin/general/users', requireSession, requireAdminGeneral,
   officeManagementResponse((service, request) => service.listUsers(request.query, async () => {
@@ -562,26 +724,14 @@ app.post('/api/admin/general/users/local', requireSession, requireCsrf, requireA
   try {
     const result = await adminGeneralServiceFor(request).createLocalUser(request.body, request.session.alfresco.id)
     return response.status(result.result === 'COMPLETADA' ? 201 : 202).json(result)
-  } catch (error) {
-    return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_USER_OUTCOME_UNKNOWN' })
-  }
+  } catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_USER_OUTCOME_UNKNOWN' }) }
 })
-
-const officeManagementPath = '/api/admin/general/offices/:code'
-function officeManagementResponse(handler) {
-  return async (request, response) => {
-    response.set('Cache-Control', 'no-store')
-    try { return response.json(await handler(adminGeneralServiceFor(request), request)) }
-    catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_MANAGEMENT_UNAVAILABLE' }) }
-  }
-}
-
 app.get(officeManagementPath + '/members', requireSession, requireAdminGeneral,
   officeManagementResponse((service, request) => service.officeMembers(request.params.code, { summary: request.query.summary === 'true' })))
 app.get(officeManagementPath + '/candidates', requireSession, requireAdminGeneral,
-  officeManagementResponse(async (service, request) => ({ candidates: await service.participantCandidates(request.params.code, request.query.search) })))
+  officeManagementResponse((service, request) => service.participantCandidates(request.params.code, request.query.search)))
 app.post(officeManagementPath + '/members', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
-  officeManagementResponse(async (service, request) => ({ member: await service.addParticipant(request.params.code, request.body, request.session.alfresco.id) })))
+  officeManagementResponse((service, request) => service.addParticipant(request.params.code, request.body, request.session.alfresco.id)))
 app.get(officeManagementPath + '/removal-status', requireSession, requireAdminGeneral,
   officeManagementResponse((service, request) => service.officeRemovalStatus(request.params.code, request.query.userId,
     async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments)))
@@ -605,58 +755,16 @@ app.get(officeManagementPath + '/structure', requireSession, requireAdminGeneral
     ])
     return { units: units.units, assignments: assignments.assignments, directors: [] }
   }))
-
 app.get('/api/admin/general/directory', requireSession, requireAdminGeneral, async (request, response) => {
   response.set('Cache-Control', 'no-store')
-  if (Object.keys(request.query).some(key => key !== 'search') ||
-      typeof request.query.search === 'string' && request.query.search.length > 120) {
+  if (Object.keys(request.query).some(key => key !== 'search') || typeof request.query.search === 'string' && request.query.search.length > 120) {
     return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
   }
   try {
     const persistedOffices = await adminGeneralServiceFor(request).listOffices()
-    const result = await readAdminGeneralDirectory({
-      directory: hierarchyDirectory,
-      hierarchyReadService,
-      persistedOffices,
-      officeGroupIds: config.officeGroupIds,
-      search: request.query.search || '',
-    })
-    return response.json(result)
-  } catch (error) {
-    return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_DIRECTORY_UNAVAILABLE' })
-  }
-})
-
-app.get('/api/document-types', requireSession, requireInstitutionalIdentity, async (request, response) => {
-  response.set('Cache-Control', 'no-store')
-  try {
-    const { username, password } = config.distributionService
-    if (!username || !password) return response.status(503).json({ error: 'DOCUMENT_TYPE_CATALOG_UNAVAILABLE' })
-    const url = config.alfrescoTarget + '/alfresco/api/-default-/private/alfresco/versions/1/cmm/gd_uac/aspects/clasificacion'
-    const upstream = await fetch(url, {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000),
-      headers: { Accept: 'application/json', Authorization: 'Basic ' + Buffer.from(username + ':' + password).toString('base64') },
-    })
-    if (!upstream.ok) return response.status(503).json({ error: 'DOCUMENT_TYPE_MODEL_REQUIRED' })
-    const { entry } = await upstream.json()
-    return response.json({ documentTypes: documentTypesForRole(entry, request.institutionalIdentity) })
-  } catch (error) {
-    const code = error.message.startsWith('DOCUMENT_TYPE_') ? error.message : 'DOCUMENT_TYPE_CATALOG_UNAVAILABLE'
-    return response.status(503).json({ error: code })
-  }
-})
-
-app.get('/api/directory/recipients', requireSession, requireInstitutionalIdentity, async (request, response) => {
-  if (request.session.authorizationStatus !== 'active') return response.status(403).json({ error: 'ROLE_NOT_CONFIGURED' })
-  if (!Object.keys(config.groupMappings.dependencies || {}).length || !Object.keys(config.groupMappings.functions || {}).length) {
-    return response.status(503).json({ error: 'GROUP_MAPPINGS_REQUIRED' })
-  }
-  try {
-    const recipients = await getConfiguredRecipients(request.session, { requireInbox: false })
-    return response.json({ recipients })
-  } catch {
-    return response.status(502).json({ error: 'RECIPIENT_DIRECTORY_UNAVAILABLE' })
-  }
+    return response.json(await readAdminGeneralDirectory({ directory: hierarchyDirectory, hierarchyReadService,
+      persistedOffices, officeGroupIds: config.officeGroupIds, search: request.query.search || '' }))
+  } catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_DIRECTORY_UNAVAILABLE' }) }
 })
 
 app.get('/api/documents/emitted', requireSession, async (request, response) => {
@@ -680,6 +788,96 @@ app.get('/api/directory/office-inboxes', requireSession, requireInstitutionalIde
   }
   return response.json({ folders: { porAtender: folders.porAtender, porConocimiento: folders.porConocimiento } })
 })
+
+const receiptNodesPath = '/api/-default-/public/alfresco/versions/1/nodes'
+function directorReceiptFolders(session, identity) {
+  if (identity?.functionalRole !== 'direccion' || !session.capabilities?.includes('documents:read')) return []
+  const office = config.officeInboxNodeIds?.[identity.dependency]
+  return [...new Set([office?.porAtender, office?.porConocimiento].filter(id => id && id !== office?.emitidos))]
+}
+
+async function receiptServiceAuthorization() {
+  const { username, password } = config.distributionService
+  if (!username || !password) throw new Error('DISTRIBUTION_SERVICE_NOT_CONFIGURED')
+  const authorization = 'Basic ' + Buffer.from(`${username}:${password}`).toString('base64')
+  const identity = await getAlfrescoIdentity(config.alfrescoTarget, authorization)
+  if (identity.id !== username || identity.enabled !== true || identity.capabilities?.isAdmin !== false) {
+    throw new Error('DISTRIBUTION_SERVICE_AUTH_FAILED')
+  }
+  return authorization
+}
+
+function readReceiptNode(path, authorization, query = '', accept = 'application/json') {
+  return fetch(buildAlfrescoUrl(config.alfrescoTarget, receiptNodesPath + path, query), {
+    method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000),
+    headers: { Accept: accept, Authorization: authorization },
+  })
+}
+
+async function* receiptFolderEntries(folderId, authorization) {
+  for (let skip = 0; ;) {
+    const query = new URLSearchParams({ include: 'properties,association,content,path', where: '(isFile=true)',
+      maxItems: '100', skipCount: String(skip) })
+    const upstream = await readReceiptNode('/' + encodeURIComponent(folderId) + '/children', authorization, '?' + query)
+    if (!upstream.ok) throw new Error('ALFRESCO_RECEIPT_FOLDER_READ_FAILED')
+    const list = (await upstream.json())?.list
+    if (!Array.isArray(list?.entries) || list.entries.length > 100 || typeof list.pagination?.hasMoreItems !== 'boolean' ||
+        skip + list.entries.length > 10_000 || list.pagination.hasMoreItems && !list.entries.length) {
+      throw new Error('ALFRESCO_INVALID_LIST_RESPONSE')
+    }
+    for (const { entry } of list.entries) {
+      if (entry?.isFile === true && typeof entry.id === 'string' && /^[A-Za-z0-9-]{1,250}$/.test(entry.id)) yield entry
+    }
+    if (!list.pagination.hasMoreItems) break
+    skip += list.entries.length
+  }
+}
+
+function isAssociatedReceiptPdf(entry) {
+  // Alfresco DEV includes secondary children here and can report isPrimary=true.
+  return entry.association?.assocType === 'cm:contains' && entry.content?.mimeType === 'application/pdf'
+}
+
+app.get('/api/documents/received/:folderId', requireSession, requireInstitutionalIdentity, async (request, response) => {
+  if (request.institutionalIdentity.functionalRole !== 'direccion') {
+    return response.status(403).json({ error: 'DIRECTOR_RECEIPT_ROUTE_NOT_APPLICABLE' })
+  }
+  const { folderId } = request.params
+  const folders = directorReceiptFolders(request.session, request.institutionalIdentity)
+  if (!folders.includes(folderId)) return response.status(403).json({ error: 'DOCUMENT_FOLDER_NOT_ALLOWED' })
+  const entries = new Map()
+  let actorRead = false
+  try {
+    for await (const entry of receiptFolderEntries(folderId, request.session.authorization)) entries.set(entry.id, entry)
+    actorRead = true
+  } catch { /* A service read can still complete the list for a receipt folder in scope. */ }
+  try {
+    const authorization = await receiptServiceAuthorization()
+    for await (const entry of receiptFolderEntries(folderId, authorization)) {
+      if (isAssociatedReceiptPdf(entry) && !entries.has(entry.id)) entries.set(entry.id, entry)
+    }
+  } catch {
+    if (!actorRead) return response.status(502).json({ error: 'ALFRESCO_RECEIPT_FOLDER_READ_FAILED' })
+  }
+  return response.set('Cache-Control', 'private, no-store').json({ documents: [...entries.values()] })
+})
+
+async function readDirectorReceiptContent(session, identity, nodeId) {
+  const folders = directorReceiptFolders(session, identity)
+  if (!folders.length || !/^[A-Za-z0-9-]{1,250}$/.test(nodeId)) return null
+  const authorization = await receiptServiceAuthorization().catch(() => null)
+  if (!authorization) return null
+  for (const folder of folders) {
+    try {
+      for await (const entry of receiptFolderEntries(folder, authorization)) {
+        if (entry.id === nodeId && isAssociatedReceiptPdf(entry)) {
+          return readReceiptNode('/' + encodeURIComponent(nodeId) + '/content', authorization, '?attachment=false', 'application/pdf')
+        }
+      }
+    } catch { /* A failed folder read grants no access. Try the other configured receipt folder. */ }
+  }
+  return null
+}
 
 app.get('/api/auth/status', async (request, response) => {
   try {
@@ -716,6 +914,10 @@ async function requestBody(request, maxBytes = 25 * 1024 * 1024) {
 }
 
 const activeDeliveries = new Set()
+function responseLinkEnabled() {
+  const pilot = config.dispatchPilot
+  return isBoundedWriteProfile(pilot.writeProfile) ? pilot.responseLinkWritesEnabled === true : pilot.writesEnabled === true
+}
 function requireDeliveryLock(request, response, next) {
   const key = request.body?.requestKey || request.body?.nodeId || request.session.id
   if (activeDeliveries.has(key)) return response.status(409).json({ error: 'DELIVERY_IN_PROGRESS' })
@@ -730,31 +932,14 @@ function requireDeliveryLock(request, response, next) {
   next()
 }
 
-app.get('/api/documents/recipient-directory', requireSession, requireInstitutionalIdentity, async (request, response) => {
-  response.set('Cache-Control', 'no-store')
-  try {
-    const dependencyCatalog = await loadRecipientDependencyCatalog()
-    const dependencies = listRecipientDependencies(request.session, config, dependencyCatalog)
-    const dependency = request.query.dependency
-    if (!dependency) return response.json({ source: 'institutional-configuration', dependencies })
-    const result = await readRecipientDirectory({ dependency, session: request.session, settings: config,
-      hierarchyReadService, directory: hierarchyDirectory, dependencyCatalog })
-    return response.json(result)
-  } catch (error) {
-    const status = error.status || 503
-    const known = ['RECIPIENT_DIRECTORY_FORBIDDEN', 'RECIPIENT_DEPENDENCY_NOT_ALLOWED'].includes(error.code)
-    return response.status(status).json({ error: known ? error.code : 'RECIPIENT_DIRECTORY_UNAVAILABLE' })
-  }
-})
-
   app.get(['/api/directory/dispatch-recipients', '/api/directory/unit-heads'], requireSession, requireInstitutionalIdentity, async (request, response) => {
     response.set('Cache-Control', 'no-store')
-    if (!canDispatch(request.session)) return response.status(403).json({ error: 'HIERARCHICAL_DISPATCH_REQUIRED' })
+    const roles = dispatchDirectoryRoles(request.session)
+    if (!roles.length) return response.status(403).json({ error: 'HIERARCHICAL_DISPATCH_REQUIRED' })
     try {
       if (!request.path.endsWith('/unit-heads') && requiresDispatchUnit(request.session, dispatchRepository.kind, config.hierarchyService.storage)) {
         const { blockedUnitIds, ...directory } = await loadUnitDispatchDirectory(request.session, config)
         directory.blockedUnitCount = blockedUnitIds.length
-        const roles = allowedRecipientRoles(request.session)
         if (trial) {
           const recipients = directory.recipients.filter(person => trialRecipientAllowed(trial, person, request.session))
           const units = directory.units.filter(unit => recipients.some(person => person.unit.id === unit.id))
@@ -768,11 +953,11 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
       const dependency = String(request.session.dependency || '').toLowerCase()
       return response.json({
         recipients: directory.recipients.filter((recipient) =>
-          allowedRecipientRoles(request.session).includes(recipient.functionalRole) &&
+          roles.includes(recipient.functionalRole) &&
           (!request.path.endsWith('/unit-heads') || recipient.functionalRole === 'jefe-unidad') &&
           recipient.dependency === dependency &&
           (request.path.endsWith('/unit-heads') || trialRecipientAllowed(trial, recipient, request.session))),
-        allowedRecipientRoles: allowedRecipientRoles(request.session),
+        allowedRecipientRoles: roles,
       })
     } catch (error) {
       return response.status(error.status || 502).json({ error: error.message || 'UNIT_HEAD_DIRECTORY_UNAVAILABLE' })
@@ -791,11 +976,15 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
   // All writes in this BFF pass through one process queue. The pilot lease and
   // operator attestation are still required because this queue is host-local.
   let institutionalWriteTail = Promise.resolve()
-  async function serializeInstitutionalWrite(request, response, next) {
+  async function institutionalWriteTurn() {
     const previous = institutionalWriteTail
     let release
     institutionalWriteTail = new Promise(resolve => { release = resolve })
     await previous
+    return release
+  }
+  async function serializeInstitutionalWrite(request, response, next) {
+    const release = await institutionalWriteTurn()
     response.once('finish', release)
     next()
   }
@@ -912,8 +1101,8 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
             editUnits: Boolean(writeReady && hierarchyUnitEditsAvailable && unitsAllowUpdate),
             assignHeads: Boolean(writeReady && hierarchyHeadWritesAvailable && unitsAllowCreation),
             assignSpecialists: Boolean(writeReady && hierarchySpecialistWritesAvailable && unitsAllowCreation),
-            changeHeads: Boolean(writeReady && hierarchyHeadChangesAvailable && unitsAllowCreation),
-            reassignSpecialists: Boolean(writeReady && hierarchySpecialistReassignmentsAvailable),
+            changeHeads: false,
+            reassignSpecialists: false,
           },
         })
     } catch (error) {
@@ -1231,7 +1420,10 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
       return response.status(503).json({ error: denied ? 'WORKLOAD_DOCUMENTS_ACCESS_DENIED' : 'WORKLOAD_DOCUMENTS_UNAVAILABLE' })
     }
     try {
-      return response.json(buildDirectorWorkload(scope, hierarchy.value, snapshot.value))
+      const workload = buildDirectorWorkload(scope, hierarchy.value, snapshot.value)
+      const register = independentClosureRepository(config)
+      if (register) await annotateWorkloadClosures(workload, ids => register.listStates(ids, scope))
+      return response.json(workload)
     } catch {
       return response.status(503).json({ error: 'WORKLOAD_RESULT_INVALID' })
     }
@@ -1267,13 +1459,11 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
       }
       const snapshot = await dispatchRepository.loadInbox(request.session)
       const { dispatches } = snapshot
-      const projectedDispatches = projectDispatchDeadlines(dispatches)
-      const projectedSentDispatches = projectDispatchDeadlines(snapshot.sentDispatches)
       const sentDispatches = ['direccion', 'jefe-unidad'].includes(request.session.functionalRole)
-        ? projectedSentDispatches : []
-      if (request.query.include !== 'documents') return response.json({ dispatches: projectedDispatches, sentDispatches, discoveryErrors: snapshot?.discoveryErrors || [], persistence: dispatchRepository.kind })
+        ? snapshot.sentDispatches : []
+      if (request.query.include !== 'documents') return response.json({ dispatches, sentDispatches, discoveryErrors: snapshot?.discoveryErrors || [], persistence: dispatchRepository.kind })
       if (!['jefe-unidad', 'especialista'].includes(request.session.functionalRole)) return response.status(400).json({ error: 'ASSIGNMENT_INBOX_ROLE_REQUIRED' })
-      const ids = [...new Set([...dispatches, ...snapshot.sentDispatches].map((record) => record.documentId).concat(request.session.functionalRole === 'jefe-unidad' ? [...(snapshot?.actorNodes?.keys() || [])] : []))]
+      const ids = [...new Set([...dispatches, ...sentDispatches].map((record) => record.documentId).concat(request.session.functionalRole === 'jefe-unidad' ? [...(snapshot?.actorNodes?.keys() || [])] : []))]
       if (ids.length > 10_000) return response.status(503).json({ error: 'DOCUMENT_QUERY_LIMIT_EXCEEDED' })
       const documents = []
       const documentErrors = [...(snapshot?.discoveryErrors || [])]
@@ -1288,9 +1478,24 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
           documentErrors.push({ documentId, error: 'DOCUMENT_READ_UNAVAILABLE' })
         }
       }
-      return response.json({ dispatches: projectedDispatches, sentDispatches, documents, documentErrors, persistence: dispatchRepository.kind })
+      return response.json({ dispatches, sentDispatches, documents, documentErrors, persistence: dispatchRepository.kind })
     } catch (error) {
       return response.status(error.status || 503).json({ error: error.message || 'DISPATCH_STORE_UNAVAILABLE' })
+    }
+  })
+
+  app.get('/api/documents/assignments/attend', requireSession, requireInstitutionalIdentity, async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    try {
+      if (dispatchRepository.kind !== 'alfresco') return response.status(503).json({ error: 'ALFRESCO_ATTENTION_REQUIRED' })
+      if (Object.keys(request.query).some(key => !['documentId', 'assignmentId', 'requestKey', 'responseDocumentId'].includes(key))) {
+        return response.status(400).json({ error: 'INVALID_ATTENTION_REQUEST' })
+      }
+      const input = validateAttentionInput(request.query)
+      const result = await dispatchRepository.reconcileAttention(input, request.session)
+      return response.json({ ...result, persistence: 'alfresco' })
+    } catch (error) {
+      return response.status(error.status || 502).json({ error: error.message || 'ATTENTION_FAILED' })
     }
   })
 
@@ -1299,8 +1504,8 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
       if (dispatchRepository.kind !== 'alfresco') return response.status(503).json({ error: 'ALFRESCO_ATTENTION_REQUIRED' })
       if (!canAttendSession(request.session)) return response.status(403).json({ error: 'ATTENTION_REQUIRED' })
       const linking = request.path.endsWith('/response')
-      if (!pilotLeaseIsHeld(config) || !(linking ? config.dispatchPilot.writesEnabled : config.dispatchPilot.attentionWritesEnabled)) {
-        return response.status(503).json({ error: linking ? 'DISPATCH_ALFRESCO_WRITES_DISABLED' : 'ATTENTION_ALFRESCO_WRITES_DISABLED' })
+      if (!pilotLeaseIsHeld(config) || !(linking ? responseLinkEnabled() : config.dispatchPilot.attentionWritesEnabled)) {
+        return response.status(503).json({ error: linking ? 'RESPONSE_LINK_WRITES_DISABLED' : 'ATTENTION_ALFRESCO_WRITES_DISABLED' })
       }
       const input = validateAttentionInput(request.body, linking)
       assertTrialInput(trial, 'attend', input, request.session)
@@ -1313,15 +1518,67 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
     }
   })
 
+  const proposalReader = createResponseProposalReader(config)
+  async function proposalAccess(request, id, processId) {
+    const { session } = request
+    if (session.functionalRole === 'direccion') return 'document' // Each proposal operation then checks the actor's Alfresco ACL.
+    if (await authorizeNodeRead(createReadContext(session), id)) return 'document'
+    if (session.functionalRole === 'jefe-unidad' && await proposalReader.hasReviewAccess(id, session, { processId })) return 'review'
+    return null
+  }
+  app.get('/api/documents/proposal-reviews', requireSession, requireInstitutionalIdentity, async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const { session } = request
+    if (!['jefe-unidad', 'direccion'].includes(session.functionalRole) || !session.capabilities?.includes('documents:read')) {
+      return response.status(403).json({ error: 'PROPOSAL_REVIEW_ROLE_REQUIRED' })
+    }
+    if (Object.keys(request.query).length) return response.status(400).json({ error: 'PROPOSAL_REVIEW_QUERY_INVALID' })
+    try {
+      const snapshot = await dispatchRepository.loadInbox(session, { tolerateOwnFolderFailure: true })
+      const folders = Object.values(config.officeInboxNodeIds?.[session.dependency?.toUpperCase()] || {})
+      const reviews = []
+      let partial = !folders.length || snapshot.discoveryErrors.length > 0 || snapshot.discoveryCoverage.knownNodeOmissions > 0
+      for (const [id, node] of snapshot.actorNodes) {
+        if (!folders.some(folder => snapshot.institutionalMemberships.get(id)?.has(folder))) continue
+        try {
+          if (await proposalReader.hasReviewAccess(id, session, { readableNode: node })) reviews.push({ documentId: id, name: node.name })
+        } catch { partial = true }
+      }
+      return response.json({ reviews, partial, persistence: 'alfresco' })
+    } catch {
+      return response.status(503).json({ error: 'PROPOSAL_REVIEW_INBOX_UNAVAILABLE' })
+    }
+  })
+  installResponseProposalWrites(app, config, { repository: dispatchRepository, requireSession, requireCsrf, requireInstitutionalIdentity, requestBody, institutionalWriteTurn,
+    authorizeDocument: async (request, id, input, decide) => {
+      const access = await proposalAccess(request, id, input.processId)
+      return access === 'document' || decide && typeof input.processId === 'string' && access === 'review'
+    } })
+  installApprovedResponseEmissionRoutes(app, {
+    repository: dispatchRepository, requireSession, requireCsrf, requireInstitutionalIdentity, institutionalWriteTurn,
+    enabled: approvedResponseEmissionAvailable,
+    authorizeDocument: (request, id) => request.session.functionalRole === 'direccion' &&
+      authorizeNodeRead(createReadContext(request.session), id),
+    createOperations: emissionOptions => createApprovedResponseEmission({
+      alfrescoAdapter: createAlfrescoProposalAdapter(config, { withDocument: dispatchRepository.withDocument }),
+      officialEmitter: officialEmissionService, institutionalProvider: config.organizationalHierarchyProvider,
+      resolveEmissionOptions: async () => emissionOptions,
+    }),
+  })
   app.get(['/api/documents/response-proposals', '/api/documents/proposal-version-content'], requireSession, requireInstitutionalIdentity, async (request, response) => {
     response.set('Cache-Control', 'no-store')
     try {
       if (dispatchRepository.kind !== 'alfresco') return response.status(503).json({ error: 'ALFRESCO_ATTENTION_REQUIRED' })
       const { documentId, processId, versionId } = request.query
       if (typeof documentId !== 'string' || !/^[A-Za-z0-9-]{1,250}$/.test(documentId) || request.session.authorizationStatus !== 'active' || !request.session.capabilities?.includes('documents:read')) return response.status(403).json({ error: 'DOCUMENT_READ_NOT_ALLOWED' })
-      if (['jefe-unidad', 'especialista'].includes(request.session.functionalRole) && !await authorizeNodeRead(createReadContext(request.session), documentId)) return response.status(403).json({ error: 'DOCUMENT_READ_NOT_ALLOWED' })
-      const reader = createResponseProposalReader(config)
-      if (request.path.endsWith('/response-proposals')) return response.json(await reader.list(documentId, request.session))
+      const access = await proposalAccess(request, documentId, request.path.endsWith('/response-proposals') ? undefined : processId)
+      if (!access) return response.status(403).json({ error: 'DOCUMENT_READ_NOT_ALLOWED' })
+      const reader = proposalReader
+      if (request.path.endsWith('/response-proposals')) {
+        const result = await reader.list(documentId, request.session, { writesEnabled: canWriteResponseProposals(config, request.session), routedOnly: access === 'review' })
+        result.officialEmissionEnabled = approvedResponseEmissionAvailable(request.session, await sessionDocumentIssuer(request.session))
+        return response.json(result)
+      }
       if (typeof processId !== 'string' || processId.length > 250 || typeof versionId !== 'string' || !/^[0-9]+\.[0-9]+$/.test(versionId)) return response.status(400).json({ error: 'INVALID_PROPOSAL_QUERY' })
       const bytes = await reader.content(documentId, processId, versionId, request.session)
       return response.type('application/pdf').set('Content-Disposition', 'attachment; filename="propuesta.pdf"').send(bytes)
@@ -1505,7 +1762,12 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
         if (identity.startsWith(':')) return dispatchError(response, 403, 'SESSION_IDENTITY_REQUIRED')
         const diagnostic = {}
         if (!await sourceDocumentBelongsToDependency(request.session, input.documentId, diagnostic)) {
-          return response.status(403).json({ error: 'DISPATCH_DOCUMENT_NOT_ALLOWED', ...(config.alfrescoDiagnostics ? { diagnostic } : {}) })
+          const readDenied = diagnostic.reason === 'ALFRESCO_NODE_READ_REJECTED' && diagnostic.nodeStatus === 403
+          return response.status(403).json({
+            error: 'DISPATCH_DOCUMENT_NOT_ALLOWED',
+            ...(readDenied ? { outcome: 'REJECTED_BEFORE_WRITE', requestKey: input.requestKey } : {}),
+            ...(config.alfrescoDiagnostics ? { diagnostic } : {}),
+          })
         }
         const existing = await findDispatch(userId, input.requestKey, input.documentId)
         if (request.session.functionalRole === 'jefe-unidad') {
@@ -1544,30 +1806,75 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
       request.deliveryRelease()
     }
   })
-app.get('/api/documents/official-emissions/numbering', requireSession, async (request, response) => {
+app.get('/api/documents/official-drafts', requireSession, requireInstitutionalIdentity, async (request, response) => {
   response.set('Cache-Control', 'no-store')
-  try { return response.json(await officialEmissionService.preview(request.session, request.query)) }
-  catch (error) { return response.status(error.status || 503).json({ error: error.message || 'OFFICIAL_NUMBERING_READ_UNAVAILABLE' }) }
+  try {
+    if (!draftCapability(request.session) || Object.keys(request.query).length) return response.status(403).json({ error: 'OFFICIAL_DRAFT_SCOPE_DENIED' })
+    const issuer = await sessionDocumentIssuer(request.session)
+    return response.json({ ...await officialDrafts.list({ ...request.session, documentIssuerCode: issuer?.code || '' }), persistence: 'alfresco' })
+  } catch (error) {
+    return response.status(error.status || 502).json({ error: error.message || 'OFFICIAL_DRAFT_LIST_FAILED' })
+  }
 })
-
+app.post(['/api/documents/official-drafts', '/api/documents/official-drafts/formalize', '/api/documents/official-drafts/version'], requireSession, requireCsrf, requireInstitutionalIdentity, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  try {
+    if (!draftCapability(request.session)) return response.status(403).json({ error: 'OFFICIAL_DRAFT_SCOPE_DENIED' })
+    const formalizing = request.path.endsWith('/formalize')
+    if (!isolatedDraftWriteAvailable(formalizing ? 'formalize' : 'draft', request.session)) {
+      return response.status(503).json({ error: formalizing ? 'OFFICIAL_EMISSION_WRITES_DISABLED' : 'OFFICIAL_DRAFT_WRITES_DISABLED' })
+    }
+    if (formalizing) {
+      const input = request.body
+      if (!input || Object.keys(input).sort().join(',') !== 'documentId,documentPeriod,expectedVersionId,priority,receiptCategory,recipientDependency' ||
+          typeof input.documentId !== 'string' || !/^[A-Za-z0-9-]{1,120}$/.test(input.documentId) ||
+          typeof input.expectedVersionId !== 'string' || !/^\d{1,12}\.\d{1,12}$/.test(input.expectedVersionId)) {
+        return response.status(400).json({ error: 'OFFICIAL_INVALID_REQUEST' })
+      }
+      const result = await officialEmissionService.formalizeDraft(request.session, { ...input,
+        requestKey: 'formalize-' + input.documentId + '-' + input.expectedVersionId.replace('.', '-') })
+      return response.json(result)
+    }
+    if (request.path.endsWith('/version')) {
+      if (!/^application\/pdf(?:$|;)/i.test(request.get('content-type') || '')) return response.status(415).json({ error: 'PDF_UPLOAD_REQUIRED' })
+      const draft = await officialDrafts.revise(request.session, { id: request.get('x-draft-id'),
+        expectedVersion: request.get('x-draft-version'), requestKey: request.get('x-draft-request-key'),
+        bytes: await requestBody(request, 20 * 1024 * 1024) })
+      return response.json({ draft, persistence: 'alfresco' })
+    }
+    const draft = await officialDrafts.create(request.session, request.get('x-draft-request-key'), await requestBody(request), request.get('content-type'))
+    return response.status(201).json({ draft, persistence: 'alfresco' })
+  } catch (error) {
+    const code = /^[A-Z_]+$/.test(error.message) ? error.message : 'OFFICIAL_DRAFT_OPERATION_FAILED'
+    return response.status(error.status || 502).json({ error: code, uncertain: Boolean(error.uncertain || error.status === 502) })
+  }
+})
 app.post('/api/documents/official-emissions', requireSession, requireCsrf, async (request, response) => {
   try {
     if (!['direccion', 'jefe-unidad', 'especialista'].includes(request.session.functionalRole)) return response.status(403).json({ error: 'OFFICIAL_DIRECTION_REQUIRED' })
     if (!config.officialEmission.writesEnabled) return response.status(503).json({ error: 'OFFICIAL_EMISSION_WRITES_DISABLED' })
+    if (request.is('application/json')) {
+      const { nodeId, requestKey } = request.body || {}
+      const result = await officialEmissionService.retryDirectDistribution(request.session, { nodeId, requestKey })
+      return response.json(result)
+    }
     const body = await requestBody(request)
     let form
     try { form = await new Response(body, { headers: { 'Content-Type': request.get('content-type') || '' } }).formData() }
     catch { return response.status(400).json({ error: 'OFFICIAL_INVALID_REQUEST' }) }
-    const allowed = ['filedata', 'requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory',
-      'recipientUserId', 'recipientRole', 'recipientUnitId', 'specificRecipientUserId', 'deliveryMode']
+    const allowed = ['filedata', 'requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory', 'reconcileOnly',
+      'recipientUserId', 'recipientName', 'recipientRole', 'recipientUnit', 'recipientUnitId', 'recipientPositionId', 'recipientInboxNodeId', 'specificRecipientUserId', 'deliveryMode']
     if ([...form.keys()].some((key) => !allowed.includes(key) || form.getAll(key).length !== 1)) return response.status(400).json({ error: 'OFFICIAL_INVALID_REQUEST' })
     const file = form.get('filedata')
     if (!file || typeof file.arrayBuffer !== 'function') return response.status(400).json({ error: 'PDF_UPLOAD_REQUIRED' })
-    const input = Object.fromEntries(allowed.filter((key) => key !== 'filedata').map((key) => [key, form.get(key)]))
+    const input = Object.fromEntries(allowed.filter((key) => key !== 'filedata' && key !== 'reconcileOnly').map((key) => [key, form.get(key)]))
+    if (form.get('reconcileOnly') === 'true') input.reconcileOnly = true
     const result = await officialEmissionService.issue(request.session, { ...input, file: Buffer.from(await file.arrayBuffer()) })
     return response.status(201).json(result)
   } catch (error) {
-    return response.status(error.status || 502).json({ error: error.message || 'OFFICIAL_EMISSION_FAILED', uncertain: Boolean(error.uncertain), ...(error.emittedNodeId ? { emittedNodeId: error.emittedNodeId } : {}) })
+    return response.status(error.status || 502).json({ error: error.message || 'OFFICIAL_EMISSION_FAILED', alfrescoError: error.alfrescoError,
+      uncertain: Boolean(error.uncertain), numberingCleanupPending: error.numberingCleanupPending,
+      ...(error.emittedNodeId ? { emittedNodeId: error.emittedNodeId } : {}) })
   }
 })
 app.post(['/api/documents/send-to-director', '/api/documents/retry-director-delivery'], requireSession, requireCsrf, requireInstitutionalIdentity, requireDeliveryLock, async (request, response) => {
@@ -1580,6 +1887,17 @@ app.post(['/api/documents/send-to-director', '/api/documents/retry-director-deli
   const session = request.session
   if (session.authorizationStatus !== 'active' || session.functionalRole !== 'direccion' || !session.capabilities?.includes('documents:write')) {
     return response.status(403).json({ error: 'DIRECTOR_DOCUMENT_WRITE_REQUIRED' })
+  }
+  if (!config.directorDeliveryRetryWritesEnabled) {
+    request.deliveryRelease()
+    return response.status(503).json({ error: 'DIRECTOR_DELIVERY_RETRY_WRITES_DISABLED' })
+  }
+  try {
+    validatePilotEnvironment(config, 'deliveryRetry')
+    if (!pilotLeaseIsHeld(config)) throw Object.assign(new Error('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY'), { status: 503 })
+  } catch (error) {
+    request.deliveryRelease()
+    return response.status(error.status || 503).json({ error: error.message || 'DIRECTOR_DELIVERY_RETRY_NOT_READY' })
   }
 
   const recipientDependency = String(request.get('x-uac-recipient-dependency') || '').toUpperCase()
@@ -1613,7 +1931,7 @@ app.post(['/api/documents/send-to-director', '/api/documents/retry-director-deli
     if (payload?.entry?.properties?.['gd:identidadEmision']) return response.status(403).json({ error: 'OFFICIAL_RETRY_ENDPOINT_REQUIRED' })
     const emittedEntry = payload?.entry
     if (!existing.ok || !emittedEntry || emittedEntry.parentId !== emittedNodeId || emittedEntry.createdByUser?.id !== session.alfresco.id || emittedEntry.nodeType !== 'cm:content' || emittedEntry.isFile !== true || emittedEntry.content?.mimeType !== 'application/pdf') return response.status(403).json({ error: 'DIRECTOR_RETRY_NOT_ALLOWED' })
-    assertInterventionMutable(parseAssignments(emittedEntry.properties?.['gd:asignaciones'], emittedEntry.id), recipientDependency.toLowerCase())
+    await assertObligationWriteAllowed(config, emittedEntry.id, parseAssignments(emittedEntry.properties?.['gd:asignaciones'], emittedEntry.id), recipientDependency.toLowerCase())
     createdNodeId = emittedEntry.id
     const nodeUrl = buildAlfrescoUrl(
       config.alfrescoTarget,
@@ -1777,10 +2095,11 @@ app.use('/api/alfresco', requireSession, requireCsrf, async (request, response) 
       if (isUpload) return response.status(403).json({ error: 'RECIPIENT_INBOX_NOT_CONFIGURED' })
       return response.status(403).json({ error: 'ALFRESCO_OPERATION_NOT_ALLOWED' })
     }
-    if (request.method === 'GET' || request.path === '/api/-default-/public/search/versions/1/search') {
-      await revalidateInstitutionalIdentity(config, request.session)
-    }
+    const identity = request.method === 'GET' || request.path === '/api/-default-/public/search/versions/1/search'
+      ? await revalidateInstitutionalIdentity(config, request.session) : null
     const requestPath = request.path
+    const genericCreation = request.method === 'POST' && /\/nodes\/[^/]+\/children$/.test(requestPath)
+    if (genericCreation && request.url.includes('?')) return response.status(400).json({ error: 'GENERIC_CREATE_QUERY_NOT_ALLOWED' })
     const readContext = createReadContext(request.session)
     if (readRequest?.nodeId && !readRequest.collection && !await authorizeNodeRead(readContext, readRequest.nodeId)) {
       return response.status(403).json({ error: 'DOCUMENT_READ_NOT_ALLOWED' })
@@ -1799,8 +2118,8 @@ app.use('/api/alfresco', requireSession, requireCsrf, async (request, response) 
       const uploadFolder = decodeURIComponent(request.path.match(/\/nodes\/([^/]+)\/children$/)[1])
       const emittedFolders = Object.values(config.officeInboxNodeIds || {}).map((folders) => folders.emitidos)
       if (await containsOfficialMetadata(request, body) || emittedFolders.includes(uploadFolder)) return response.status(403).json({ error: 'OFFICIAL_EMISSION_ENDPOINT_REQUIRED' })
+      if (continuous && !inboxAllowsGenericCreation(uploadFolder)) return response.status(403).json({ error: 'GENERIC_RECIPIENT_FOLDER_DENIED' })
     }
-    const genericCreation = request.method === 'POST' && /\/nodes\/[^/]+\/children$/.test(request.path)
     let genericDocumentType
     if (genericCreation) {
       await revalidateInstitutionalIdentity(config, request.session)
@@ -1816,7 +2135,15 @@ app.use('/api/alfresco', requireSession, requireCsrf, async (request, response) 
     }
     const headers = { Accept: request.get('accept') || 'application/json', Authorization: request.session.authorization }
     if (contentType && !genericCreation) headers['Content-Type'] = contentType
-    const upstream = await fetch(url, { method: request.method, headers, body })
+    let upstream = await fetch(url, { method: request.method, headers, body, redirect: 'error' })
+    const receiptContent = request.method === 'GET' && requestPath.match(/^\/api\/-default-\/public\/alfresco\/versions\/1\/nodes\/([A-Za-z0-9-]{1,250})\/content$/)
+    if (receiptContent && [403, 404].includes(upstream.status)) {
+      const receipt = await readDirectorReceiptContent(request.session, identity, receiptContent[1])
+      if (receipt) {
+        upstream = receipt
+        response.set('Cache-Control', 'private, no-store')
+      }
+    }
     let responseBody = Buffer.from(await upstream.arrayBuffer())
     if (genericCreation && genericDocumentType && upstream.ok) {
       let created
@@ -1849,13 +2176,18 @@ app.use('/api/alfresco', requireSession, requireCsrf, async (request, response) 
   }
 })
 
-export const server = app.listen(config.port, () => {
-  console.log(`Authentication backend listening on port ${config.port}`)
-})
+const reportListening = () => {
+  const address = server.address()
+  console.log(`Authentication backend listening on ${typeof address === 'object' && address ? address.address + ':' + address.port : config.port}`)
+}
+export const server = config.bindAddress
+  ? app.listen(config.port, config.bindAddress, reportListening)
+  : app.listen(config.port, reportListening)
 server.once('close', releasePilotLease)
 server.once('close', officialEmissionService.release)
 server.once('close', releaseAdminGeneralLease)
 process.once('exit', releaseAdminGeneralLease)
-if ((config.dispatchPersistence === 'alfresco' && (config.dispatchPilot.writesEnabled || config.dispatchPilot.attentionWritesEnabled)) || config.adminGeneral?.writesEnabled) {
+if (sharedCoordinator) server.once('close', sharedCoordinator.close)
+if ((config.dispatchPersistence === 'alfresco' && (config.dispatchPilot.writesEnabled || config.dispatchPilot.attentionWritesEnabled || config.dispatchPilot.responseLinkWritesEnabled || config.dispatchPilot.proposalWritesEnabled)) || config.adminGeneral?.writesEnabled) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close(() => process.exit(0)))
 }

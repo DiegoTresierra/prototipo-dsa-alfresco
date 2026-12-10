@@ -3,6 +3,22 @@ import { proposalMetadataHash, verifyProposalPdf } from './responseReview.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const fail = (code, status = 502) => { throw Object.assign(new Error(code), { status }) }
+function proposalActions(p, session) {
+  if (p.dependency !== session.dependency?.toLowerCase()) return []
+  const actor = session.alfresco?.id || session.user?.id
+  if (p.authorUserId === actor && p.authorRole === session.functionalRole) {
+    if (p.state === 'BORRADOR') return ['REVISE', 'SUBMIT']
+    if (p.state === 'OBSERVADA') return ['REVISE']
+    return []
+  }
+  const routed = p.events.filter(event => ['SUBMIT', 'ELEVATE'].includes(event.action) &&
+    event.review?.snapshot.versionId === p.snapshot.versionId).at(-1)?.review?.recipient
+  if (routed?.userId !== actor || routed?.functionalRole !== session.functionalRole) return []
+  if (p.state === 'EN_REVISION_JEFATURA' && session.functionalRole === 'jefe-unidad') return ['OBSERVE', 'ELEVATE']
+  if (p.state === 'EN_REVISION_DIRECCION' && session.functionalRole === 'direccion') return ['RETURN', 'APPROVE']
+  return []
+}
+
 export function createResponseProposalReader(settings, fetchImpl = (...args) => globalThis.fetch(...args)) {
   async function get(path, session, binary = false) {
     const r = await fetchImpl(settings.alfrescoTarget + core + path, { method: 'GET', redirect: 'error',
@@ -32,8 +48,24 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
     const { entry } = await get(`/nodes/${encodeURIComponent(documentId)}?include=properties`, session)
     if (entry?.id !== documentId || !entry.isFile) fail('PROPOSAL_INCONSISTENT', 409)
     const envelope = parseAssignments(entry.properties?.['gd:asignaciones'], documentId)
-    return (envelope.reviewProcesses || []).map((p) => ({ ...p,
-      pendingOperation: (envelope.reviewOperations || []).some((o) => o.processId === p.id && o.phase !== 'COMMITTED') }))
+    const operations = envelope.reviewOperations || []
+    return { pending: operations.some(o => o.dependency === session.dependency?.toLowerCase() && o.phase !== 'COMMITTED'),
+      items: (envelope.reviewProcesses || []).map((p) => ({ ...p,
+        pendingOperation: operations.find((o) => o.processId === p.id && o.phase !== 'COMMITTED') || null })) }
+  }
+  async function participant(p, session) {
+    if (p.dependency !== session.dependency?.toLowerCase()) return false
+    const actor = session.alfresco?.id
+    if (!actor) return false
+    if (actor === p.authorUserId && session.functionalRole === p.authorRole) return true
+    const stage = { 'jefe-unidad': 'jefatura', direccion: 'direccion' }[session.functionalRole]
+    const provider = settings.organizationalHierarchyProvider
+    if (!stage || !p.events.some(event => event.review?.recipient?.userId === actor &&
+      event.review.recipient.functionalRole === session.functionalRole)) return false
+    if (typeof provider?.resolveReviewers !== 'function') fail('PROPOSAL_READ_FAILED')
+    const current = await provider.resolveReviewers({ processId: p.id, documentId: p.originalDocumentId,
+      authorUserId: p.authorUserId, authorRole: p.authorRole, dependency: p.dependency, stage })
+    return current?.verified === true && current.reviewers?.length === 1 && current.reviewers[0]?.userId === actor
   }
   async function inspect(p, documentId, session, versionId = p.snapshot.versionId) {
     const path = `/nodes/${encodeURIComponent(p.proposalDocumentId)}`
@@ -54,16 +86,48 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
     const bytes = await get(path + `/versions/${encodeURIComponent(versionId)}/content`, session, true)
     verifyProposalPdf(bytes, snapshot.contentSha256)
     return { bytes, metadata: { processId: p.id, proposalDocumentId: node.id, state: p.state, revision: p.revision,
-      versionId, title: version.properties['cm:title'] || version.name, versions: [...new Set(snapshots.map((s) => s.versionId))],
+      dependency: p.dependency.toUpperCase(), versionId, title: version.properties['cm:title'] || version.name,
+      description: version.properties['cm:description'] || '', versions: [...new Set(snapshots.map((s) => s.versionId))],
       contentSha256: snapshot.contentSha256, status: 'AVAILABLE' } }
   }
   return {
-    async list(documentId, session) {
+    async hasReviewAccess(documentId, session, { readableNode, processId } = {}) {
+      const { items } = readableNode ? { items: parseAssignments(readableNode.properties?.['gd:asignaciones'], documentId).reviewProcesses || [] }
+        : await processes(documentId, session)
+      for (const p of items) {
+        if (processId && p.id !== processId) continue
+        if ((!readableNode || proposalActions(p, session).some(action => ['OBSERVE', 'ELEVATE', 'RETURN', 'APPROVE'].includes(action))) && await participant(p, session)) return true
+      }
+      return false
+    },
+    async verifyVersion(process, versionId, session) {
+      return (await inspect(process, process.originalDocumentId, session, versionId)).bytes
+    },
+    async list(documentId, session, { writesEnabled = false, routedOnly = false } = {}) {
       const result = []
-      for (const p of await processes(documentId, session)) {
+      const { pending, items } = await processes(documentId, session)
+      for (const p of items) {
         try {
+          if (routedOnly && !await participant(p, session)) continue
+          const pendingEmission = p.pendingOperation?.action === 'EMIT' && p.state === 'APROBADA' &&
+            p.pendingOperation.actorUserId === session.alfresco?.id && session.authorizationStatus === 'active' &&
+            session.functionalRole === 'direccion' && session.capabilities?.includes('documents:write') &&
+            await participant(p, session)
+          if (p.pendingOperation && !pendingEmission) {
+            result.push({ status: 'UNAVAILABLE' })
+            continue
+          }
           const verified = await inspect(p, documentId, session)
-          result.push(p.pendingOperation ? { status: 'UNAVAILABLE' } : verified.metadata)
+          const offeredActions = writesEnabled ? proposalActions(p, session) : []
+          result.push({ ...verified.metadata,
+            actions: offeredActions.length && await participant(p, session) ? offeredActions : [],
+            observation: p.state === 'OBSERVADA' ? p.events.at(-1)?.reason || '' : '',
+            ...(p.state === 'APROBADA' ? { approval: p.approval } : {}),
+            ...(pendingEmission ? { pendingEmission: {
+              processId: p.id, requestKey: p.pendingOperation.requestKey, expectedRevision: p.pendingOperation.expectedRevision,
+              expectedVersionId: p.snapshot.versionId, ...p.pendingOperation.emissionOptions,
+            } } : {}),
+          })
         }
         catch (error) {
           // Do not leak node IDs, process IDs, authors, counts of versions or metadata on denial.
@@ -73,11 +137,12 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
           result.push({ status })
         }
       }
-      return { proposals: result, persistence: 'alfresco', writesEnabled: false }
+      return { proposals: result, persistence: 'alfresco', writesEnabled, ...(pending ? { reconciliationPending: true } : {}) }
     },
     async content(documentId, processId, versionId, session) {
-      const p = (await processes(documentId, session)).find((p) => p.id === processId)
+      const p = (await processes(documentId, session)).items.find((p) => p.id === processId)
       if (!p) fail('PROPOSAL_INACCESSIBLE', 403)
+      if (p.pendingOperation) fail('PROPOSAL_RECONCILIATION_REQUIRED', 409)
       return (await inspect(p, documentId, session, versionId)).bytes
     },
   }

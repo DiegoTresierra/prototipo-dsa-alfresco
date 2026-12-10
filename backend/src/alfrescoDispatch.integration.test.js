@@ -23,6 +23,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   const localPath = path.join(directory, 'dispatches.json')
   fs.writeFileSync(localPath, 'legacy data must never be read or changed')
   Object.assign(process.env, {
+    ISOLATED_BACKEND_RUNTIME: 'fixture',
     PORT: '0', SESSION_SECRET: 'test-only', ALFRESCO_TARGET: 'https://alfresco.invalid',
     KEYCLOAK_ISSUER: 'https://keycloak.invalid', KEYCLOAK_CLIENT_ID: 'test', KEYCLOAK_REDIRECT_URI: 'http://localhost/callback',
     ALFRESCO_DISTRIBUTION_SERVICE_USERNAME: 'fixture_distribution', ALFRESCO_DISTRIBUTION_SERVICE_PASSWORD: 'test-only',
@@ -241,7 +242,8 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   assert.equal(administrativeCapabilities.assignHeads, false)
   assert.equal(administrativeCapabilities.createUnits, false)
   unitAssignments.push(assignment('unrelated-admin-fixture', otherUnitId, 'unassigned', 'especialista'))
-  administrativePeople.add('unassigned')
+  // An inactive Specialist remains ineligible and blocks dispatch to that unit.
+  disabledPeople.add('unassigned')
   const localized = await (await fetch(base + '/api/directory/dispatch-recipients', { headers: director })).json()
   assert.equal(localized.blockedUnitCount, 1)
   assert.deepEqual(localized.units.map(unit => unit.id), [unitId])
@@ -335,7 +337,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   assert.ok(dsa.receivedDocuments.items.some(row => row.document.id === documentId && row.assignmentStatus === 'ACTIVE'))
   readOnlyNodes.pop()
   assert.equal(dsa.coverage.status, 'INDETERMINATE', 'zero reported errors do not prove complete coverage')
-  assert.ok(dsa.people.some(person => person.id === 'unassigned' && person.unit === null))
+  assert.ok(!dsa.people.some(person => person.id === 'unassigned'), 'inactive accounts are not eligible directory candidates')
   assert.ok(dsa.assignments.some(row => row.id === parent.recipients[0].id))
   assert.ok(dsa.assignments.some(row => row.userId === 'staff' && row.document.id === documentId), 'chained assignment stays with its specialist')
   assert.ok(dsa.assignments.filter(row => row.document.id === documentId).length > 2)
@@ -349,15 +351,14 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   administrativePeople.add('staff')
   try {
     const strict = await fetch(base + '/api/hierarchy', { headers: director })
-    assert.equal(strict.status, 409)
-    assert.equal((await strict.json()).error, 'HIERARCHY_ALFRESCO_DATA_INVALID')
+    assert.equal(strict.status, 200, 'technical Alfresco administrator capability does not erase a verified DSA functional role')
     const workloadWithAdminRelation = await workload(director)
     assert.equal(workloadWithAdminRelation.status, 200)
     const partial = await workloadWithAdminRelation.json()
-    assert.equal(partial.coverage.status, 'PARTIAL')
-    assert.equal(partial.coverage.unverifiedHierarchyAssignments, 1)
-    assert.ok(!partial.people.some(person => person.id === 'staff'))
-    assert.ok(partial.assignments.some(row => row.userId === 'staff' && row.responsibleStatus === 'NOT_CURRENT'))
+    assert.equal(partial.coverage.status, 'INDETERMINATE')
+    assert.equal(partial.coverage.unverifiedHierarchyAssignments, 0)
+    assert.ok(partial.people.some(person => person.id === 'staff'))
+    assert.ok(partial.assignments.some(row => row.userId === 'staff' && row.responsibleStatus === 'CURRENT'))
     assert.ok(partial.assignments.some(row => row.userId === 'head' && row.responsibleStatus === 'CURRENT'))
   } finally { administrativePeople.delete('staff') }
   modelReady = false

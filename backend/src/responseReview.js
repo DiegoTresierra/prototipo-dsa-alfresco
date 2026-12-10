@@ -16,10 +16,10 @@ export function validateReviewEmission(receipt) {
   if (!exact(receipt, ['schemaVersion', 'originalDocumentId', 'proposalDocumentId', 'processId', 'approvalEventId', 'versionId', 'contentSha256', 'metadataSha256', 'record']) ||
       receipt.schemaVersion !== 1 || ![receipt.originalDocumentId, receipt.proposalDocumentId, receipt.processId, receipt.approvalEventId].every(text) ||
       !/^[0-9]+\.[0-9]+$/.test(receipt.versionId) || !hash(receipt.contentSha256) || !hash(receipt.metadataSha256) ||
-      !exact(r, ['documentId', 'documentCode', 'cycle', 'number', 'actorId', 'requestKey', 'payloadHash']) ||
-      ![r.documentId, r.documentCode, r.actorId, r.requestKey].every(text) || !hash(r.payloadHash) ||
+      !exact(r, ['documentId', 'documentCode', 'documentType', 'cycle', 'number', 'actorId', 'requestKey', 'payloadHash']) ||
+      ![r.documentId, r.documentCode, r.documentType, r.actorId, r.requestKey].every(text) || !hash(r.payloadHash) ||
       !Number.isSafeInteger(r.cycle) || r.cycle < 1 || !Number.isSafeInteger(r.number) || r.number < 1 ||
-      r.documentId === receipt.originalDocumentId || r.documentId === receipt.proposalDocumentId) fail('REVIEW_INVALID_EMISSION_RECEIPT', 422)
+      r.documentId === receipt.originalDocumentId) fail('REVIEW_INVALID_EMISSION_RECEIPT', 422)
   if (r.requestKey !== `review-${reviewHash(JSON.stringify([receipt.originalDocumentId, receipt.processId, receipt.approvalEventId]))}`) fail('REVIEW_INVALID_EMISSION_RECEIPT', 422)
 }
 export function proposalMetadataHash(node) {
@@ -57,7 +57,8 @@ export function applyReviewEvent(process, event, authority = {}) {
     const r = event.emission
     if (event.action !== 'EMIT' || r.originalDocumentId !== process.originalDocumentId || r.proposalDocumentId !== process.proposalDocumentId ||
         r.processId !== process.id || r.approvalEventId !== process.approval?.eventId || r.record.documentId !== event.emissionDocumentId ||
-        r.record.actorId !== event.actorUserId || r.record.documentCode !== process.dependency.toUpperCase() ||
+        r.record.actorId !== event.actorUserId ||
+        !(r.record.documentCode === process.dependency.toUpperCase() || r.record.documentCode.startsWith(`${process.dependency.toUpperCase()}-`)) ||
         ['versionId', 'contentSha256', 'metadataSha256'].some((k) => r[k] !== process.snapshot?.[k])) fail('REVIEW_INVALID_EMISSION_RECEIPT', 422)
   }
   if (event.review !== undefined) {

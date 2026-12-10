@@ -1,6 +1,6 @@
 import { receiptMatches } from './utils/dispatchAttempts'
 import { sessionDispatchRoles } from './utils/sessionDispatch.js'
-import { emitOfficialDocument, getAuthorizedDocument } from './api/alfresco'
+import { emitOfficialDocument, getAuthorizedDocument, retryOfficialDistribution } from './api/alfresco'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
 import './components/Sidebar.css'
@@ -22,6 +22,7 @@ import { useEmittedInbox } from './hooks/useEmittedInbox'
 import { ClosureInbox } from './components/ClosureInbox'
 import { getDashboardRoleId } from './auth/authorization'
 import { DocumentForm } from './components/DocumentForm'
+import { OfficialDrafts } from './components/OfficialDrafts'
 import { loadPersonalAttention, personalAttentionKey, personalAttentionDocuments } from './utils/documentViews'
 import { NotificationsPage } from './pages/NotificationsPage'
 import { persistedDocumentNotifications, documentNotificationStorageKey, loadDocumentNotificationState, saveDocumentNotificationState } from './utils/documentNotifications'
@@ -135,6 +136,7 @@ function ApplicationShell({ session, onLogout }) {
     roleId: session.roleId,
     distributionDependencies: session.distributionDependencies || [],
     officialWritesEnabled: session.officialWritesEnabled === true,
+    genericCreationAvailable: session.genericCreationAvailable === true,
     unitAcronym: unit?.acronym || unit?.code || '',
     unitName: unit?.name || '',
     issuerCode: session.institutionalDocumentCode || '',
@@ -145,6 +147,7 @@ function ApplicationShell({ session, onLogout }) {
   const isAssignmentUser = isUnitHead || isSpecialist
   const recipientRoles = sessionDispatchRoles(session)
   const canDispatchInternal = canWriteAlfresco && recipientRoles.length > 0
+  const canReadDispatchDirectory = canReadAlfresco && session.dispatchDirectoryReadEnabled === true
   useEffect(() => {
     if (!canReadAlfresco || isAssignmentUser || !session.dependency) return undefined
     let active = true
@@ -154,7 +157,7 @@ function ApplicationShell({ session, onLogout }) {
     return () => { active = false }
   }, [canReadAlfresco, isAssignmentUser, isDirector, session.dependency])
   useEffect(() => {
-    if (!canDispatchInternal) return undefined
+    if (!canReadDispatchDirectory) return undefined
     let active = true
     let inFlight = false
     const load = async () => {
@@ -179,7 +182,7 @@ function ApplicationShell({ session, onLogout }) {
     window.addEventListener('focus', onVisible)
     const timer = window.setInterval(onVisible, 60_000)
     return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', onVisible) }
-  }, [canDispatchInternal, session.dependency, session.functionalRole, dispatchDirectoryRefresh])
+  }, [canReadDispatchDirectory, session.dependency, session.functionalRole, dispatchDirectoryRefresh])
   const visibleMenu = role.menu.filter((item) => !item.devOnly || import.meta.env.DEV)
   const activeItem = visibleMenu.find((item) => item.id === activePanel) || visibleMenu[0]
   const inboxFolderIds = isDirector || isUnitHead
@@ -187,28 +190,18 @@ function ApplicationShell({ session, onLogout }) {
       ? [officeInboxFolders?.porConocimiento]
       : [officeInboxFolders?.porAtender, officeInboxFolders?.porConocimiento]
     : [session.userInboxNodeId || '']
-  const recipientFolderIds = isAssignmentUser ? [session.userInboxNodeId || ''] : inboxFolderIds
   const inboxFolderKinds = isDirector || isUnitHead ? ['por-atender', 'por-conocimiento'] : ['personal']
   const institutionalInbox = useAlfrescoInbox({
-    active: canReadAlfresco && (isAssignmentUser ? Boolean(session.userInboxNodeId) : ((!isDirector && !isUnitHead) || Boolean(officeInboxFolders))),
-    allowed: canReadAlfresco && (!isAssignmentUser || Boolean(session.userInboxNodeId)),
-    folderIds: recipientFolderIds,
-    folderKinds: isAssignmentUser ? ['personal'] : inboxFolderKinds,
+    active: canReadAlfresco && !isAssignmentUser && ((!isDirector && !isUnitHead) || Boolean(officeInboxFolders)),
+    allowed: canReadAlfresco && !isAssignmentUser,
+    folderIds: inboxFolderIds,
+    folderKinds: inboxFolderKinds,
     loadAssignments,
     refreshKey: activePanel,
-    userId: currentOffice.userId,
   })
   const assignmentInbox = useAssignmentInbox({ active: isAssignmentUser, allowed: canReadAlfresco, refreshKey: activePanel })
   const emittedInbox = useEmittedInbox({ active: isDirector || isUnitHead || isSpecialist, allowed: canReadAlfresco, refreshKey: activePanel, scopeKey: `${currentOffice.userId}:${session.dependency}` })
-  const inbox = isAssignmentUser ? {
-    ...assignmentInbox,
-    documents: [...new Map([...assignmentInbox.documents, ...institutionalInbox.documents].map((document) => [document.id, document])).values()],
-    loading: assignmentInbox.loading || institutionalInbox.loading,
-    refreshing: assignmentInbox.refreshing || institutionalInbox.refreshing,
-    error: assignmentInbox.error || institutionalInbox.error,
-    lastUpdated: assignmentInbox.lastUpdated || institutionalInbox.lastUpdated,
-    refresh: () => { assignmentInbox.refresh(); institutionalInbox.refresh() },
-  } : institutionalInbox
+  const inbox = isAssignmentUser ? assignmentInbox : institutionalInbox
   const receivedDocuments = inbox.documents
   const visibleNotifications = canReadAlfresco && !inbox.loading && !inbox.refreshing && !inbox.error && inbox.lastUpdated
     ? persistedDocumentNotifications(inbox.documents,
@@ -299,8 +292,11 @@ function ApplicationShell({ session, onLogout }) {
     try {
       if (!documentData.officialEmission && !documentData.recipientUserId) return { ok: false, error: 'Completa el destinatario antes de enviar.' }
       let entry
+      let delivery
       if (documentData.officialEmission || isDirector) {
-        const delivery = documentData.existingNodeId ? await uploadPdfToDirectorInbox(documentData.mainDocumentFile, {
+        delivery = documentData.officialDistributionPending ? await retryOfficialDistribution(
+          documentData.existingNodeId, documentData.submissionToken || documentData.requestKey, session.csrfToken,
+        ) : documentData.existingNodeId ? await uploadPdfToDirectorInbox(documentData.mainDocumentFile, {
           title: documentData.subject,
           description: documentData.description,
           recipientDependencyId: documentData.recipientDependencyId,
@@ -312,11 +308,7 @@ function ApplicationShell({ session, onLogout }) {
           documentType: documentData.documentType, documentPeriod: documentData.documentPeriod, priority: documentData.priority,
           recipientDependency: documentData.recipientDependencyId,
           receiptCategory: documentData.receiptCategory,
-          recipientUserId: documentData.recipientUserId,
-          recipientRole: documentData.recipientRole,
-          recipientUnitId: documentData.recipientUnitId,
-          specificRecipientUserId: documentData.specificRecipientUserId,
-          deliveryMode: documentData.deliveryMode,
+          reconcileOnly: documentData.reconcileOnly,
         }, session.csrfToken)
         entry = delivery.emittedEntry
       } else {
@@ -328,15 +320,24 @@ function ApplicationShell({ session, onLogout }) {
           recipientFunctionalRole: documentData.recipientRole,
         }, session.csrfToken, documentData.recipientUserId)
       }
-      if (documentData.existingNodeId && !documentData.documentType) {
+      if (documentData.existingNodeId && !documentData.documentType && !documentData.officialDistributionPending) {
         window.dispatchEvent(new Event('uac:alfresco-document-created'))
         return { ok: true, document: { id: entry.id, emissionDate: entry.properties?.['gd:fechaDocumento'] || '' }, warning: 'Distribución recuperada. El correlativo local no se ha reconstruido.' }
       }
       const { document } = recordAlfrescoConfirmedDocument({}, entry)
-      const warning = isDirector ? 'Prioridad documental y periodo academico no tienen propiedades verificadas; no se registran como metadatos oficiales.' : ''
+      const warning = [
+        isDirector && 'Prioridad documental y periodo academico no tienen propiedades verificadas; no se registran como metadatos oficiales.',
+        entry.numberingCleanupPending && 'El documento está emitido. La intención de numeración requiere revisión.',
+      ].filter(Boolean).join(' ')
       setAlfrescoDocuments((current) => [document, ...current.filter((item) => item.id !== document.id)])
+      if (delivery?.distributionPending) {
+        window.dispatchEvent(new Event('uac:alfresco-document-created'))
+        return { ok: true, document, distributionPending: true, distributionError: delivery.distributionError }
+      }
       if (responseContext) {
-        try {
+        if (!session.canLinkOfficialResponse) {
+          setResponseNotice('Documento emitido. La vinculación está deshabilitada y el encargo conserva su estado.')
+        } else try {
           const linked = await linkAssignmentResponse({ ...responseContext, responseDocumentId: entry.id }, session.csrfToken)
           handleAttentionChanged(linked)
           setResponseNotice('Respuesta emitida y vinculada. La asignación sigue pendiente hasta que marques su atención.')
@@ -348,7 +349,7 @@ function ApplicationShell({ session, onLogout }) {
         setResponseContext(null)
       }
       window.dispatchEvent(new Event('uac:alfresco-document-created'))
-      return { ok: true, document, warning }
+      return { ok: true, document, warning, distributionConfirmed: delivery?.emissionConfirmed === true && delivery.distributed === true }
     } catch (error) {
       return { ok: false, error: error?.message || 'No se pudo completar el envío a Alfresco.', uncertain: Boolean(error?.uncertain), emittedNodeId: error?.emittedNodeId || documentData.existingNodeId || '' }
     } finally {
@@ -359,6 +360,7 @@ function ApplicationShell({ session, onLogout }) {
   const ActivePage = rolePages[getDashboardRoleId(session)]
   const attentionProps = { userId: currentOffice.userId, csrfToken: session.csrfToken,
     canReviewOwnAttention: session.canReviewOwnAttention === true,
+    canReviewProposals: isUnitHead,
     writeTrialDocumentId: session.writeTrialDocumentId,
     canAttend: session.canAttendAssignments === true, canLinkResponse: session.canLinkOfficialResponse === true, canIssueResponse: session.canIssueInstitutionalResponse === true,
     onAttentionChanged: handleAttentionChanged, onEmitResponse: handleEmitResponse }
@@ -380,11 +382,15 @@ function ApplicationShell({ session, onLogout }) {
         <main className="main-content">{responseNotice && <p className="form-message" role="status">{responseNotice}</p>}{activePanel === 'notificaciones'
           ? <NotificationsPage notifications={visibleNotifications} onViewDocument={handleViewNotification} />
           : activePanel === 'aprobar-cierres'
-          ? <ClosureInbox allowed={isDirector && canReadAlfresco} csrfToken={session.csrfToken} scopeKey={`${currentOffice.userId}:${session.dependency}`} />
-          : activePanel === 'documentos-enviados' && !isDirector
-          ? <DirectorPage key={activePanel} title="Emitidos" mode="sent" allowAlfresco={canReadAlfresco} inbox={emittedInbox} userId={currentOffice.userId} csrfToken={session.csrfToken} canLinkExisting={session.canLinkOfficialResponse === true} showClosure={false} />
+          ? <ClosureInbox actorId={currentOffice.userId} allowed={isDirector && canReadAlfresco} csrfToken={session.csrfToken} scopeKey={`${currentOffice.userId}:${session.dependency}`} />
+          : activePanel === 'documentos-enviados'
+          ? <DirectorPage key={activePanel} title="Emitidos" mode="sent" allowAlfresco={canReadAlfresco} inbox={emittedInbox} userId={currentOffice.userId}
+              csrfToken={session.csrfToken} canLinkExisting={session.canLinkOfficialResponse === true} showClosure={isDirector}
+              canDispatch={isDirector && canDispatchInternal} dispatchDirectory={dispatchDirectory} recipientRoles={recipientRoles}
+              recipients={recipients} recipientsError={recipientsError} recipientsLoading={recipientsLoading} onDispatch={handleDispatch}
+              writeTrialDocumentId={session.writeTrialDocumentId} />
           : activePanel === 'nuevo-documento'
-          ? <>{responseContext && <p className="form-message">Respuesta al documento {responseContext.documentId}. Emitir no marca la asignación como atendida.</p>}<DocumentForm allowAlfrescoUpload={canUploadDocuments} csrfToken={session.csrfToken} onSubmit={handleDocumentSubmit} panelLabel={`Panel ${role.label} · ${currentOffice.acronym}`} user={currentOffice} /></>
+          ? <>{session.officialDraftsAvailable && !responseContext && <OfficialDrafts writesEnabled={session.officialDraftWritesEnabled === true} formalizationEnabled={session.officialFormalizationEnabled === true} distributionDependencies={isDirector ? currentOffice.distributionDependencies : []} csrfToken={session.csrfToken} />}{responseContext && <p className="form-message">Respuesta al documento {responseContext.documentId}. Emitir no marca la asignación como atendida.</p>}<DocumentForm allowAlfrescoUpload={canUploadDocuments} directorDeliveryRetryAvailable={session.directorDeliveryRetryAvailable === true} csrfToken={session.csrfToken} onSubmit={handleDocumentSubmit} panelLabel={`Panel ${role.label} · ${currentOffice.acronym}`} user={currentOffice} /></>
           : isUnitHead && ['documentos-recibidos', 'derivaciones-enviadas'].includes(activePanel)
             ? <JefeUnidadPage key={activePanel} allowAlfresco={canReadAlfresco} description={activeItem.description} inbox={visibleInbox} title={activeItem.label} userId={currentOffice.userId} mode={activePanel === 'derivaciones-enviadas' ? 'sent' : 'received'} recipientRoles={recipientRoles} recipients={recipients} recipientsLoading={recipientsLoading} recipientsError={recipientsError} onDispatch={handleDispatch} {...attentionProps} />
           : isSpecialist && ['documentos-recibidos', 'mis-asignaciones'].includes(activePanel)

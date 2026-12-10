@@ -7,12 +7,12 @@ import { RelatedResponses } from './RelatedResponses'
 import { PdfPreview } from './PdfPreview'
 
 /* eslint-disable react/prop-types */
-export function ClosureInbox({ allowed, csrfToken, scopeKey }) {
+export function ClosureInbox({ actorId, allowed, csrfToken, scopeKey }) {
   const inbox = useAssignmentInbox({ active: allowed, allowed, loadInbox: getClosureInbox, scopeKey })
-  return <ClosureInboxView inbox={inbox} allowed={allowed} csrfToken={csrfToken} />
+  return <ClosureInboxView actorId={actorId} inbox={inbox} allowed={allowed} csrfToken={csrfToken} />
 }
 
-export function ClosureInboxView({ inbox, allowed, csrfToken, initialCategory = 'APTAS' }) {
+export function ClosureInboxView({ actorId, inbox, allowed, csrfToken, initialCategory = 'APTAS' }) {
   const [selectedId, setSelectedId] = useState('')
   const [category, setCategory] = useState(initialCategory)
   const categories = { APTAS: 'Aptas para cierre', PENDIENTES: 'Pendientes', CERRADAS: 'Cerradas' }
@@ -38,7 +38,7 @@ export function ClosureInboxView({ inbox, allowed, csrfToken, initialCategory = 
     </tr></thead><tbody>{visible.map(d => <tr key={d.closure.key}>
       <td>{d.subject || d.attachmentName}<small> · {d.attachmentName}</small><p>UUID: {d.id}</p></td>
       <td>{d.closure.dependency.toUpperCase()}</td><td>{d.closure.responsibleUserIds.join(', ') || 'Sin responsables verificables'}</td>
-      <td>{d.closure.category === 'CERRADAS' ? 'Cierre real verificado' : d.closure.compliance === 'BLOCKED' ? 'Pendiente de atención o con bloqueos' : d.closure.compliance === 'INDETERMINATE' ? 'Indeterminada: evidencia insuficiente' : 'Cumplimiento documental verificado'}<ul>{d.closure.evaluation.blockingReasons.map(code => <li key={code}>{closureReasonMessage(code)} <small>{code}</small></li>)}</ul></td>
+      <td>{d.closure.category === 'CERRADAS' ? 'Cierre real verificado' : d.closure.closureOperationState === 'PREPARED' ? 'Cierre pendiente de conciliación' : d.closure.closureOperationState === 'UNCERTAIN' ? 'Resultado de cierre indeterminado' : d.closure.closureOperationState === 'ABORTED' ? 'Operación de cierre descartada' : d.closure.compliance === 'BLOCKED' ? 'Pendiente de atención o con bloqueos' : d.closure.compliance === 'INDETERMINATE' ? 'Indeterminada: evidencia insuficiente' : 'Cumplimiento documental verificado'}<ul>{d.closure.evaluation.blockingReasons.map(code => <li key={code}>{closureReasonMessage(code)} <small>{code}</small></li>)}</ul></td>
       <td>{d.closure.evaluation.summary?.pending ?? 'No determinado'}</td><td>{d.createdAt ? new Date(d.createdAt).toLocaleString('es-PE') : 'No registrada'}</td>
       <td><button type="button" onClick={() => setSelectedId(d.id)}>Abrir y evaluar</button></td>
       <td>{d.closure.category === 'CERRADAS' ? `${new Date(d.closure.closedAt).toLocaleString('es-PE')} · ${d.closure.closedBy}` : 'Sin cierre real acreditado'}</td>
@@ -46,7 +46,7 @@ export function ClosureInboxView({ inbox, allowed, csrfToken, initialCategory = 
     {selected && !inbox.error && <section key={selected.closure.key} aria-label="Documento para decisión">
       <button type="button" onClick={() => setSelectedId('')}>Cerrar vista previa</button>
       <h2>{selected.subject}</h2>
-      <ClosurePanel key={inbox.lastUpdated || selected.closure.key} documentId={selected.id} csrfToken={csrfToken} onChanged={inbox.refresh} autoEvaluate readOnly={inbox.loading || inbox.refreshing} />
+      <ClosurePanel actorId={actorId} key={inbox.lastUpdated || selected.closure.key} documentId={selected.id} csrfToken={csrfToken} onChanged={inbox.refresh} autoEvaluate readOnly={inbox.loading || inbox.refreshing} />
       <RelatedResponses documentId={selected.id} csrfToken={csrfToken} />
       <p>Las relaciones de anexos y antecedentes requieren un contrato institucional; las respuestas se consultan por separado.</p>
       <PdfPreview nodeId={selected.id} declaredMimeType={selected.mimeType} fileName={selected.attachmentName} />

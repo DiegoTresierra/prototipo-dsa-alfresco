@@ -59,9 +59,11 @@ test('own emission is not permission to distribute or bypass Direction review', 
 test('GET-based code resolver rejects incomplete unit pagination and never infers personal initials', async () => {
   const identity = { dependency: 'DTI', functionalRole: 'especialista', person: { id: 'person-fixture', firstName: 'Ignored Name' } }
   const settings = { documentIssuerAssignments: { 'person-fixture': { unitId, documentCode: 'DTI-UNIT-AA', signatoryCode: 'AA' } } }
-  const get = async path => path.includes('/children') ? { list: { entries: [], pagination: { count: 0, skipCount: 0, totalItems: 1, hasMoreItems: true } } } :
+  let validPage = false
+  const get = async path => path.includes('/children') ? { list: { entries: [], pagination: { count: 0, skipCount: 0, totalItems: validPage ? 0 : 1, hasMoreItems: !validPage } } } :
     { entry: { id: unitId, nodeType: 'gdo:unidad', properties: { 'gdo:estadoUnidad': 'ACTIVA', 'gdo:codigoUnidad': 'UNIT', 'gdo:codigoDependencia': 'DTI' } } }
   await assert.rejects(resolveDocumentIssuer(settings, identity, get), /UNIT_NOT_VERIFIED/)
+  validPage = true
   delete settings.documentIssuerAssignments['person-fixture'].signatoryCode
   await assert.rejects(resolveDocumentIssuer(settings, identity, get), /CODE_CONFLICT/)
 })

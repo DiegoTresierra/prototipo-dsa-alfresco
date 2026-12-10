@@ -21,6 +21,7 @@ test('HTTP hierarchical dispatch preserves one PDF, parent obligations, traceabi
     // This scenario injects its own verified provider after testing its absence.
     // A developer's private hierarchy configuration must not alter the fixture.
     ALFRESCO_HIERARCHY_STORAGE: '',
+    ISOLATED_BACKEND_RUNTIME: 'fixture',
     PORT: '0', SESSION_SECRET: 'dispatch-test-secret', ALFRESCO_TARGET: 'https://alfresco.invalid',
     ALFRESCO_DIAGNOSTICS: 'true',
     KEYCLOAK_ISSUER: 'https://keycloak.invalid', KEYCLOAK_CLIENT_ID: 'test', KEYCLOAK_REDIRECT_URI: 'http://localhost/callback',
@@ -323,9 +324,14 @@ test('HTTP hierarchical dispatch preserves one PDF, parent obligations, traceabi
   assert.equal((await dispatch(realShapeRequest, realShapeActor)).status, 200, 'ordinary parents verification and idempotence remain valid')
   denied.add(actualId)
   const scopeReadsBeforeDenial = calls.filter(({ path }) => path.includes('/nodes/') && path.endsWith('/children')).length
+  const writesBeforeDenial = calls.filter(({ method }) => method === 'PUT').length
   const nodeFailure = await dispatch({ ...realShapeRequest, requestKey: 'node-acl-denied' }, realShapeActor)
   assert.equal(nodeFailure.status, 403)
-  assert.equal((await nodeFailure.json()).diagnostic.reason, 'ALFRESCO_NODE_READ_REJECTED')
+  const deniedBody = await nodeFailure.json()
+  assert.equal(deniedBody.diagnostic.reason, 'ALFRESCO_NODE_READ_REJECTED')
+  assert.equal(deniedBody.outcome, 'REJECTED_BEFORE_WRITE')
+  assert.equal(deniedBody.requestKey, 'node-acl-denied')
+  assert.equal(calls.filter(({ method }) => method === 'PUT').length, writesBeforeDenial)
   assert.equal(calls.filter(({ path }) => path.includes('/nodes/') && path.endsWith('/children')).length, scopeReadsBeforeDenial, 'a PDF ACL denial never triggers an alternate scope authorization')
   assert.ok(calls.filter(c => c.method !== 'GET').every(c => c.path.endsWith('/search') || c.method === 'PUT' && /\/nodes\/[^/]+$/.test(c.path)))
 })

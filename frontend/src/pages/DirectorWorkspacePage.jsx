@@ -65,8 +65,11 @@ export function DirectorWorkspacePage({ title, description, activePanel, office,
 
   if (activePanel === 'seguimiento') {
     const related = [...new Map([...sent, ...received].map((document) => [document.id, document])).values()]
+    const emittedRecords = emittedInbox?.dispatchRecords || []
+    const emittedIds = new Set(emittedRecords.map(record => record.id))
+    const registered = [...dispatchRecords.filter(record => !emittedIds.has(record.id)), ...emittedRecords]
     return <DispatchTracking description="Consulta los encargos registrados sobre los documentos de tu dependencia." documents={related}
-      dispatchRecords={dispatchRecords} error={dispatchError || inbox?.error || (!allowAlfresco ? 'La consulta requiere permiso de lectura.' : '')}
+      dispatchRecords={registered} error={dispatchError || inbox?.error || (!allowAlfresco ? 'La consulta requiere permiso de lectura.' : '')}
       loading={inbox?.loading} title={title} />
   }
 

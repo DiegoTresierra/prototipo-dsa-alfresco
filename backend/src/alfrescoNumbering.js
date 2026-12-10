@@ -96,6 +96,7 @@ export async function enumerateIssuedRecords({ rootIds, get, decode }) {
 
 function validateRecord(record) {
   if (typeof record?.documentCode !== 'string' || !record.documentCode.trim() ||
+      record.documentType !== undefined && (typeof record.documentType !== 'string' || !record.documentType.trim()) ||
       !Number.isSafeInteger(record.cycle) || !Number.isSafeInteger(record.number) || record.number < 1) {
     throw failure('NUMBERING_INVALID_OFFICIAL_RECORD')
   }
@@ -107,8 +108,8 @@ function validateRecord(record) {
 function sequenceKey(scope) {
   const sequence = scope.sequence
   return JSON.stringify(sequence
-    ? [sequence.dependency, sequence.unitId, sequence.documentType, sequence.period, scope.cycle]
-    : [scope.documentCode, scope.cycle])
+    ? [sequence.dependency, sequence.unitId, String(sequence.documentType || '').toUpperCase(), sequence.period, scope.cycle]
+    : [scope.documentCode, scope.documentType ? String(scope.documentType).toUpperCase() : null, scope.cycle])
 }
 
 function matchesSequence(record, scope) {
@@ -116,7 +117,8 @@ function matchesSequence(record, scope) {
 }
 
 function legacyFloorRecord(record, scope) {
-  if (!scope.sequence || record.sequence || record.cycle !== scope.cycle) return false
+  if (!scope.sequence) return Boolean(scope.documentType && !record.documentType && record.documentCode === scope.documentCode && record.cycle === scope.cycle)
+  if (record.sequence || record.cycle !== scope.cycle) return false
   const dependency = scope.sequence.dependency
   // Legacy records have no verified semester or stable unit UUID. Use a
   // conservative floor from the office's historical unit/personal series.
@@ -129,6 +131,10 @@ export function nextOfficialNumber(records, scope) {
   for (const record of records) {
     validateRecord(record)
     if (legacyFloorRecord(record, scope)) {
+      if (!record.documentId || used.has(record.number) && used.get(record.number) !== record.documentId) {
+        throw failure('NUMBERING_DUPLICATE_OFFICIAL_RECORD')
+      }
+      used.set(record.number, record.documentId)
       maximum = Math.max(maximum, record.number)
       continue
     }
@@ -144,9 +150,9 @@ export function nextOfficialNumber(records, scope) {
 export function createAlfrescoNumberedIssuer(adapter) {
   const withSequence = createDocumentQueue()
   const uncertain = new Map()
-  return async ({ documentCode, sequence, requestKey, now = new Date(), payload }) => {
+  return async ({ documentCode, documentType, sequence, requestKey, now = new Date(), payload }) => {
     if (typeof requestKey !== 'string' || !requestKey.trim()) throw failure('NUMBERING_REQUEST_KEY_REQUIRED')
-    const scope = { ...numberingScope(documentCode, now), ...(sequence ? { sequence } : {}) }
+    const scope = { ...numberingScope(documentCode, documentType || now, documentType ? now : undefined), ...(sequence ? { sequence } : {}) }
     const key = sequenceKey(scope)
     return withSequence(key, async () => {
       await adapter.assertReady(scope)
@@ -157,20 +163,26 @@ export function createAlfrescoNumberedIssuer(adapter) {
         validateRecord(result.record)
         if (!matchesSequence(result.record, scope)) throw failure('NUMBERING_RETRY_CONFLICT')
         if (!result.record.documentId) throw failure('NUMBERING_INVALID_OFFICIAL_RECORD')
+        nextOfficialNumber(await adapter.list(scope, payload), scope)
         await adapter.finalize?.(result.record, payload)
         await adapter.verify(result.record, payload)
         const visible = await adapter.list(scope, payload)
         if (!visible.some((record) => record.documentId === result.record.documentId && record.number === result.record.number &&
             record.documentCode === scope.documentCode && record.cycle === scope.cycle)) throw failure('NUMBERING_WRITE_NOT_VISIBLE')
+        await adapter.pending?.confirm(scope, payload, result.record)
         if (uncertain.get(key) === requestKey) uncertain.delete(key)
         return result.record
       }
       if (result?.state !== 'absent' || uncertain.has(key)) throw failure('NUMBERING_RESULT_UNCERTAIN')
+      // A durable attempt from another request in this sequence must be reconciled
+      // before allocating another number, including after a process restart.
+      await adapter.pending?.check(scope, payload)
       const records = await adapter.list(scope, payload)
       const allocation = { ...scope, requestKey, number: nextOfficialNumber(records, scope).next }
       // Adapter writes a durable attempt identity in Alfresco before an uncertain
       // creation can be retried. There is no local counter or persistent ledger.
       uncertain.set(key, requestKey)
+      await adapter.pending?.begin(scope, payload, allocation)
       try {
         const emitted = await adapter.emit(allocation, payload)
         validateRecord(emitted)
@@ -184,6 +196,7 @@ export function createAlfrescoNumberedIssuer(adapter) {
         const visible = await adapter.list(scope, payload)
         if (!visible.some((record) => record.documentId === emitted.documentId && record.documentCode === emitted.documentCode &&
             record.cycle === emitted.cycle && record.number === emitted.number)) throw failure('NUMBERING_WRITE_NOT_VISIBLE')
+        await adapter.pending?.confirm(scope, payload, emitted)
         uncertain.delete(key)
         return emitted
       } catch (cause) {

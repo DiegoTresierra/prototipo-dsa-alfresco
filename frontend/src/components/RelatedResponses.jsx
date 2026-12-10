@@ -5,7 +5,7 @@ import { ResponseComposer } from './ResponseComposer'
 import { ResponseProposals } from './ResponseProposals'
 
 /* eslint-disable react/prop-types */
-export function RelatedResponses({ documentId, canIssue = false, csrfToken, onChanged, onEmit, showOriginals = false }) {
+export function RelatedResponses({ documentId, canIssue = false, canLink = false, csrfToken, onChanged, onEmit, showOriginals = false }) {
   const [result, setResult] = useState(null)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -16,8 +16,8 @@ export function RelatedResponses({ documentId, canIssue = false, csrfToken, onCh
     try { setResult(await getLinkedResponses(documentId)) } catch (error) { setMessage(error.message) } finally { setBusy(false) }
   }
   return <section className="dispatch-summary">
-    <ResponseProposals key={documentId} documentId={documentId} />
-    {canIssue && <ResponseComposer documentId={documentId} csrfToken={csrfToken} onEmit={onEmit} onLinked={(result) => { onChanged?.(result); load() }} />}
+    <ResponseProposals key={documentId} documentId={documentId} csrfToken={csrfToken} />
+    {(canIssue || canLink) && <ResponseComposer documentId={documentId} csrfToken={csrfToken} canLink={canLink} onEmit={canIssue ? onEmit : undefined} onLinked={(result) => { onChanged?.(result); load() }} />}
     <button type="button" className="button-secondary" disabled={busy} onClick={load}>Consultar respuestas relacionadas</button>
     {showOriginals && <button type="button" disabled={busy} onClick={async () => {
       setBusy(true); setMessage('')

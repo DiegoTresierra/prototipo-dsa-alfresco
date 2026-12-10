@@ -24,9 +24,8 @@ test('official form restores same key and parameters after reload, including a p
     assert.ok(html.includes('Original subject'))
     assert.ok(html.includes('Original description'))
     assert.match(html, /<input[^>]*name="documentPeriod"[^>]*readonly=""[^>]*value="2025 - II"/)
-    assert.match(html, /<input[^>]*name="documentYear"[^>]*readonly=""[^>]*value="2025"/)
     assert.ok(html.includes('Conciliar emisión pendiente'))
-    assert.match(html, /Ciclo documental<\/span><input[^>]*readonly=""[^>]*value="2025"/)
+    assert.match(html, /Ciclo documental<\/span><input[^>]*readonly=""[^>]*value="Se determina al emitir"/)
   } finally {
     await server.close()
     if (previous === undefined) delete globalThis.window

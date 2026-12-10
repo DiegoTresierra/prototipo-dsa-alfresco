@@ -58,6 +58,8 @@ export function decodeEmissionMetadata(node) {
   if (![1, 2].includes(identity?.version) || (identity.version === 2 && !validOrganizationalSequence(identity.sequence, properties[proposedEmissionProperties.documentCode]))) throw fail()
   const record = {
     documentId: node.id, documentCode: properties[proposedEmissionProperties.documentCode],
+    ...(identity.sequence ? { documentType: identity.sequence.documentType } :
+      typeof properties['gd:tipoDocumental'] === 'string' ? { documentType: properties['gd:tipoDocumental'] } : {}),
     cycle: properties[proposedEmissionProperties.cycle], number,
     actorId: identity.actorId, requestKey: identity.requestKey, payloadHash: identity.payloadHash,
     ...(identity.version === 2 ? { sequence: identity.sequence } : {}),

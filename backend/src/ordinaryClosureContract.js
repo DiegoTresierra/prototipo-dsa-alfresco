@@ -12,13 +12,21 @@ export function closureSourceHash(envelope) {
   const { revision, closureProcesses, closureOperations, ...source } = envelope
   return evidenceHash(source)
 }
+function validPlacement(value) {
+  const folder = id => typeof id === 'string' && /^[A-Za-z0-9-]{1,250}$/.test(id)
+  return exact(value, ['source', 'destination', 'fingerprint', 'originalState', 'updateState']) &&
+    folder(value.source) && folder(value.destination) && value.source !== value.destination && hash(value.fingerprint) &&
+    (value.originalState === null || typeof value.originalState === 'string' && value.originalState.length <= 250) &&
+    typeof value.updateState === 'boolean' && (!value.updateState || ['POR_ATENDER', 'ATENDIDO'].includes(value.originalState))
+}
 export function validateOrdinaryClosures(envelope) {
   if (envelope.closureProcesses === undefined && envelope.closureOperations === undefined) return
   if (!Array.isArray(envelope.closureProcesses) || !Array.isArray(envelope.closureOperations)) fail()
   const ops = new Map(), deps = new Set()
   const assignments = new Map(envelope.dispatches.flatMap(d => d.recipients).map(a => [a.id, a]))
   for (const o of envelope.closureOperations) {
-    if (!exact(o, ['schemaVersion', 'executionMode', 'id', 'processId', 'documentId', 'dependency', 'actorUserId', 'requestKey', 'reason', 'expectedEnvelopeRevision', 'phase', 'at', 'payloadHash', 'sourceHash', 'evaluationHash']) ||
+    if (!exact(o, ['schemaVersion', 'executionMode', 'id', 'processId', 'documentId', 'dependency', 'actorUserId', 'requestKey', 'reason', 'expectedEnvelopeRevision', 'phase', 'at', 'payloadHash', 'sourceHash', 'evaluationHash', ...(o?.placement === undefined ? [] : ['placement'])]) ||
+        (o.placement !== undefined && (o.executionMode !== 'ALFRESCO' || !validPlacement(o.placement))) ||
         !mode(o) || ![o.documentId, o.actorUserId, o.requestKey].every(text) || o.documentId !== envelope.documentId ||
         !['dsa', 'dti'].includes(o.dependency) || typeof o.reason !== 'string' || !o.reason.trim() || o.reason.length > 2000 ||
         !Number.isSafeInteger(o.expectedEnvelopeRevision) || o.expectedEnvelopeRevision < 0 || o.expectedEnvelopeRevision >= envelope.revision ||

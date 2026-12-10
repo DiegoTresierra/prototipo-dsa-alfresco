@@ -15,7 +15,9 @@ async function parse(form) {
 }
 test('legitimate generic PDF is reconstructed from a strict field allowlist', async () => {
   const result = await parse(input())
-  assert.deepEqual([...result.keys()], ['filedata', 'name', 'nodeType', 'cm:title', 'cm:description'])
+  assert.deepEqual([...result.keys()], ['filedata', 'name', 'nodeType', 'overwrite', 'autoRename', 'cm:title', 'cm:description'])
+  assert.equal(result.get('overwrite'), 'false')
+  assert.equal(result.get('autoRename'), 'false')
   assert.equal(result.get('cm:title'), 'Title')
   assert.equal(await result.get('filedata').text(), '%PDF-1.7\nfixture')
 })

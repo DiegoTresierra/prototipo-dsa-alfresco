@@ -22,7 +22,7 @@ export function createAlfrescoOrdinaryClosureEngine(settings, options) {
   }
   return { decide: (input, session) => invoke('decide', input, session), reconcile: (input, session) => invoke('reconcile', input, session) }
 }
-function buildEngine(settings, { store, fetchImpl, institutionalProvider, clock = () => new Date() }, executionMode) {
+function buildEngine(settings, { store, fetchImpl, institutionalProvider, placement, beforePrepare, clock = () => new Date() }, executionMode) {
   const schemaVersion = executionMode === 'SIMULATED' ? 1 : 2
   const preflight = createClosurePreflight(settings, { fetchImpl, institutionalProvider, clock })
   async function execute(input, session, reconcile) {
@@ -33,6 +33,9 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, clock 
     if (input.scope?.type !== 'dependency' || Object.keys(input.scope).sort().join(',') !== 'dependency,type' || !['dsa', 'dti'].includes(input.scope.dependency)) fail('CLOSURE_INTEGRAL_DISABLED', 403)
     const dependency = input.scope.dependency
     return store.withDocument(input.documentId, async () => {
+      const readCurrent = reconcile && typeof store.readForReconciliation === 'function'
+        ? store.readForReconciliation
+        : store.read
       async function authorize(revision) {
         const identity = await revalidateInstitutionalIdentity(settings, session, fetchImpl)
         if (identity.functionalRole !== 'direccion' || identity.dependency.toLowerCase() !== dependency || !session.capabilities?.includes('documents:read')) fail('CLOSURE_DIRECTION_REQUIRED', 403)
@@ -44,7 +47,7 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, clock 
             !Array.isArray(a.groupIds) || !a.groupIds.length || !a.groupIds.every(g => identity.groups.includes(g))) fail('CLOSURE_AUTHORITY_NOT_VERIFIED', 403)
         return { userId: identity.person.id, functionalRole: 'direccion', dependency, reference: a.reference, groupIds: [...a.groupIds] }
       }
-      let current = await store.read(input.documentId)
+      let current = await readCurrent(input.documentId)
       let authority = await authorize(current.envelope.revision)
       const id = closureOperationId(input.documentId, authority.userId, input.requestKey)
       let op = current.envelope.closureOperations?.find(o => o.id === id)
@@ -55,10 +58,14 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, clock 
       let evaluated = await preflight({ documentId: input.documentId, scope: input.scope }, session)
       if (evaluated.envelopeRevision !== current.envelope.revision) fail('CLOSURE_STALE_EVALUATION')
       if (op?.phase === 'COMMITTED') {
+        if (op.placement && (!placement || !await placement.verify(input.documentId, op.placement, session.authorization, {
+          verifyBaseline: current.envelope.revision === op.expectedEnvelopeRevision + 2,
+        }))) fail('CLOSURE_RESULT_UNCERTAIN', 502)
         const process = current.envelope.closureProcesses.find(p => p.id === op.processId)
         return { process, repeated: true, simulationOnly: executionMode === 'SIMULATED', writesEnabled: executionMode === 'ALFRESCO' }
       }
       if (op && !reconcile) fail('CLOSURE_RECONCILIATION_REQUIRED')
+      if (op && placement && !op.placement) fail('CLOSURE_LEGACY_OPERATION_RECONCILIATION_REQUIRED')
       if (reconcile && !op) fail('CLOSURE_OPERATION_NOT_FOUND')
       if ((current.envelope.closureOperations || []).some(o => o.id !== id && o.phase !== 'COMMITTED')) fail('CLOSURE_RECONCILIATION_REQUIRED')
       if (current.envelope.closureProcesses?.some(p => p.dependency === dependency)) fail('CLOSURE_ALREADY_CLOSED')
@@ -66,15 +73,18 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, clock 
       if (!op && current.envelope.revision !== input.expectedEnvelopeRevision) fail('CLOSURE_STALE_REVISION')
       if (op && (current.envelope.revision !== op.expectedEnvelopeRevision + 1 || closureSourceHash(current.envelope) !== op.sourceHash || evaluationHash(evaluated) !== op.evaluationHash)) fail('CLOSURE_RECONCILIATION_CONFLICT')
       if (!op) {
+        await beforePrepare?.(input.documentId, current.envelope, dependency)
+        const filing = placement && await placement.prepare(input.documentId, dependency, current.envelope, session.authorization)
         op = { schemaVersion, executionMode, id, processId: closureProcessId(input.documentId, dependency), ...intent, phase: 'PREPARED', at: clock().toISOString(),
-          payloadHash: closureIntentHash(intent), sourceHash: closureSourceHash(current.envelope), evaluationHash: evaluationHash(evaluated) }
+          payloadHash: closureIntentHash(intent), sourceHash: closureSourceHash(current.envelope), evaluationHash: evaluationHash(evaluated),
+          ...(filing ? { placement: filing } : {}) }
         current = await store.save(input.documentId, { ...current.envelope, revision: current.envelope.revision + 1,
           closureProcesses: current.envelope.closureProcesses || [], closureOperations: [...(current.envelope.closureOperations || []), op] }, current.raw)
       }
       // Own journal changes are excluded from evidence hashes, never documentary changes.
       authority = await authorize(current.envelope.revision)
       evaluated = await preflight({ documentId: input.documentId, scope: input.scope }, session)
-      const fresh = await store.read(input.documentId)
+      const fresh = await readCurrent(input.documentId)
       if (fresh.raw !== current.raw || evaluated.envelopeRevision !== current.envelope.revision || closureSourceHash(fresh.envelope) !== op.sourceHash ||
           evaluated.preliminaryCompliance !== 'MET' || evaluated.blockingReasons.length || evaluationHash(evaluated) !== op.evaluationHash) fail('CLOSURE_STALE_EVALUATION')
       const process = { schemaVersion, executionMode, id: op.processId, documentId: input.documentId, dependency, state: 'CERRADA', authority,
@@ -84,9 +94,10 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, clock 
         events: [{ id: `${id}-closed`, operationId: id, action: 'CLOSE_INTERVENTION', actorUserId: authority.userId, at: op.at, requestKey: op.requestKey, payloadHash: op.payloadHash }] }
       const next = { ...current.envelope, revision: current.envelope.revision + 1,
         closureProcesses: [...current.envelope.closureProcesses, process], closureOperations: current.envelope.closureOperations.map(o => o.id === id ? { ...o, phase: 'COMMITTED' } : o) }
-      await store.save(input.documentId, next, current.raw)
+      const metadata = op.placement ? await placement.apply(input.documentId, dependency, op.placement, current.raw, session.authorization) : {}
+      await store.save(input.documentId, next, current.raw, metadata)
       const verified = await store.read(input.documentId)
-      if (verified.raw !== JSON.stringify(next)) fail('CLOSURE_RESULT_UNCERTAIN', 502)
+      if (verified.raw !== JSON.stringify(next) || op.placement && !await placement.verify(input.documentId, op.placement, session.authorization, { verifyBaseline: true })) fail('CLOSURE_RESULT_UNCERTAIN', 502)
       return { process: verified.envelope.closureProcesses.find(p => p.id === process.id), repeated: false, simulationOnly: executionMode === 'SIMULATED', writesEnabled: executionMode === 'ALFRESCO' }
     })
   }

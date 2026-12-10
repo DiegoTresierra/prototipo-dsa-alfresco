@@ -57,8 +57,9 @@ export function fixture() {
       if (state.failure === 'before-create') { state.failure = ''; throw new Error('timeout-before-create') }
       const form = options.body
       assert.equal(form.get('autoRename'), 'false')
-      const n = { id: 'proposal-node', name: form.get('name'), isFile: true, nodeType: 'cm:content', createdByUser: { id: actor.id },
+      const n = { id: 'proposal-node', name: form.get('name'), parentId: 'drafts', isFile: true, nodeType: 'cm:content', createdByUser: { id: actor.id },
         allowableOperations: ['update'], content: { mimeType: 'application/pdf' }, aspectNames: JSON.parse(form.get('aspectNames')),
+        permissions: { isInheritanceEnabled: true, inherited: ['GROUP_DSA', 'GROUP_DTI'].map(authorityId => ({ authorityId, name: 'Consumer', accessStatus: 'ALLOWED' })) },
         properties: { 'cm:versionLabel': '1.0', 'cm:autoVersion': form.get('cm:autoVersion') === 'true', 'cm:title': form.get('cm:title'), 'cm:description': form.get('cm:description'), 'gd:dependenciaOrigen': form.get('gd:dependenciaOrigen') } }
       state.nodes.set(n.id, n)
       state.versionMap.set('1.0', { node: structuredClone(n), bytes: Buffer.from(await form.get('filedata').arrayBuffer()), description: '' })
@@ -97,6 +98,38 @@ export function fixture() {
         return json({ entry: { ...v.node, id: versionId } })
       }
     }
+        // Simulación del catálogo CMM utilizado en la emisión oficial.
+    if (
+      method === 'GET' &&
+      u.pathname === '/alfresco/api/-default-/private/alfresco/versions/1/cmm/gd_uac/aspects/clasificacion'
+    ) {
+      return json({
+        entry: {
+          name: 'clasificacion',
+          properties: [{
+            name: 'tipoDocumental',
+            prefixedName: 'gd:tipoDocumental',
+            dataType: 'd:text',
+            multiValued: false,
+            constraints: [{
+              type: 'LIST',
+              parameters: [{
+                name: 'allowedValues',
+                listValue: [
+                  'OFICIO',
+                  'MEMORANDO',
+                  'INFORME',
+                  'CARTA',
+                  'PROVEIDO',
+                  'RESOLUCION',
+                ],
+              }],
+            }],
+          }],
+        },
+      })
+    }
+
     throw new Error(`Unexpected fixture request ${method} ${u.pathname}`)
   }
   const withDocument = createDocumentQueue()

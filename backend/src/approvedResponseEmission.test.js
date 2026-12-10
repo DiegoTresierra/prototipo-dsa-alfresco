@@ -7,6 +7,8 @@ import { createOfficialEmissionService } from './officialEmissionService.js'
 import { createApprovedResponseEmission } from './approvedResponseEmission.js'
 import { proposalMetadataHash, assertReviewResponseLink, applyReviewEvent } from './responseReview.js'
 
+const numberedNodes = official => [...official.nodes.values()].filter(node => node.isFile && node.properties?.['gd:numero'] != null)
+
 async function integrated(t, { approved = true, typed = true, legacy = false } = {}) {
   const f = await setup('jefe-unidad')
   if (typed) {
@@ -28,6 +30,9 @@ async function integrated(t, { approved = true, typed = true, legacy = false } =
   const e = officialFixture(t)
   const legacyResult = legacy ? await e.service.issue(e.session('DSA', 'direction'), e.input('legacy-before-review')) : null
   e.service.release()
+  const proposalNode = f.state.nodes.get('proposal-node')
+  proposalNode.file = Buffer.from(f.state.versionMap.get('1.0').bytes)
+  e.nodes.set(proposalNode.id, proposalNode)
   const roots = Object.fromEntries(['DTI', 'DSA'].map((dep) => [dep, { ...e.settings.officeInboxNodeIds[dep], reviewSource: f.settings.officeInboxNodeIds[dep].porAtender }]))
   Object.assign(f.settings, { alfrescoTarget: e.settings.alfrescoTarget, officeInboxNodeIds: roots, dispatchPersistence: 'alfresco',
     dispatchPilot: e.settings.dispatchPilot, distributionService: e.settings.distributionService, officeGroupIds: e.settings.officeGroupIds, officialEmission: e.settings.officialEmission })
@@ -47,10 +52,16 @@ async function integrated(t, { approved = true, typed = true, legacy = false } =
     if (e.nodes.has(id)) {
       if (method === 'PUT') {
         const body = JSON.parse(options.body)
-        assert.deepEqual(Object.keys(body), ['aspectNames'], 'no ACL or metadata mutation on the official PDF')
-        e.nodes.get(id).aspectNames = body.aspectNames
+        assert.ok(Object.keys(body).every(key => ['aspectNames', 'properties'].includes(key)))
+        if (body.aspectNames) e.nodes.get(id).aspectNames = body.aspectNames
+        if (body.properties) Object.assign(e.nodes.get(id).properties, body.properties)
+        if (body.properties?.['gd:numero'] && e.conditions.timeoutAfterCreate) {
+          e.conditions.timeoutAfterCreate = false
+          throw new Error('timeout-after-proposal-numbering')
+        }
         return Response.json({ entry: e.nodes.get(id) })
       }
+      if (id === 'proposal-node' && method === 'GET' && /\/(content|versions|targets)(\/|$)/.test(u.pathname)) return f.fetchImpl(url, options)
       if (u.pathname.endsWith('/targets')) {
         if (method === 'POST') {
           if (conditions.referenceDenied) return Response.json({}, { status: 403 })
@@ -77,32 +88,32 @@ async function integrated(t, { approved = true, typed = true, legacy = false } =
   return { f, e, conditions, input, make, references, legacyResult, get official() { return official }, restart() { official.release(); official = makeOfficial(); return make() } }
 }
 
-test('approved bytes use the existing real issuer, counter, identity and distribution; UUIDs stay separate', async (t) => {
+test('approved proposal is numbered and distributed in place with the same UUID', async (t) => {
   const x = await integrated(t)
   const before = x.f.envelope()
   const result = await x.make().emit(x.input, x.f.sessions.direction)
   assert.equal(result.process.state, 'EMITIDA'); assert.equal(result.emission.record.number, 1)
   assert.equal(result.emission.record.documentCode, 'DSA')
   assert.deepEqual(result.metadataWarnings, ['DOCUMENT_PRIORITY_NOT_PERSISTED', 'ACADEMIC_PERIOD_NOT_PERSISTED'])
-  assert.notEqual(result.emission.record.documentId, result.process.proposalDocumentId)
+  assert.equal(result.emission.record.documentId, result.process.proposalDocumentId)
   assert.notEqual(result.emission.record.documentId, 'original')
   assert.deepEqual(x.e.nodes.get(result.emission.record.documentId).file, x.f.state.versionMap.get('1.0').bytes)
   assert.ok(x.e.children.get('DTI-attention').includes(result.emission.record.documentId))
-  assert.ok(x.references.has(result.emission.record.documentId))
+  assert.equal(x.f.state.linked, true)
   assert.deepEqual(x.f.envelope().dispatches, before.dispatches)
   assert.equal(x.f.state.original.properties['gd:estado'], 'PENDIENTE')
   assert.equal(x.f.envelope().history.at(-1).action, 'DOCUMENT_RESPONSE_LINKED')
   const again = await x.restart().emit(x.input, x.f.sessions.direction)
   assert.equal(again.repeated, true); assert.equal(again.emission.record.documentId, result.emission.record.documentId)
   assert.deepEqual(again.metadataWarnings, result.metadataWarnings)
-  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
+  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 0)
 })
 
 test('missing approval and missing approved type block before an official PDF is created', async (t) => {
   for (const options of [{ approved: false }, { typed: false }]) {
     const x = await integrated(t, options)
     await assert.rejects(x.make().emit(x.input, x.f.sessions.direction), options.approved === false ? /APPROVAL_REQUIRED/ : /DOCUMENT_TYPE_REQUIRED/)
-    assert.equal([...x.e.nodes.values()].filter((n) => n.isFile).length, 0)
+    assert.equal(numberedNodes(x.e).length, 0)
   }
 })
 
@@ -115,7 +126,7 @@ test('changed content, empty/missing version and altered metadata never issue', 
   ]) {
     const x = await integrated(t); mutate(x.f)
     await assert.rejects(x.make().emit(x.input, x.f.sessions.direction))
-    assert.equal([...x.e.nodes.values()].filter((n) => n.isFile).length, 0)
+    assert.equal(numberedNodes(x.e).length, 0)
   }
 })
 
@@ -129,7 +140,7 @@ test('wrong actor/department, revoked authority, stale UI and ACL denials cannot
   ]) {
     const x = await integrated(t); mutate(x)
     await assert.rejects(x.make().emit(x.input, x.f.sessions.direction))
-    assert.equal([...x.e.nodes.values()].filter((n) => n.isFile).length, 0)
+    assert.equal(numberedNodes(x.e).length, 0)
   }
   const x = await integrated(t)
   await assert.rejects(x.make().emit(x.input, x.f.sessions.head), /AUTHORITY_REQUIRED/)
@@ -149,7 +160,7 @@ test('timeout after official creation reconciles with the same number and no sec
   const recovered = await x.make().reconcile(x.input, x.f.sessions.direction)
   assert.equal(recovered.emission.record.documentId, failure.emittedNodeId)
   assert.equal(recovered.emission.record.number, 1)
-  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
+  assert.equal(numberedNodes(x.e).length, 1)
 })
 
 test('partial original registration survives a new issuer/coordinator and never emits twice', async (t) => {
@@ -158,7 +169,7 @@ test('partial original registration survives a new issuer/coordinator and never 
   const recovered = await x.restart().reconcile(x.input, x.f.sessions.direction)
   assert.equal(recovered.process.state, 'EMITIDA'); assert.equal(recovered.emission.record.number, 1)
   assert.equal(x.f.envelope().reviewProcesses[0].events.filter((e) => e.action === 'EMIT').length, 1)
-  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
+  assert.equal(numberedNodes(x.e).length, 1)
 })
 
 test('an incomplete HTTP success is reconciled by GET, never trusted as an issued process', async (t) => {
@@ -190,7 +201,7 @@ test('invalidated or stale approval never reserves a number; arbitrary payload a
   x.f.state.original.properties['gd:asignaciones'] = JSON.stringify(envelope)
   assert.equal(envelope.reviewProcesses[0].approval, null)
   await assert.rejects(x.make().emit({ ...x.input, expectedRevision: envelope.reviewProcesses[0].revision, expectedVersionId: '2.0' }, x.f.sessions.direction), /APPROVAL_REQUIRED/)
-  assert.equal([...x.e.nodes.values()].filter((n) => n.isFile).length, 0)
+  assert.equal(numberedNodes(x.e).length, 0)
   const y = await integrated(t)
   const stale = y.f.envelope(); stale.reviewProcesses[0].approval.contentSha256 = 'a'.repeat(64)
   y.f.state.original.properties['gd:asignaciones'] = JSON.stringify(stale)
@@ -199,22 +210,22 @@ test('invalidated or stale approval never reserves a number; arbitrary payload a
   await assert.rejects(blocked.emit(y.input, y.f.sessions.direction), /WRITES_DISABLED/)
 })
 
-test('reference failure preserves the official receipt; a new key and empty reconciliation cannot create another PDF', async (t) => {
-  const x = await integrated(t); x.conditions.referenceDenied = true
+test('Emitidos association failure preserves the official receipt; reconciliation reuses the proposal UUID', async (t) => {
+  const x = await integrated(t); x.e.conditions.associationDenied = true
   await assert.rejects(x.make().emit(x.input, x.f.sessions.direction), /RESULT_UNCERTAIN/)
-  const receipt = x.f.envelope().reviewOperations.at(-1).emission
-  assert.ok(receipt); assert.equal(receipt.record.number, 1)
+  assert.equal(numberedNodes(x.e).length, 1)
   await assert.rejects(x.make().emit({ ...x.input, requestKey: 'other-key' }, x.f.sessions.direction), /RECONCILIATION_REQUIRED/)
-  x.conditions.referenceDenied = false
-  assert.equal((await x.restart().reconcile(x.input, x.f.sessions.direction)).emission.record.documentId, receipt.record.documentId)
+  x.e.conditions.associationDenied = false
+  const recovered = await x.make().reconcile(x.input, x.f.sessions.direction)
+  assert.equal(recovered.emission.record.documentId, x.f.proposal.proposalDocumentId)
   await assert.rejects(x.make().emit({ ...x.input, requestKey: 'other-key', expectedRevision: x.f.envelope().reviewProcesses[0].revision }, x.f.sessions.direction), /ALREADY_STARTED/)
-  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
+  assert.equal(numberedNodes(x.e).length, 1)
   const y = await integrated(t)
   y.f.state.onOriginalPut = (envelope) => { if (envelope.reviewOperations.at(-1).action === 'EMIT') throw new Error('timeout-before-official-call') }
   await assert.rejects(y.make().emit(y.input, y.f.sessions.direction))
   y.f.state.onOriginalPut = null
   await assert.rejects(y.make().reconcile(y.input, y.f.sessions.direction), /RESULT_UNCERTAIN/)
-  assert.equal(y.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 0)
+  assert.equal(numberedNodes(y.e).length, 0)
 })
 
 test('altering a PDF cannot use the raw endpoint to bypass review; existing legitimate emission retries still recover', async (t) => {
@@ -222,7 +233,7 @@ test('altering a PDF cannot use the raw endpoint to bypass review; existing legi
   await assert.rejects(x.official.issue(x.f.sessions.direction, { ...x.e.input(), file: Buffer.concat([x.f.state.versionMap.get('1.0').bytes, Buffer.from('\n%changed')]) }), /REVIEW_CLASSIFICATION_REQUIRED/)
   const recovered = await x.official.issue(x.f.sessions.direction, x.e.input('legacy-before-review'))
   assert.equal(recovered.emittedEntry.id, x.legacyResult.emittedEntry.id)
-  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
+  assert.equal(numberedNodes(x.e).length, 1)
 })
 
 test('correct IDs in an HTTP success do not prove secondary delivery; partial identity remains recoverable', async (t) => {
@@ -240,7 +251,7 @@ test('correct IDs in an HTTP success do not prove secondary delivery; partial id
   const result = await x.restart().reconcile(x.input, x.f.sessions.direction)
   assert.equal(result.process.state, 'EMITIDA')
   assert.ok(x.e.children.get('DTI-attention').includes(result.emission.record.documentId))
-  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
+  assert.equal(numberedNodes(x.e).length, 1)
 })
 
 test('external official number mutation never replaces the verified historical receipt', async (t) => {
@@ -253,7 +264,7 @@ test('external official number mutation never replaces the verified historical r
   const p = x.f.envelope().reviewProcesses[0]
   assert.equal(p.events.find((e) => e.action === 'EMIT').emission.record.number, 1)
   assert.equal(x.f.envelope().reviewOperations.at(-1).emission.record.number, 1)
-  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
+  assert.equal(numberedNodes(x.e).length, 1)
 })
 
 test('two concurrent retries of one approval share the original lock and allocate one official UUID', async (t) => {
@@ -263,5 +274,5 @@ test('two concurrent retries of one approval share the original lock and allocat
   assert.equal(a.emission.record.number, b.emission.record.number)
   assert.equal(b.repeated, true)
   assert.equal(x.f.envelope().reviewProcesses[0].events.filter((e) => e.action === 'EMIT').length, 1)
-  assert.equal(x.e.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
+  assert.equal(numberedNodes(x.e).length, 1)
 })
