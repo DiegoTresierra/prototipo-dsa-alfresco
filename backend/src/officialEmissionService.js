@@ -12,7 +12,8 @@ import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
 import { resolveDocumentIssuerWithService } from './documentIssuer.js'
 import { assertNoPendingDraftVersion, readOfficialDraft, verifyOfficialDraft, fileOfficialDraft, officialDraftPolicy } from './officialDrafts.js'
 import { createOfficialNumberingIntent } from './officialNumberingIntent.js'
-import { isBoundedWriteProfile, isEmissionCodeAllowed } from './documentWriteAcceptance.js'
+import { continuousEmissionProfile, isBoundedWriteProfile, isEmissionCodeAllowed } from './documentWriteAcceptance.js'
+import { createSharedOfficialNumbering } from './sharedOfficialNumbering.js'
 import { assertDocumentType } from './documentTypeCatalog.js'
 import { proposalMetadataHash, verifyProposalPdf } from './responseReview.js'
 
@@ -41,7 +42,7 @@ export function officialEmissionPayload(actorId, code, input, review = null) {
 }
 export const officialEmissionPayloadHash = (actorId, code, input, review = null) => sha256(stableJson(officialEmissionPayload(actorId, code, input, review)))
 
-export function createOfficialEmissionService(settings, fetchImpl = (...args) => globalThis.fetch(...args), clock = () => new Date(), withDocument) {
+export function createOfficialEmissionService(settings, fetchImpl = (...args) => globalThis.fetch(...args), clock = () => new Date(), withDocument, sharedCoordinator) {
   const pilot = settings.officialEmission || {}
   let active = 0
   const uncertain = new Set()
@@ -49,12 +50,15 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
   // unconfirmed journals are not considered active and block new allocations.
   const reviewRequests = new Map()
   let releaseLease = () => {}
+  const continuous = settings.dispatchPilot.writeProfile === continuousEmissionProfile
+  const scopedEmission = continuous || settings.dispatchPilot.writeProfile === 'dev-acceptance'
+  let shared
   let exclusion = async () => false
   if (pilot.writesEnabled) {
     validatePilotEnvironment(settings, 'emit')
     if (settings.documentWriteTrial) throw fail('DOCUMENT_WRITE_TRIAL_OPERATION_DENIED', 403)
     const acknowledgement = { dev: officialEmissionAck, institutional: officialInstitutionalEmissionAck }[settings.dispatchPilot.environment]
-    if (!acknowledgement || pilot.expectedTarget !== settings.alfrescoTarget || pilot.acknowledgement !== acknowledgement) throw fail('OFFICIAL_ENVIRONMENT_CONFIRMATION_REQUIRED')
+    if (!continuous && (!acknowledgement || pilot.expectedTarget !== settings.alfrescoTarget || pilot.acknowledgement !== acknowledgement)) throw fail('OFFICIAL_ENVIRONMENT_CONFIRMATION_REQUIRED')
     if (pilot.reconciliationPath || pilot.reconciliationSha256) {
       let raw
       try { raw = fs.readFileSync(pilot.reconciliationPath) } catch { throw fail('OFFICIAL_RECONCILIATION_APPROVAL_REQUIRED') }
@@ -69,11 +73,20 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
         return Buffer.from(await response.arrayBuffer())
       })
     }
-    releaseLease = acquirePilotLease({ ...settings, dispatchPersistence: 'alfresco', dispatchPilot: { ...settings.dispatchPilot, leasePath: pilot.leasePath } }, 'emit')
+    if (continuous) {
+      const pendingPath = pilot.leasePath + '.pending-numbering'
+      if (fs.existsSync(pilot.leasePath) || fs.existsSync(pendingPath) && fs.readdirSync(pendingPath).length) {
+        throw fail('OFFICIAL_LEGACY_WRITER_OR_INTENT_PRESENT')
+      }
+      shared = sharedCoordinator || createSharedOfficialNumbering(settings.alfrescoTarget, pilot.sharedDatabase)
+      if (!sharedCoordinator) releaseLease = shared.close
+    } else {
+      releaseLease = acquirePilotLease({ ...settings, dispatchPersistence: 'alfresco', dispatchPilot: { ...settings.dispatchPilot, leasePath: pilot.leasePath } }, 'emit')
+    }
   }
-  const withRequest = createDocumentQueue()
-  const withSequence = createDocumentQueue()
-  const pending = pilot.writesEnabled ? createOfficialNumberingIntent(settings.alfrescoTarget, pilot.leasePath) : undefined
+  const withRequest = shared ? (key, run) => shared.withClaim('request', key, run) : createDocumentQueue()
+  const withSequence = shared ? (key, run) => shared.withClaim('sequence', key, run) : createDocumentQueue()
+  const pending = shared || (pilot.writesEnabled ? createOfficialNumberingIntent(settings.alfrescoTarget, pilot.leasePath) : undefined)
   // One issuer/queue shared by ALL sessions. Context is supplied in payload.
   const issuer = createAlfrescoNumberedIssuer({
     pending,
@@ -81,6 +94,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     reconcile: async ({ payload, requestKey }) => {
       const { context } = payload
       const entry = await context.lookup()
+      shared?.assertAttempt(requestKey, context, entry?.id)
       if (!entry) return { state: 'absent' }
       const record = decodeEmissionMetadata(entry)
       if (record.actorId !== context.actorId || record.requestKey !== requestKey || record.payloadHash !== context.hash || record.documentCode !== context.code) throw fail('NUMBERING_RETRY_CONFLICT', 409)
@@ -165,7 +179,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     if (isBoundedWriteProfile(settings.dispatchPilot.writeProfile) && pilot.draftFolders?.DTI && pilot.directWritesEnabled !== true) {
       throw fail('OFFICIAL_DRAFT_REQUIRED', 409)
     }
-    if (settings.dispatchPilot.writeProfile === 'dev-acceptance' && !isEmissionCodeAllowed(settings.documentWriteAcceptance, 'DTI', 'DTI')) {
+    if (scopedEmission && !isEmissionCodeAllowed(settings.documentWriteAcceptance, 'DTI', 'DTI')) {
       throw fail('OFFICIAL_EMISSION_SCOPE_NOT_ALLOWED', 403)
     }
     const source = settings.officeInboxNodeIds?.DTI?.emitidos
@@ -183,6 +197,9 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
   async function directDistribution(entry, target, retrying) {
     const nodePath = '/nodes/' + encodeURIComponent(entry.id)
     const send = async () => {
+      if (shared && settings.documentWriteAcceptance.readOnlyDocumentIds.has(entry.id)) {
+        throw fail('OFFICIAL_CONTINUOUS_DOCUMENT_READ_ONLY', 403)
+      }
       if (retrying) {
         await assertObligationWriteAllowed(settings, entry.id, parseAssignments(entry.properties?.['gd:asignaciones'], entry.id), 'dsa', fetchImpl)
       }
@@ -208,7 +225,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     const result = { officialEmission: true, emissionConfirmed: true, emittedEntry: entry,
       number: parseOfficialNumber(entry.properties?.['gd:numero']), metadataWarnings: [...officialEmissionMetadataWarnings] }
     try {
-      if (withDocument && settings.documentClosure?.independentFolderId) await withDocument(entry.id, send)
+      if (withDocument && (shared || settings.documentClosure?.independentFolderId)) await withDocument(entry.id, send)
       else await send()
       return { ...result, distributed: true, receivedEntry: entry }
     } catch (error) {
@@ -246,16 +263,24 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
         return node
       }
       const existing = await lookup()
+      shared?.assertAttempt(input.requestKey, context, existing?.id)
       if (existing) return reconcile(existing)
       if (input.reconcileOnly) throw Object.assign(fail('NUMBERING_RESULT_UNCERTAIN', 409), { uncertain: true })
       const now = clock()
       const scope = numberingScope(code, documentType, now)
       try { await pending.check(scope, { context }) }
       catch (error) { throw Object.assign(error, { uncertain: true }) }
-      let maximum = 0
+      let maximum = shared?.maximum(scope) || 0
       let total
+      if (shared) {
+        const reader = (await directRequest('/people/-me-', target.serviceAuthorization))?.entry
+        if (reader?.id !== settings.distributionService.username || reader.enabled !== true || reader.capabilities?.isAdmin !== false) {
+          throw fail('OFFICIAL_SERVICE_IDENTITY_REJECTED', 403)
+        }
+      }
       for (let skip = 0; ;) {
-        const list = (await directRequest(sourcePath + `/children?include=properties&maxItems=100&skipCount=${skip}`, session.authorization))?.list
+        const list = (await directRequest(sourcePath + `/children?include=properties&maxItems=100&skipCount=${skip}`,
+          shared ? target.serviceAuthorization : session.authorization))?.list
         const page = list?.pagination
         if (!Array.isArray(list?.entries) || page?.skipCount !== skip || page.count !== list.entries.length ||
             !Number.isSafeInteger(page.totalItems) || total !== undefined && page.totalItems !== total ||
@@ -300,13 +325,16 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
           if (found) return reconcile(found)
         }
         if (rejected) {
-          try { await pending.confirm(scope, { context }, allocation) }
+          try {
+            if (shared) shared.abort(scope, { context }, allocation)
+            else await pending.confirm(scope, { context }, allocation)
+          }
           catch { error.numberingCleanupPending = true }
         }
         else error.uncertain = true
         throw error
       }
-      try { await pending.confirm(scope, { context }, allocation) }
+      try { await pending.confirm(scope, { context }, { ...allocation, documentId: created.id }) }
       catch { created = { ...created, numberingCleanupPending: true } }
       return { ...created, properties: { ...created.properties, ...properties } }
     })
@@ -398,7 +426,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     if (reviewed && identity.functionalRole !== 'direccion') throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
     const issuerIdentity = await resolveDocumentIssuerWithService(settings, identity, fetchImpl)
     const code = issuerIdentity.code
-    if (settings.dispatchPilot.writeProfile === 'dev-acceptance' &&
+    if (scopedEmission &&
         !isEmissionCodeAllowed(settings.documentWriteAcceptance, dependency, code)) {
       throw fail('OFFICIAL_EMISSION_SCOPE_NOT_ALLOWED', 403)
     }
@@ -426,6 +454,9 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
       const proposalId = reviewed.binding?.proposalDocumentId
       if (!proposalFolder || typeof proposalId !== 'string' || !/^[A-Za-z0-9-]{1,250}$/.test(proposalId)) {
         throw fail('OFFICIAL_REVIEW_PROPOSAL_FOLDER_REQUIRED', 503)
+      }
+      if (shared && settings.documentWriteAcceptance.readOnlyDocumentIds.has(proposalId)) {
+        throw fail('OFFICIAL_CONTINUOUS_DOCUMENT_READ_ONLY', 403)
       }
       const readProposalNode = async () => {
         const { entry } = await request(`/nodes/${encodeURIComponent(proposalId)}?include=properties,permissions,allowableOperations,aspectNames`, authorization)
@@ -628,6 +659,9 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
           },
           distribute: async (record) => {
             const distribute = async () => {
+              if (shared && settings.documentWriteAcceptance.readOnlyDocumentIds.has(record.documentId)) {
+                throw fail('OFFICIAL_CONTINUOUS_DOCUMENT_READ_ONLY', 403)
+              }
               const actual = (await request(`/nodes/${encodeURIComponent(record.documentId)}?include=properties,permissions`, authorization)).entry
               if (actual?.id !== record.documentId || actual.parentId !== (draft?.parentId || folder) ||
                   !reviewed && actual.createdByUser?.id !== actorId) throw fail('OFFICIAL_CREATED_NODE_SCOPE_REJECTED', 403)
@@ -651,15 +685,16 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
               if (!await contains()) throw fail('DIRECTOR_MULTIFILING_PARTIAL', 502)
             }
             if (!distributing) return
-            if (settings.documentClosure?.independentFolderId && withDocument && !reviewed && !draft) return withDocument(record.documentId, distribute)
+            if ((shared || settings.documentClosure?.independentFolderId) && withDocument && !reviewed && !draft) return withDocument(record.documentId, distribute)
             // Proposal updates and emission share the original document queue.
             return distribute()
           } }
         const payload = { ...canonical, file: input.file, context }
         // Replays retain their recorded cycle even across the January 2 boundary.
-        const result = await withSequence(stableJson([code, input.documentType]), () =>
+        const allocate = () => withSequence(stableJson([code, input.documentType]), () =>
           issuer({ documentCode: code, documentType: input.documentType, requestKey: input.requestKey, payload,
             now: previous ? new Date(Date.UTC(previous.cycle, 6, 1)) : referenceTime }))
+        const result = shared && reviewed && draft && withDocument ? await withDocument(draft.id, allocate) : await allocate()
         const entry = (await request(`/nodes/${encodeURIComponent(result.documentId)}?include=properties`, authorization)).entry
         uncertain.delete(name)
         return { emittedEntry: entry, receivedEntry: distributing ? entry : null, distributed: distributing, officialEmission: true, metadataWarnings: [...officialEmissionMetadataWarnings] }
@@ -678,6 +713,9 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
   return { issue: (session, input) => issue(session, input), retryDirectDistribution,
     formalizeDraft: async (session, input) => {
       if (!withDocument || !input?.documentId) throw fail('OFFICIAL_DRAFT_WRITE_REQUIRES_SHARED_QUEUE')
+      if (shared && settings.documentWriteAcceptance.readOnlyDocumentIds.has(input.documentId)) {
+        throw fail('OFFICIAL_CONTINUOUS_DOCUMENT_READ_ONLY', 403)
+      }
       return withDocument(input.documentId, async () => {
         await assertNoPendingDraftVersion(settings, input.documentId)
         const policy = officialDraftPolicy(settings, session.dependency)
@@ -701,8 +739,13 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
         const count = reviewRequests.get(key) - 1
         if (count) reviewRequests.set(key, count); else reviewRequests.delete(key)
       }
-    }, release: () => { if (!active && !uncertain.size) releaseLease() },
-    status: () => ({ enabled: Boolean(pilot.writesEnabled), uncertain: uncertain.size, active }) }
+    }, release: () => {
+      if (!active && (shared || !uncertain.size)) {
+        releaseLease()
+        releaseLease = () => {}
+      }
+    },
+    status: () => ({ enabled: Boolean(pilot.writesEnabled), shared: Boolean(shared), uncertain: uncertain.size, active }) }
 }
 
 export function hasInstitutionalRead(permissions, groupId) {

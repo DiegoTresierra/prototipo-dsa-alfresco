@@ -18,6 +18,12 @@ export function allowedRecipientRoles(session) {
   return dispatchRecipientRoles[session.functionalRole] || []
 }
 
+export function dispatchDirectoryRoles(session) {
+  if (session?.authorizationStatus !== 'active' || !session.capabilities?.includes('documents:read') ||
+      !['dsa', 'dti'].includes(String(session.dependency || '').toLowerCase())) return []
+  return dispatchRecipientRoles[session.functionalRole] || []
+}
+
 export function isValidDispatchUnit(unit, dependency) {
   return Boolean(unit && typeof unit.code === 'string' && unit.code.trim() &&
     typeof unit.name === 'string' && unit.name.trim() &&

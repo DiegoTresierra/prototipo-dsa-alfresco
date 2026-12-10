@@ -143,7 +143,7 @@ export function createAlfrescoNumberedIssuer(adapter) {
       }
       if (result?.state !== 'absent' || uncertain.has(key)) throw failure('NUMBERING_RESULT_UNCERTAIN')
       await adapter.pending?.check(scope, payload)
-      const { maximum } = issuedNumbers(await adapter.list(scope, payload), scope)
+      const maximum = Math.max(issuedNumbers(await adapter.list(scope, payload), scope).maximum, adapter.pending?.maximum?.(scope) || 0)
       if (!Number.isSafeInteger(maximum + 1)) throw failure('NUMBERING_SEQUENCE_EXHAUSTED')
       const allocation = { ...scope, requestKey, number: maximum + 1 }
       await adapter.pending?.begin(scope, payload, allocation)

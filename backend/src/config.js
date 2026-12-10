@@ -1,5 +1,5 @@
 import { parseDocumentWriteTrial } from './documentWriteTrial.js'
-import { devAcceptanceAcknowledgement, isBoundedWriteProfile, parseDocumentWriteAcceptance } from './documentWriteAcceptance.js'
+import { continuousEmissionProfile, devAcceptanceAcknowledgement, isBoundedWriteProfile, parseDocumentWriteAcceptance } from './documentWriteAcceptance.js'
 import { parseGroupMappings, distributionGroupIds } from './groupMappings.js'
 import dotenv from 'dotenv'
 import fs from 'node:fs'
@@ -110,12 +110,16 @@ if (!Array.isArray(technicalUserIds) || technicalUserIds.some(id => typeof id !=
 const groupMappings = parseGroupMappings()
 const documentWriteTrial = parseDocumentWriteTrial(process.env.DOCUMENT_WRITE_TRIAL_SCOPE_JSON)
 const officeInboxNodeIds = parseJson('ALFRESCO_OFFICE_INBOX_NODE_IDS_JSON', {})
+const userInboxNodeIds = parseJson('ALFRESCO_USER_INBOX_NODE_IDS_JSON', {})
 const proposalFolderNodeIds = parseJson('ALFRESCO_PROPOSAL_FOLDER_NODE_IDS_JSON', {})
 const officialDraftFolders = parseJson('ALFRESCO_OFFICIAL_DRAFT_FOLDERS_JSON', {})
 const writeProfile = process.env.DOCUMENT_WRITE_PROFILE || ''
-const documentWriteAcceptance = writeProfile === 'dev-acceptance'
-  ? parseDocumentWriteAcceptance(process.env.DOCUMENT_DEV_ACCEPTANCE_SCOPE_JSON, {
+const continuousEmission = writeProfile === continuousEmissionProfile
+const documentWriteAcceptance = writeProfile === 'dev-acceptance' || continuousEmission
+  ? parseDocumentWriteAcceptance(continuousEmission ? process.env.OFFICIAL_EMISSION_CONTINUOUS_SCOPE_JSON : process.env.DOCUMENT_DEV_ACCEPTANCE_SCOPE_JSON, {
+      continuous: continuousEmission,
       officeInboxNodeIds,
+      userInboxNodeIds,
       draftFolders: officialDraftFolders,
       proposalFolderNodeIds,
       additionalFolderIds: [process.env.DOCUMENT_CLOSURE_INDEPENDENT_FOLDER_ID].filter(Boolean),
@@ -167,7 +171,7 @@ export const config = {
   basicAuthEnabled: process.env.ALFRESCO_BASIC_AUTH_ENABLED !== 'false',
   ssoAuthMode: process.env.ALFRESCO_SSO_AUTH_MODE || 'bearer',
   groupMappings,
-  userInboxNodeIds: parseJson('ALFRESCO_USER_INBOX_NODE_IDS_JSON', {}),
+  userInboxNodeIds,
   proposalFolderNodeIds,
   officeInboxNodeIds,
   documentWriteAcceptance,
@@ -187,6 +191,7 @@ export const config = {
     expectedTarget: process.env.OFFICIAL_EMISSION_EXPECTED_TARGET || '',
     acknowledgement: process.env.OFFICIAL_EMISSION_ACK || '',
     leasePath: process.env.OFFICIAL_EMISSION_LEASE_PATH || path.join(backendRoot, 'data', 'official-emission.lock'),
+    sharedDatabase: process.env.OFFICIAL_EMISSION_SHARED_DATABASE_PATH || '',
     draftWritesEnabled: process.env.OFFICIAL_DRAFT_WRITES_ENABLED === 'true',
     draftFolders: officialDraftFolders,
     directTypes: parseJson('ALFRESCO_DIRECT_FORMALIZATION_TYPES_JSON', {}),

@@ -146,6 +146,7 @@ function ApplicationShell({ session, onLogout }) {
   const isAssignmentUser = isUnitHead || isSpecialist
   const recipientRoles = sessionDispatchRoles(session)
   const canDispatchInternal = canWriteAlfresco && recipientRoles.length > 0
+  const canReadDispatchDirectory = canReadAlfresco && session.dispatchDirectoryReadEnabled === true
   useEffect(() => {
     if (!canReadAlfresco || isAssignmentUser || !session.dependency) return undefined
     let active = true
@@ -155,7 +156,7 @@ function ApplicationShell({ session, onLogout }) {
     return () => { active = false }
   }, [canReadAlfresco, isAssignmentUser, isDirector, session.dependency])
   useEffect(() => {
-    if (!canDispatchInternal) return undefined
+    if (!canReadDispatchDirectory) return undefined
     let active = true
     let inFlight = false
     const load = async () => {
@@ -180,7 +181,7 @@ function ApplicationShell({ session, onLogout }) {
     window.addEventListener('focus', onVisible)
     const timer = window.setInterval(onVisible, 60_000)
     return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', onVisible) }
-  }, [canDispatchInternal, session.dependency, session.functionalRole, dispatchDirectoryRefresh])
+  }, [canReadDispatchDirectory, session.dependency, session.functionalRole, dispatchDirectoryRefresh])
   const visibleMenu = role.menu.filter((item) => !item.devOnly || import.meta.env.DEV)
   const activeItem = visibleMenu.find((item) => item.id === activePanel) || visibleMenu[0]
   const inboxFolderIds = isDirector || isUnitHead

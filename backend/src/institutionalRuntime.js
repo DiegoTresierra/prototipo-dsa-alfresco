@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { pilotAcknowledgements } from './dispatchPilot.js'
 import {
   devAcceptanceAcknowledgement,
+  continuousEmissionProfile,
   parseDocumentWriteAcceptance,
 } from './documentWriteAcceptance.js'
 
@@ -270,6 +271,10 @@ export function buildInstitutionalRuntimeEnvironment(
 ) {
   // Normalizar antes de las comprobaciones.
   const normalized = normalizeRuntimeLeasePaths(source)
+  if (normalized.DOCUMENT_WRITE_PROFILE === continuousEmissionProfile) {
+    const environment = { ...normalized, PORT: String(port), BIND_ADDRESS: bindAddress, ISOLATED_BACKEND_RUNTIME: 'true' }
+    return { environment, writerReady: featureWriteFlags.some(flag => environment[flag] === 'true') }
+  }
 
   const institutionalReady =
     institutionalWriterReady(normalized)

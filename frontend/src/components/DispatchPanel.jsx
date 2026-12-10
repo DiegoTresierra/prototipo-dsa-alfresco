@@ -41,9 +41,9 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
     busy.current = true
     setPhase('VERIFYING')
     try { await confirm(payload, await reconcileDispatch(payload)) }
-    catch {
+    catch (failure) {
       setPhase('PENDING')
-      setMessage('No se pudo acreditar el resultado. Se mantiene el bloqueo.')
+      setMessage(`${failure?.message || 'No se pudo acreditar el resultado.'} Se mantiene el bloqueo.`)
     } finally { busy.current = false }
   }
   const toggleRecipient = (id) => setSelectedIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id])
@@ -91,7 +91,7 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
           setPhase('IDLE')
           setMessage(failure.message)
         } catch { setPhase('PENDING') }
-      }
+      } else setMessage(`${failure?.message || 'No se pudo confirmar el despacho.'} Se mantiene el bloqueo.`)
     } finally { busy.current = false }
   }
   const disabled = phase !== 'IDLE'
@@ -127,6 +127,7 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
     {phase === 'UNAVAILABLE' && <p role="alert">No se puede verificar el registro local del intento. Solicita conciliación antes de enviar.</p>}
     {unresolved && <div role="status"><p>Resultado pendiente de verificación. El envío y la edición están bloqueados.</p>
       <p>Clave de conciliación: <code>{payload.requestKey}</code></p>
+      <p>UUID del documento: <code>{payload.documentId}</code></p>
       <p>Destinatarios del intento: {payload.recipientUserIds.join(', ')}</p>
       {payload.unitId && <p>Unidad del intento: {payload.unitId}</p>}
       <button type="button" disabled={phase === 'VERIFYING'} onClick={verify}>Verificar despacho</button></div>}

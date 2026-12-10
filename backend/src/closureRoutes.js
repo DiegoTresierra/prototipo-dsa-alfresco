@@ -8,6 +8,7 @@ import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
 import { independentClosureRepository } from './independentClosureRepository.js'
 import { listClosureInbox } from './closureInbox.js'
 import { evidenceHash } from './closureEvidenceContract.js'
+import { continuousEmissionProfile } from './documentWriteAcceptance.js'
 export function installClosureRoutes(app, settings, { repository, requireSession, requireCsrf, fetchImpl = (...args) => globalThis.fetch(...args) }) {
   const provider = createClosureAuthority(settings, fetchImpl)
   const preflight = createClosurePreflight(settings, { fetchImpl, institutionalProvider: provider })
@@ -20,7 +21,9 @@ export function installClosureRoutes(app, settings, { repository, requireSession
       const scope = { type: 'dependency', dependency: String(session.dependency).toLowerCase() }
       const evaluation = await preflight({ documentId, scope }, session)
       const sessionStore = store.forSession(session)
-      const current = await sessionStore.readForReconciliation(evaluation.documentId)
+      const read = () => sessionStore.readForReconciliation(evaluation.documentId)
+      const current = settings.dispatchPilot?.writeProfile === continuousEmissionProfile
+        ? await repository.withDocument(evaluation.documentId, read) : await read()
       if (current.envelope.revision !== evaluation.envelopeRevision) throw Object.assign(new Error('CLOSURE_STALE_EVALUATION'), { status: 409 })
       await provider.authorizeOrdinaryClosure({ documentId: evaluation.documentId, dependency: scope.dependency, actorUserId: session.alfresco.id,
         authorization: session.authorization, action: 'CLOSE_INTERVENTION', envelopeRevision: current.envelope.revision })

@@ -1,6 +1,18 @@
 # Configuración Alfresco DEV
 
-## Alcance actual
+## Operación documental continua
+
+`DOCUMENT_WRITE_PROFILE=continuous-emission` mantiene cada bandera de escritura y aplica el alcance permanente a las operaciones documentales. La lectura de unidades y destinatarios requiere el rol y el permiso de lectura correspondientes. Las acciones de despacho y atención requieren sus propias banderas y permisos de escritura. Ejecuta `npm.cmd run start:institutional` desde `backend` con Node.js 22.13 o posterior con `node:sqlite` disponible.
+
+- Configura `DISPATCH_PILOT_ENVIRONMENT` según el entorno real (`dev`, `preprod` o `institutional`). `ALFRESCO_TARGET` y `OFFICIAL_EMISSION_EXPECTED_TARGET` deben coincidir con la URL HTTPS explícitamente aprobada para ese entorno en `DISPATCH_PILOT_ALFRESCO_TARGET`, `DISPATCH_PREPROD_ALFRESCO_TARGET` o `DOCUMENT_INSTITUTIONAL_ALFRESCO_TARGET`, respectivamente. Cada entorno declarado debe tener su propio origen.
+- Configura `OFFICIAL_EMISSION_CONTINUOUS_SCOPE_JSON` como objeto con `version: 1`, `folderIds`, `readOnlyDocumentIds` y `allowedEmissionCodes`. Usa los UUID y códigos aprobados para el destino. El conjunto de carpetas debe coincidir exactamente con el configurado. El alcance permanente es independiente del permiso temporal de DEV. Deja vacío `DOCUMENT_WRITE_TRIAL_SCOPE_JSON` y conserva `DISPATCH_PERSISTENCE=alfresco`.
+- Configura `OFFICIAL_EMISSION_SHARED_DATABASE_PATH` como ruta absoluta a un archivo preaprovisionado en un volumen local persistente del servidor. Inicializa con un archivo vacío únicamente en el primer despliegue y haz que todos los procesos usen el mismo archivo y directorio. SQLite necesita poder escribir tanto el archivo como sus journals. Conserva la base y respáldala mediante un procedimiento consistente de SQLite. Evita montajes de red, copias independientes por instancia o volúmenes efímeros.
+- Las operaciones que usan la cola documental coordinan también el UUID del documento en el mismo SQLite. Despacho, atención, borradores, propuestas, recuperación de distribución y cierre conservan además su bloqueo de escritor existente en `DISPATCH_PILOT_LEASE_PATH` y sus registros de recuperación. Solo la instancia que obtiene ese bloqueo ofrece esas escrituras. Si el bloqueo está ocupado, la emisión y las consultas pueden seguir disponibles. El cierre conserva su autorización específica. Jerarquía y plazos conservan sus verificaciones y bloqueos independientes. La carga genérica requiere una bandeja personal ya configurada y dentro del alcance aprobado.
+- Antes de activar `OFFICIAL_EMISSION_WRITES_ENABLED=true`, confirma la cobertura de lectura de la cuenta técnica sobre el histórico de Emitidos y las ACL de los usuarios emisores. Retira los emisores del perfil anterior de ese ámbito y reconcilia sus registros pendientes. La base coordina todos los procesos que pasan por el mismo mecanismo. Si otra integración asigna números directamente en Alfresco, deberá usar el mismo coordinador o una operación transaccional de Alfresco. Para emisores en varios servidores hace falta un almacén transaccional compartido soportado por todos, con el mismo contrato de reserva e idempotencia.
+
+Una respuesta perdida mantiene la intención de numeración hasta comprobar el resultado. Si un proceso termina abruptamente, la base conserva la toma de exclusión de la serie o la solicitud. Recuperarla requiere acreditar que el proceso terminó y conciliar la intención con Alfresco. Un reinicio o el transcurso del tiempo no liberan esas operaciones.
+
+## Alcance histórico del piloto de aceptación DEV
 
 La configuración privada `backend/.env.local` usa el perfil `dev-acceptance`. El destino es Alfresco DEV y coincide con el destino del preflight. El alcance se limita a diez UUID de carpetas ya existentes; no hay una carpeta paralela de aceptación ni subcarpetas `Propuestas`.
 

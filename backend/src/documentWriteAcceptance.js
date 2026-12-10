@@ -2,35 +2,41 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const fail = () => { throw Object.assign(new Error('DOCUMENT_DEV_ACCEPTANCE_SCOPE_INVALID'), { status: 503 }) }
 
 export const devAcceptanceAcknowledgement = 'owner-authorized-dev-acceptance-test-scope'
-export const isBoundedWriteProfile = profile => profile === 'institutional' || profile === 'dev-acceptance'
+export const continuousEmissionProfile = 'continuous-emission'
+export const isBoundedWriteProfile = profile => ['institutional', 'dev-acceptance', continuousEmissionProfile].includes(profile)
 
 export function parseDocumentWriteAcceptance(raw, {
   officeInboxNodeIds = {},
   draftFolders = {},
   proposalFolderNodeIds = {},
   additionalFolderIds = [],
+  userInboxNodeIds = {},
   now = Date.now(),
+  continuous = false,
 } = {}) {
   if (raw === undefined || raw === '') return null
   let value
   try { value = JSON.parse(raw) } catch { fail() }
   const keys = Object.keys(value || {}).sort()
-  if (keys.join(',') !== 'allowedEmissionCodes,expiresAt,folderIds,readOnlyDocumentIds,version' ||
-      value.version !== 1 || typeof value.expiresAt !== 'string' ||
+  const expectedKeys = continuous ? 'allowedEmissionCodes,folderIds,readOnlyDocumentIds,version'
+    : 'allowedEmissionCodes,expiresAt,folderIds,readOnlyDocumentIds,version'
+  if (keys.join(',') !== expectedKeys ||
+      value.version !== 1 || !continuous && typeof value.expiresAt !== 'string' ||
       !Array.isArray(value.folderIds) || !Array.isArray(value.readOnlyDocumentIds) ||
       !Array.isArray(value.allowedEmissionCodes)) fail()
-  const expiry = Date.parse(value.expiresAt)
-  if (!Number.isFinite(expiry) || new Date(expiry).toISOString() !== value.expiresAt ||
-      expiry <= now || expiry > now + 24 * 60 * 60 * 1000) fail()
+  const expiry = continuous ? Infinity : Date.parse(value.expiresAt)
+  if (!continuous && (!Number.isFinite(expiry) || new Date(expiry).toISOString() !== value.expiresAt ||
+      expiry <= now || expiry > now + 24 * 60 * 60 * 1000)) fail()
 
+  const folderIds = new Set(value.folderIds)
   const mappedFolderIds = [
     ...Object.values(officeInboxNodeIds).flatMap(folders => Object.values(folders || {})),
     ...Object.values(draftFolders),
     ...Object.values(proposalFolderNodeIds),
     ...additionalFolderIds,
+    ...(continuous ? Object.values(userInboxNodeIds).filter(id => folderIds.has(id)) : []),
   ]
   const expectedFolders = new Set(mappedFolderIds.filter(id => typeof id === 'string' && id))
-  const folderIds = new Set(value.folderIds)
   if (!expectedFolders.size || value.folderIds.some(id => typeof id !== 'string' || !uuid.test(id)) ||
       folderIds.size !== value.folderIds.length || folderIds.size !== expectedFolders.size ||
       [...expectedFolders].some(id => !folderIds.has(id))) fail()

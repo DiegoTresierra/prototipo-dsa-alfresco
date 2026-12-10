@@ -2,25 +2,30 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { evidenceHash } from './closureEvidenceContract.js'
 import { pilotLeaseIsHeld } from './dispatchPilot.js'
-import { isBoundedWriteProfile } from './documentWriteAcceptance.js'
+import { continuousEmissionProfile, isBoundedWriteProfile } from './documentWriteAcceptance.js'
 
 const fail = (message, status = 503) => { throw Object.assign(new Error(message), { status }) }
 
-function marker(settings, documentId) {
+function marker(settings, documentId, readOnly = false) {
   const pilot = settings.dispatchPilot
   if (!isBoundedWriteProfile(pilot?.writeProfile)) return null
-  if (!pilotLeaseIsHeld(settings)) fail('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY')
+  if (!pilotLeaseIsHeld(settings) && !(readOnly && pilot.writeProfile === continuousEmissionProfile)) {
+    fail('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY')
+  }
   return path.join(pilot.leasePath + '.pending-documents', evidenceHash([settings.alfrescoTarget, documentId]))
 }
 
 export async function verifyInstitutionalWriteIntent(settings, documentId, observed, documentaryState,
   { allowBefore = false, documentSnapshot } = {}) {
-  const file = marker(settings, documentId)
+  const file = marker(settings, documentId, true)
   if (!file) return
   let expected
   try { expected = await fs.readFile(file, 'utf8') }
   catch (error) {
     if (error.code === 'ENOENT') return
+    fail('DOCUMENT_WRITE_RECONCILIATION_REQUIRED', 409)
+  }
+  if (settings.dispatchPilot.writeProfile === continuousEmissionProfile && !pilotLeaseIsHeld(settings)) {
     fail('DOCUMENT_WRITE_RECONCILIATION_REQUIRED', 409)
   }
   try {
@@ -48,7 +53,7 @@ export async function verifyInstitutionalWriteIntent(settings, documentId, obser
 }
 
 export async function beginInstitutionalWriteIntent(settings, documentId, next, documentaryState, baseline) {
-  if (settings.dispatchPilot?.writeProfile === 'dev-acceptance' &&
+  if (['dev-acceptance', continuousEmissionProfile].includes(settings.dispatchPilot?.writeProfile) &&
       settings.documentWriteAcceptance?.readOnlyDocumentIds.has(documentId)) {
     fail('DOCUMENT_DEV_ACCEPTANCE_LEGACY_READ_ONLY', 403)
   }

@@ -19,8 +19,8 @@ import { authenticateBasic, authenticateBearer, buildAlfrescoUrl, getAlfrescoIde
 import { createDispatchRepository } from './dispatchRepository.js'
 import { annotateWorkloadClosures, buildDirectorWorkload } from './directorWorkload.js'
 import { acquirePilotLease, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
-import { isBoundedWriteProfile, isEmissionCodeAllowed } from './documentWriteAcceptance.js'
-import { allowedRecipientRoles, canDispatch, dispatchIdentity, dispatchRequestMatches, parseDispatchRequest, requiresDispatchUnit, validateDispatchRequest } from './dispatchPolicy.js'
+import { continuousEmissionProfile, isBoundedWriteProfile, isEmissionCodeAllowed } from './documentWriteAcceptance.js'
+import { allowedRecipientRoles, canDispatch, dispatchDirectoryRoles, dispatchIdentity, dispatchRequestMatches, parseDispatchRequest, requiresDispatchUnit, validateDispatchRequest } from './dispatchPolicy.js'
 import { reserveDocumentNumber } from './numberingStore.js'
 import { isForbiddenRetentionMutation } from './emittedRetentionPolicy.js'
 import { createOidcTransaction, createSession, consumeOidcTransaction, deleteSession, getSession } from './sessionStore.js'
@@ -36,6 +36,7 @@ import { documentTypesForRole } from './documentTypeCatalog.js'
 import { genericActorGet, verifyGenericRecipient } from './genericCreation.js'
 import { createOfficialDrafts, officialDraftPolicy } from './officialDrafts.js'
 import { createOfficialEmissionService, hasInstitutionalRead } from './officialEmissionService.js'
+import { createSharedOfficialNumbering } from './sharedOfficialNumbering.js'
 import { listInstitutionalEmitted } from './emittedDocuments.js'
 import { createHierarchyDirectory } from './hierarchyDirectory.js'
 import { createHierarchyRepository } from './hierarchyRepository.js'
@@ -170,11 +171,24 @@ const responseTimesService = createResponseTimesService({
   persistenceConfigurationInvalid: responseTimesPersistenceConfigured && !responseTimesAlfrescoReady,
   onPendingOperation: (operation) => setResponseTimesPilotPendingOperation(config, operation),
 })
+const continuous = config.dispatchPilot.writeProfile === continuousEmissionProfile
+let releasePilotLease = () => {}
+try { releasePilotLease = acquirePilotLease(config) } catch (error) {
+  if (!continuous) throw error
+  console.warn('[dispatch-pilot] workflow writes unavailable', { code: error.message })
+}
+process.once('exit', releasePilotLease)
+let sharedCoordinator
+if (continuous && (config.officialEmission.writesEnabled || pilotLeaseIsHeld(config))) {
+  if (config.officialEmission.writesEnabled) validatePilotEnvironment(config, 'emit')
+  sharedCoordinator = createSharedOfficialNumbering(config.alfrescoTarget, config.officialEmission.sharedDatabase)
+}
 const dispatchRepository = createDispatchRepository(config, undefined, {
   readResponseTimes: (dependency) => responseTimesService.read(dependency),
   trialTransport,
+  coordinateDocument: sharedCoordinator && ((id, operation) => sharedCoordinator.withClaim('document', id.toLowerCase(), operation)),
 })
-const officialEmissionService = createOfficialEmissionService(config, undefined, undefined, dispatchRepository.withDocument)
+const officialEmissionService = createOfficialEmissionService(config, undefined, undefined, dispatchRepository.withDocument, sharedCoordinator)
 process.once('exit', officialEmissionService.release)
 const officialDrafts = createOfficialDrafts(config, undefined, dispatchRepository.withDocument)
 function draftCapability(session) {
@@ -182,8 +196,6 @@ function draftCapability(session) {
   try { officialDraftPolicy(config, session.dependency) } catch { return false }
   return true
 }
-const releasePilotLease = acquirePilotLease(config)
-process.once('exit', releasePilotLease)
 const { createDispatch, findAttentionAssignment, findDispatch } = dispatchRepository
 function createReadContext(session) {
   let pending
@@ -238,6 +250,9 @@ function sessionIdFromRequest(request) {
 }
 
 function isolatedDraftWriteAvailable(operation, session) {
+  if (operation === 'formalize' && officialEmissionService.status().shared) {
+    return !trial && draftCapability(session)
+  }
   if (trial || !draftCapability(session) || !pilotLeaseIsHeld(config)) return false
   if (operation === 'formalize' && !pilotLeaseIsHeld({ dispatchPilot: config.officialEmission })) return false
   try { validatePilotEnvironment(config, operation); return true } catch { return false }
@@ -262,17 +277,18 @@ async function sessionDocumentIssuer(session) {
 }
 
 function officialEmissionScopeAllows(session, issuer) {
-  if (issuer?.code && config.dispatchPilot.writeProfile !== 'dev-acceptance') return true
+  if (issuer?.code && !['dev-acceptance', continuousEmissionProfile].includes(config.dispatchPilot.writeProfile)) return true
   return issuer?.code ? isEmissionCodeAllowed(config.documentWriteAcceptance, session.dependency, issuer.code) : false
 }
 
 function publicSession(session, issuer) {
   const holdsWriterLease = pilotLeaseIsHeld(config)
-  const dispatchWritesEnabled = config.dispatchPilot.writesEnabled === true && holdsWriterLease && trialActorAllowed(trial, 'dispatch', session)
+  const dispatchWritesEnabled = config.dispatchPilot.writesEnabled === true && holdsWriterLease &&
+    canDispatch(session) && trialActorAllowed(trial, 'dispatch', session)
   const attentionWritesEnabled = config.dispatchPilot.attentionWritesEnabled === true && holdsWriterLease && trialActorAllowed(trial, 'attend', session)
   const officialWritesAvailable =
     officialEmissionService.status().enabled &&
-    pilotLeaseIsHeld({ dispatchPilot: config.officialEmission }) &&
+    (officialEmissionService.status().shared || pilotLeaseIsHeld({ dispatchPilot: config.officialEmission })) &&
     officialEmissionScopeAllows(session, issuer) &&
     (
       !isBoundedWriteProfile(config.dispatchPilot.writeProfile) ||
@@ -294,9 +310,10 @@ function publicSession(session, issuer) {
     authorizationStatus: session.authorizationStatus,
     capabilities: session.capabilities,
     dispatchWritesEnabled,
+    dispatchDirectoryReadEnabled: dispatchDirectoryRoles(session).length > 0,
     attentionWritesEnabled,
     genericCreationAvailable: !trial && session.authorizationStatus === 'active' &&
-      session.capabilities?.includes('documents:write') === true && Object.values(config.userInboxNodeIds).some(Boolean),
+      session.capabilities?.includes('documents:write') === true && Object.values(config.userInboxNodeIds).some(inboxAllowsGenericCreation),
     directorDeliveryRetryAvailable: directorDeliveryRetryAvailable(session),
     documentWriteTrialActive: Boolean(trial),
     ...(trial && (dispatchWritesEnabled || attentionWritesEnabled) ? { writeTrialDocumentId: trial.documentId } : {}),
@@ -366,8 +383,15 @@ async function createAlfrescoSession(provider, authentication, user) {
 
 async function getConfiguredRecipients(_session, { requireInbox = true } = {}) {
   const { recipients } = await loadInstitutionalDirectory(config)
-  return recipients.map((recipient) => ({ ...recipient, inboxNodeId: config.userInboxNodeIds?.[recipient.id] || '' }))
+  return recipients.map((recipient) => {
+    const folderId = config.userInboxNodeIds?.[recipient.id]
+    return { ...recipient, inboxNodeId: inboxAllowsGenericCreation(folderId) ? folderId : '' }
+  })
     .filter((recipient) => !requireInbox || recipient.inboxNodeId)
+}
+
+function inboxAllowsGenericCreation(folderId) {
+  return Boolean(folderId && (!continuous || config.documentWriteAcceptance?.folderIds.has(folderId)))
 }
 
 function sessionFromRequest(request) {
@@ -735,12 +759,12 @@ function requireDeliveryLock(request, response, next) {
 
   app.get(['/api/directory/dispatch-recipients', '/api/directory/unit-heads'], requireSession, requireInstitutionalIdentity, async (request, response) => {
     response.set('Cache-Control', 'no-store')
-    if (!canDispatch(request.session)) return response.status(403).json({ error: 'HIERARCHICAL_DISPATCH_REQUIRED' })
+    const roles = dispatchDirectoryRoles(request.session)
+    if (!roles.length) return response.status(403).json({ error: 'HIERARCHICAL_DISPATCH_REQUIRED' })
     try {
       if (!request.path.endsWith('/unit-heads') && requiresDispatchUnit(request.session, dispatchRepository.kind, config.hierarchyService.storage)) {
         const { blockedUnitIds, ...directory } = await loadUnitDispatchDirectory(request.session, config)
         directory.blockedUnitCount = blockedUnitIds.length
-        const roles = allowedRecipientRoles(request.session)
         if (trial) {
           const recipients = directory.recipients.filter(person => trialRecipientAllowed(trial, person, request.session))
           const units = directory.units.filter(unit => recipients.some(person => person.unit.id === unit.id))
@@ -754,11 +778,11 @@ function requireDeliveryLock(request, response, next) {
       const dependency = String(request.session.dependency || '').toLowerCase()
       return response.json({
         recipients: directory.recipients.filter((recipient) =>
-          allowedRecipientRoles(request.session).includes(recipient.functionalRole) &&
+          roles.includes(recipient.functionalRole) &&
           (!request.path.endsWith('/unit-heads') || recipient.functionalRole === 'jefe-unidad') &&
           recipient.dependency === dependency &&
           (request.path.endsWith('/unit-heads') || trialRecipientAllowed(trial, recipient, request.session))),
-        allowedRecipientRoles: allowedRecipientRoles(request.session),
+        allowedRecipientRoles: roles,
       })
     } catch (error) {
       return response.status(error.status || 502).json({ error: error.message || 'UNIT_HEAD_DIRECTORY_UNAVAILABLE' })
@@ -1563,7 +1587,12 @@ function requireDeliveryLock(request, response, next) {
         if (identity.startsWith(':')) return dispatchError(response, 403, 'SESSION_IDENTITY_REQUIRED')
         const diagnostic = {}
         if (!await sourceDocumentBelongsToDependency(request.session, input.documentId, diagnostic)) {
-          return response.status(403).json({ error: 'DISPATCH_DOCUMENT_NOT_ALLOWED', ...(config.alfrescoDiagnostics ? { diagnostic } : {}) })
+          const readDenied = diagnostic.reason === 'ALFRESCO_NODE_READ_REJECTED' && diagnostic.nodeStatus === 403
+          return response.status(403).json({
+            error: 'DISPATCH_DOCUMENT_NOT_ALLOWED',
+            ...(readDenied ? { outcome: 'REJECTED_BEFORE_WRITE', requestKey: input.requestKey } : {}),
+            ...(config.alfrescoDiagnostics ? { diagnostic } : {}),
+          })
         }
         const existing = await findDispatch(userId, input.requestKey, input.documentId)
         if (request.session.functionalRole === 'jefe-unidad') {
@@ -1913,6 +1942,7 @@ app.use('/api/alfresco', requireSession, requireCsrf, async (request, response) 
       const uploadFolder = decodeURIComponent(request.path.match(/\/nodes\/([^/]+)\/children$/)[1])
       const emittedFolders = Object.values(config.officeInboxNodeIds || {}).map((folders) => folders.emitidos)
       if (await containsOfficialMetadata(request, body) || emittedFolders.includes(uploadFolder)) return response.status(403).json({ error: 'OFFICIAL_EMISSION_ENDPOINT_REQUIRED' })
+      if (continuous && !inboxAllowsGenericCreation(uploadFolder)) return response.status(403).json({ error: 'GENERIC_RECIPIENT_FOLDER_DENIED' })
     }
     let genericDocumentType
     if (genericCreation) {
@@ -1979,6 +2009,7 @@ export const server = config.bindAddress
   : app.listen(config.port, reportListening)
 server.once('close', releasePilotLease)
 server.once('close', officialEmissionService.release)
+if (sharedCoordinator) server.once('close', sharedCoordinator.close)
 if (config.dispatchPersistence === 'alfresco' && (config.dispatchPilot.writesEnabled || config.dispatchPilot.attentionWritesEnabled || config.dispatchPilot.responseLinkWritesEnabled || config.dispatchPilot.proposalWritesEnabled)) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close(() => process.exit(0)))
 }

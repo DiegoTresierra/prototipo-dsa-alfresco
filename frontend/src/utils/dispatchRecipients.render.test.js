@@ -34,6 +34,31 @@ after(async () => { await server?.close() })
 const document = { id: 'original-uuid', subject: 'Documento de prueba', attachmentName: 'oficio.pdf', mimeType: 'application/pdf' }
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, props))
 
+test('dispatch verification reads the saved UUID and key and distinguishes rejection from an unconfirmed record', async () => {
+  const { reconcileDispatch } = await server.ssrLoadModule('/src/api/alfresco.js')
+  const intent = { documentId: 'pdf-original', requestKey: 'original-attempt', originAssignmentId: 'assignment-original' }
+  const dispatch = { id: 'dispatch-existing', ...intent }
+  const oldFetch = globalThis.fetch
+  let result = () => Response.json({ outcome: 'INDETERMINATE' })
+  globalThis.fetch = async (url, options) => {
+    const requested = new URL(url, 'http://fixture.invalid')
+    assert.equal(requested.pathname, '/api/documents/dispatches')
+    assert.deepEqual(Object.fromEntries(requested.searchParams), intent)
+    assert.equal(options.method || 'GET', 'GET')
+    assert.equal(options.body, undefined)
+    return result()
+  }
+  try {
+    await assert.rejects(reconcileDispatch(intent), /INDETERMINATE/)
+    result = () => Response.json({ error: 'DISPATCH_DOCUMENT_NOT_ALLOWED' }, { status: 403 })
+    await assert.rejects(reconcileDispatch(intent), /HTTP 403 · DISPATCH_DOCUMENT_NOT_ALLOWED/)
+    result = () => new Response('Forbidden', { status: 403 })
+    await assert.rejects(reconcileDispatch(intent), /HTTP 403/)
+    result = () => Response.json({ persistence: 'alfresco', outcome: 'CONFIRMED', dispatch })
+    assert.deepEqual(await reconcileDispatch(intent), dispatch)
+  } finally { globalThis.fetch = oldFetch }
+})
+
 test('Dirección DSA renders all three Network recipients as dropdown options with unit null', () => {
   const html = render(DirectorPage, {
     title: 'Recibidos DSA', allowAlfresco: true, canDispatch: true,

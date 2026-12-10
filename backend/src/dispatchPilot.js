@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { isBoundedWriteProfile } from './documentWriteAcceptance.js'
+import { continuousEmissionProfile, isBoundedWriteProfile } from './documentWriteAcceptance.js'
 
 const fail = (code) => { throw Object.assign(new Error(code), { status: 503 }) }
 const activeLeases = new Set()
@@ -26,6 +26,32 @@ export function validatePilotEnvironment(settings, operation = 'dispatch') {
     formalize: [settings.officialEmission?.writesEnabled, 'OFFICIAL_EMISSION_WRITES_DISABLED'],
   }[operation] || []
   if (enabled !== true) fail(disabledCode || 'DOCUMENT_WRITE_OPERATION_UNKNOWN')
+  const institutionalFolders = Object.fromEntries(['DTI', 'DSA'].map(dependency => [dependency,
+    Object.entries(settings.officeInboxNodeIds?.[dependency] || {}).filter(([name, id]) => name !== 'cerrados' && typeof id === 'string' && id.trim()).map(([, id]) => id),
+  ]).filter(([, folders]) => folders.length))
+  if (pilot.writeProfile === continuousEmissionProfile) {
+    const emissionOperation = ['emit', 'formalize'].includes(operation)
+    const emission = settings.officialEmission || {}
+    const expected = pilot.environments?.[pilot.environment]?.expectedTarget
+    const scope = settings.documentWriteAcceptance
+    if (!['dev', 'preprod', 'institutional'].includes(pilot.environment) || !path.isAbsolute(emission.sharedDatabase || '') ||
+        settings.dispatchPersistence !== 'alfresco' || settings.documentWriteTrial || !scope?.folderIds?.size ||
+        expected !== settings.alfrescoTarget || (emissionOperation && (!scope.allowedEmissionCodes.size || emission.expectedTarget !== expected))) {
+      fail('OFFICIAL_CONTINUOUS_PREFLIGHT_REQUIRED')
+    }
+    if (!Object.keys(institutionalFolders).length ||
+        Object.values(institutionalFolders).flat().some(id => !scope.folderIds.has(id))) fail('DISPATCH_INSTITUTIONAL_SCOPE_REQUIRED')
+    if (!emissionOperation && !path.isAbsolute(pilot.leasePath || '')) fail('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY')
+    let target
+    try {
+      target = new URL(expected)
+      if (target.protocol !== 'https:' || target.origin !== expected ||
+          (pilot.environment !== 'dev' && !pilot.environments.dev?.expectedTarget) ||
+          Object.entries(pilot.environments).some(([name, profile]) => name !== pilot.environment &&
+            profile.expectedTarget && new URL(profile.expectedTarget).origin === target.origin)) fail('OFFICIAL_CONTINUOUS_TARGET_INVALID')
+    } catch { fail('OFFICIAL_CONTINUOUS_TARGET_INVALID') }
+    return { environment: pilot.environment, alfrescoTarget: expected, institutionalFolders }
+  }
   if (['link', 'proposal', 'draft', 'formalize', 'deliveryRetry'].includes(operation) && !isBoundedWriteProfile(pilot.writeProfile)) fail('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY')
   if ((isBoundedWriteProfile(pilot.writeProfile) && (settings.documentWriteTrial || !path.isAbsolute(pilot.leasePath || ''))) ||
       (pilot.writeProfile === 'institutional' && !pilot.externalWritersFenced)) {
@@ -76,9 +102,6 @@ export function validatePilotEnvironment(settings, operation = 'dispatch') {
     try { devTarget = new URL(pilot.environments.dev.expectedTarget) } catch { fail('DISPATCH_PILOT_ENVIRONMENT_REQUIRED') }
     if (devTarget.origin === target.origin) fail('DISPATCH_PILOT_ENVIRONMENT_REQUIRED')
   }
-  const institutionalFolders = Object.fromEntries(['DTI', 'DSA'].map((dependency) => [dependency,
-    Object.entries(settings.officeInboxNodeIds?.[dependency] || {}).filter(([key, id]) => key !== 'cerrados' && typeof id === 'string' && id.trim()).map(([, id]) => id),
-  ]).filter(([, folders]) => folders.length))
   if (!Object.keys(institutionalFolders).length) fail('DISPATCH_INSTITUTIONAL_SCOPE_REQUIRED')
   const validatedScope = {
     environment: pilot.environment,
@@ -104,7 +127,8 @@ export function acquirePilotLease(settings, operation) {
     [pilot.responseLinkWritesEnabled, 'link'], [pilot.proposalWritesEnabled, 'proposal'],
     [settings.directorDeliveryRetryWritesEnabled, 'deliveryRetry'],
     [settings.officialEmission?.draftWritesEnabled, 'draft'],
-    [settings.officialEmission?.writesEnabled && Object.values(settings.officialEmission?.draftFolders || {}).some(Boolean), 'formalize'],
+    [pilot.writeProfile !== continuousEmissionProfile && settings.officialEmission?.writesEnabled &&
+      Object.values(settings.officialEmission?.draftFolders || {}).some(Boolean), 'formalize'],
     [settings.documentClosure?.writesEnabled, 'close'],
   ].find(([enabled]) => enabled)?.[1]
   if (!requested) return () => {}

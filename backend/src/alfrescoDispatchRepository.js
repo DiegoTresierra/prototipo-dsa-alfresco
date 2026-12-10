@@ -173,10 +173,13 @@ export function decodeDispatchNode(node, documentId, verifyProjections = true) {
   return { node, raw, envelope }
 }
 
-export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args) => globalThis.fetch(...args), { readResponseTimes = responseTimesDefaults, trialTransport } = {}) {
+export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args) => globalThis.fetch(...args), { readResponseTimes = responseTimesDefaults, trialTransport, coordinateDocument } = {}) {
   const trial = settings.documentWriteTrial
   let trialWriteUncertain = false
-  const withDocument = createDocumentQueue()
+  const localQueue = createDocumentQueue()
+  const withDocument = coordinateDocument
+    ? (id, operation) => localQueue(id, () => coordinateDocument(id, operation))
+    : localQueue
   const pilot = () => settings.dispatchPilot || {}
   const serviceAuthorization = () => {
     const service = settings.distributionService

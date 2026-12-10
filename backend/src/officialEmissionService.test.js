@@ -5,6 +5,7 @@ import { legacyFingerprint, sha256 } from './emissionReconciliation.js'
 import { createOfficialEmissionService } from './officialEmissionService.js'
 import { numberingScope } from './numberingStore.js'
 import fs from 'node:fs'
+import path from 'node:path'
 
 test('January boundaries use one clock reference and idempotent replays never read the current clock', async (t) => {
   const f = officialFixture(t)
@@ -284,4 +285,44 @@ test('DTI releases a rejected creation, resolves a lost confirmed response and n
   await assert.rejects(f.service.issue(session, { ...unknown, reconcileOnly: true }), /NUMBERING_RESULT_UNCERTAIN/)
   assert.equal(f.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/children')).length, 3)
   assert.deepEqual(f.children.get('DTI-emitted'), [recovered.emittedEntry.id])
+})
+test('continuous emission shares numbering immediately across service instances on the authorized DEV origin', async (t) => {
+  const f = officialFixture(t)
+  f.service.release()
+  const filename = path.join(path.dirname(f.settings.officialEmission.leasePath), 'shared.sqlite')
+  fs.writeFileSync(filename, '')
+  f.settings.dispatchPilot.writeProfile = 'continuous-emission'
+  f.settings.officialEmission.sharedDatabase = filename
+  f.settings.documentWriteAcceptance = { allowedEmissionCodes: new Set(['DTI']), readOnlyDocumentIds: new Set(),
+    folderIds: new Set(Object.values(f.settings.officeInboxNodeIds).flatMap(Object.values)) }
+  let releasePost
+  const holdPost = new Promise(resolve => { releasePost = resolve })
+  let started
+  const startedPost = new Promise(resolve => { started = resolve })
+  const first = createOfficialEmissionService(f.settings, async (url, options) => {
+    if (options.method === 'POST' && new URL(url).pathname.endsWith('/children')) {
+      started()
+      await holdPost
+    }
+    return f.fetch(url, options)
+  }, () => f.clock.now)
+  const second = createOfficialEmissionService(f.settings, f.fetch, () => f.clock.now)
+  f.beforeCleanup(() => { releasePost(); first.release(); second.release() })
+  const session = f.session('DTI')
+  const input = f.input('shared-first', 'DTI')
+  const next = f.input('shared-next', 'DTI')
+  const issuing = first.issue(session, input)
+  await Promise.race([startedPost, issuing])
+  try {
+    await assert.rejects(second.issue(session, next), /OFFICIAL_NUMBERING_BUSY/)
+  } finally { releasePost() }
+  const confirmed = await issuing
+  assert.equal(confirmed.number, 1)
+  assert.equal(second.status().shared, true)
+  assert.equal((await second.issue(session, next)).number, 2)
+  f.conditions.timeoutBeforeCreate = true
+  const lost = f.input('shared-lost', 'DTI')
+  await assert.rejects(first.issue(session, lost), { uncertain: true })
+  await assert.rejects(second.issue(session, lost), /NUMBERING_RESULT_UNCERTAIN/)
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 3)
 })

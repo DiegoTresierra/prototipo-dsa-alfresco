@@ -370,9 +370,20 @@ export async function reconcileDispatch(payload) {
   const query = new URLSearchParams({ documentId: payload.documentId, requestKey: payload.requestKey })
   if (payload.originAssignmentId) query.set('originAssignmentId', payload.originAssignmentId)
   const response = await apiFetch('/api/documents/dispatches?' + query, { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(45000) })
-  if (!response.ok) throw new Error('No se pudo verificar el despacho con la sesión vigente.')
-  const body = await response.json()
-  return body.persistence === 'alfresco' && body.outcome === 'CONFIRMED' ? body.dispatch : null
+  const body = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(dispatchHttpFailure('La verificación fue rechazada', response, body))
+  if (body?.outcome === 'INDETERMINATE') {
+    throw new Error('Alfresco no acredita un despacho confirmado para esta clave (INDETERMINATE).')
+  }
+  if (body?.persistence !== 'alfresco' || body.outcome !== 'CONFIRMED' || !body.dispatch) {
+    throw new Error('La respuesta de verificación no contiene un despacho confirmado.')
+  }
+  return body.dispatch
+}
+
+function dispatchHttpFailure(message, response, body) {
+  const code = typeof body?.error === 'string' && /^[A-Z_][A-Z0-9_]{0,100}$/.test(body.error) ? ` · ${body.error}` : ''
+  return `${message} (HTTP ${response.status}${code}).`
 }
 
 export async function dispatchDocument(payload, csrfToken) {
@@ -399,7 +410,8 @@ export async function dispatchDocument(payload, csrfToken) {
       DISTRIBUTION_SERVICE_NOT_CONFIGURED: 'La cuenta técnica de distribución no está configurada.',
       DISTRIBUTION_SERVICE_AUTH_FAILED: 'No se pudo autenticar la cuenta técnica de distribución.',
     }
-    const error = new Error(dispatchPersistenceError(body.error, messages[body.error] || 'No se pudo completar el despacho documental.'))
+    const detail = dispatchPersistenceError(body.error, messages[body.error] || 'No se pudo completar el despacho documental')
+    const error = new Error(dispatchHttpFailure(detail.replace(/\.$/, ''), response, body))
     error.code = body.error
     error.status = response.status
     error.rejectedBeforeWrite = response.status < 500 && body.outcome === 'REJECTED_BEFORE_WRITE' && body.requestKey === payload.requestKey
