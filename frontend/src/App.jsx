@@ -293,7 +293,7 @@ function ApplicationShell({ session, onLogout }) {
       if (!documentData.officialEmission && !documentData.recipientUserId) return { ok: false, error: 'Completa el destinatario antes de enviar.' }
       let entry
       let delivery
-      if (documentData.officialEmission || isDirector) {
+      if (documentData.officialEmission) {
         delivery = documentData.officialDistributionPending ? await retryOfficialDistribution(
           documentData.existingNodeId, documentData.submissionToken || documentData.requestKey, session.csrfToken,
         ) : documentData.existingNodeId ? await uploadPdfToDirectorInbox(documentData.mainDocumentFile, {
@@ -309,6 +309,11 @@ function ApplicationShell({ session, onLogout }) {
           recipientDependency: documentData.recipientDependencyId,
           receiptCategory: documentData.receiptCategory,
           reconcileOnly: documentData.reconcileOnly,
+          recipientUserId: documentData.recipientUserId,
+          recipientRole: documentData.recipientRole,
+          deliveryMode: documentData.deliveryMode,
+          recipientUnitId: documentData.recipientUnitId,
+          specificRecipientUserId: documentData.specificRecipientUserId,
         }, session.csrfToken)
         entry = delivery.emittedEntry
       } else {
@@ -390,7 +395,7 @@ function ApplicationShell({ session, onLogout }) {
               recipients={recipients} recipientsError={recipientsError} recipientsLoading={recipientsLoading} onDispatch={handleDispatch}
               writeTrialDocumentId={session.writeTrialDocumentId} />
           : activePanel === 'nuevo-documento'
-          ? <>{session.officialDraftsAvailable && !responseContext && <OfficialDrafts writesEnabled={session.officialDraftWritesEnabled === true} formalizationEnabled={session.officialFormalizationEnabled === true} distributionDependencies={isDirector ? currentOffice.distributionDependencies : []} csrfToken={session.csrfToken} />}{responseContext && <p className="form-message">Respuesta al documento {responseContext.documentId}. Emitir no marca la asignación como atendida.</p>}<DocumentForm allowAlfrescoUpload={canUploadDocuments} directorDeliveryRetryAvailable={session.directorDeliveryRetryAvailable === true} csrfToken={session.csrfToken} onSubmit={handleDocumentSubmit} panelLabel={`Panel ${role.label} · ${currentOffice.acronym}`} user={currentOffice} /></>
+          ? <>{session.officialDraftsAvailable && !responseContext && <OfficialDrafts writesEnabled={session.officialDraftWritesEnabled === true} formalizationEnabled={session.officialFormalizationEnabled === true} distributionDependencies={isDirector ? currentOffice.distributionDependencies : []} csrfToken={session.csrfToken} />}{responseContext && <p className="form-message">Respuesta al documento {responseContext.documentId}. Emitir no marca la asignación como atendida.</p>}<DocumentForm allowAlfrescoUpload={canUploadDocuments} allowGenericCreation={!responseContext} directorDeliveryRetryAvailable={session.directorDeliveryRetryAvailable === true} csrfToken={session.csrfToken} onSubmit={handleDocumentSubmit} panelLabel={`Panel ${role.label} · ${currentOffice.acronym}`} user={currentOffice} /></>
           : isUnitHead && ['documentos-recibidos', 'derivaciones-enviadas'].includes(activePanel)
             ? <JefeUnidadPage key={activePanel} allowAlfresco={canReadAlfresco} description={activeItem.description} inbox={visibleInbox} title={activeItem.label} userId={currentOffice.userId} mode={activePanel === 'derivaciones-enviadas' ? 'sent' : 'received'} recipientRoles={recipientRoles} recipients={recipients} recipientsLoading={recipientsLoading} recipientsError={recipientsError} onDispatch={handleDispatch} {...attentionProps} />
           : isSpecialist && ['documentos-recibidos', 'mis-asignaciones'].includes(activePanel)

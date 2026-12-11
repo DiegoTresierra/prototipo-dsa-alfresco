@@ -47,7 +47,7 @@ export async function confirmDocumentClosure(input, csrfToken, reconcile = false
 }
 
 export async function listEligibleDocumentRecipients() {
-  const response = await apiFetch('/api/directory/recipients', { credentials: 'include', headers: { Accept: 'application/json' } })
+  const response = await apiFetch('/api/documents/recipient-directory?purpose=personal', { credentials: 'include', headers: { Accept: 'application/json' } })
   if (!response.ok) {
     let serverError = ''
     try { serverError = (await response.clone().json())?.error || '' } catch { /* use safe status message */ }
@@ -65,6 +65,17 @@ export async function listEligibleDocumentRecipients() {
   const result = await response.json()
   if (!Array.isArray(result?.recipients)) throw new Error('Alfresco devolvió un directorio de destinatarios no válido.')
   return result.recipients
+}
+
+export async function listOfficialRecipientDirectory(dependency = '') {
+  const query = dependency ? '?' + new URLSearchParams({ dependency }) : ''
+  const response = await apiFetch('/api/documents/recipient-directory' + query, { credentials: 'include' })
+  if (!response.ok) throw new Error('No se pudo consultar el directorio institucional de destinatarios.')
+  const body = await response.json()
+  if (dependency ? !Array.isArray(body.principals) || !Array.isArray(body.specialists) : !Array.isArray(body.dependencies)) {
+    throw new Error('El directorio institucional devolvio una respuesta incompleta.')
+  }
+  return body
 }
 
 export async function listDocumentTypes() {
@@ -212,7 +223,8 @@ async function hierarchyRequest(url, options = {}) {
       RESPONSE_TIMES_OPERATION_PENDING: 'Hay un guardado anterior sin confirmar. Reintenta esa misma operación antes de iniciar otra.',
       RESPONSE_TIMES_OPERATION_UNCERTAIN: 'No se pudo confirmar el resultado. Reintenta el guardado con los mismos valores para verificarlo.',
       RESPONSE_TIMES_VERIFICATION_FAILED: 'Alfresco no confirmó el guardado. Reintenta la misma operación para verificar su estado.',
-      RESPONSE_TIMES_PILOT_DSA_ONLY: 'La escritura está habilitada únicamente para el piloto DSA.',
+      RESPONSE_TIMES_DEPENDENCY_NOT_WRITABLE: 'La edición de plazos solo está disponible para DTI y DSA.',
+      RESPONSE_TIMES_WRITER_RECONCILIATION_REQUIRED: 'Hay una actualización de plazos pendiente de conciliación.',
       RESPONSE_TIMES_WRITE_PERMISSION_UNAVAILABLE: 'La cuenta técnica no tiene los permisos efectivos necesarios para guardar.',
       RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE: 'El bloqueo exclusivo del piloto no está disponible. No se guardaron cambios.',
       RESPONSE_TIMES_WRITES_DISABLED: 'El backend mantiene deshabilitada la escritura de tiempos de respuesta.',
@@ -414,12 +426,15 @@ export async function dispatchDocument(payload, csrfToken) {
       DISPATCH_REQUEST_CONFLICT: 'La clave de reintento ya corresponde a otro despacho.',
       DISTRIBUTION_SERVICE_NOT_CONFIGURED: 'La cuenta técnica de distribución no está configurada.',
       DISTRIBUTION_SERVICE_AUTH_FAILED: 'No se pudo autenticar la cuenta técnica de distribución.',
+      RESPONSE_TIMES_ALFRESCO_CONFIGURATION_INVALID: 'La configuración institucional de plazos está incompleta.',
+      RESPONSE_TIMES_READ_UNAVAILABLE: 'No se pudieron verificar los plazos en Alfresco.',
+      ASSIGNMENT_DEADLINE_CONFIGURATION_INVALID: 'La configuración de plazo para esta prioridad no es válida.',
     }
     const detail = dispatchPersistenceError(body.error, messages[body.error] || 'No se pudo completar el despacho documental')
     const error = new Error(dispatchHttpFailure(detail.replace(/\.$/, ''), response, body))
     error.code = body.error
     error.status = response.status
-    error.rejectedBeforeWrite = response.status < 500 && body.outcome === 'REJECTED_BEFORE_WRITE' && body.requestKey === payload.requestKey
+    error.rejectedBeforeWrite = body.outcome === 'REJECTED_BEFORE_WRITE' && body.requestKey === payload.requestKey
     error.dispatchId = body.dispatchId || ''
     error.documentId = body.documentId || documentId
     throw error
@@ -746,12 +761,28 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
   const form = new FormData()
   form.set('filedata', file, file.name)
   for (const key of ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory']) form.set(key, fields[key] || '')
+  for (const key of ['recipientUserId', 'recipientRole', 'recipientUnitId', 'specificRecipientUserId', 'deliveryMode']) {
+    if (fields[key]) form.set(key, fields[key])
+  }
   if (fields.reconcileOnly) form.set('reconcileOnly', 'true')
+  const canRecoverOfficeReceipt = fields.deliveryMode === 'INTER_OFFICE' || fields.recipientRole === 'direccion' && !fields.specificRecipientUserId
   let response
   try { response = await apiFetch('/api/documents/official-emissions', { method: 'POST', credentials: 'include', headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken }, body: form }) }
-  catch { const error = new Error('No se pudo confirmar la emision. Conserva la misma clave y PDF para conciliar antes de reintentar.'); error.uncertain = true; throw error }
+  catch {
+    if (canRecoverOfficeReceipt) {
+      try { return await retryOfficialDistribution(undefined, fields.requestKey, csrfToken) }
+      catch { /* No write is attempted during recovery if Alfresco has not confirmed an original. */ }
+    }
+    const error = new Error('No se pudo confirmar la emision. Conserva la misma clave para conciliar.')
+    error.uncertain = true
+    throw error
+  }
   const body = await response.json().catch(() => ({}))
   if (!response.ok) {
+    if (body.uncertain && canRecoverOfficeReceipt) {
+      try { return await retryOfficialDistribution(body.emittedNodeId, fields.requestKey, csrfToken) }
+      catch { /* Keep the original uncertainty when Alfresco cannot verify the issued node. */ }
+    }
     const messages = {
       OFFICIAL_EMISSION_WRITES_DISABLED: 'La emision oficial esta deshabilitada hasta completar las validaciones del piloto.',
       OFFICIAL_RECIPIENT_READ_CONFIGURATION_REQUIRED: 'La configuracion documental no permite compartir este PDF sin cambiar permisos. No se ha emitido.',
@@ -759,6 +790,7 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
       OFFICIAL_NUMBER_RECONCILIATION_REQUIRED: 'Existen documentos incompatibles pendientes de conciliacion administrativa.',
       OFFICIAL_RECONCILIATION_CHANGED: 'Cambio un documento excluido; se requiere revisar la conciliacion administrativa.',
       NUMBERING_RETRY_CONFLICT: 'La misma clave ya corresponde a otro contenido o parametros. No se ha creado otro PDF.',
+      OFFICIAL_LEGACY_NUMBERING_RECONCILIATION_REQUIRED: 'La serie tiene un intento anterior pendiente de conciliacion.',
       NUMBERING_RESULT_UNCERTAIN: 'La emision quedo incierta. Reintenta con la misma clave, PDF y datos; no generes otra emision.',
       DOCUMENT_ISSUER_CONFIGURATION_REQUIRED: 'Falta configurar tu unidad y código documental propio. No se ha creado ni numerado el PDF.',
       DOCUMENT_ISSUER_UNIT_NOT_VERIFIED: 'No se pudo acreditar la unidad institucional en Alfresco. No se ha emitido.',
@@ -773,6 +805,10 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
     throw error
   }
   const pending = body.emissionConfirmed === true && body.distributionPending === true
+  if (pending && body.distributionStatus >= 500 && body.emittedEntry?.id) {
+    try { return await retryOfficialDistribution(body.emittedEntry.id, fields.requestKey, csrfToken) }
+    catch { /* Keep the exact confirmed UUID visible if the repository is still unavailable. */ }
+  }
   if (!body.officialEmission || !body.emittedEntry?.id || (body.distributed === false ? body.receivedEntry !== null || Boolean(fields.recipientDependency) && !pending : body.receivedEntry?.id !== body.emittedEntry.id)) {
     const error = new Error('No se pudo verificar el resultado de la emision. Conserva la misma clave para conciliar.'); error.uncertain = true; throw error
   }
@@ -787,8 +823,8 @@ export async function retryOfficialDistribution(nodeId, requestKey, csrfToken) {
   })
   const body = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(body.alfrescoError || body.error || 'No se pudo confirmar la distribución.')
-  if (body.emissionConfirmed !== true || body.emittedEntry?.id !== nodeId ||
-      (body.distributed ? body.receivedEntry?.id !== nodeId : body.distributionPending !== true)) {
+  if (body.emissionConfirmed !== true || !body.emittedEntry?.id || nodeId && body.emittedEntry.id !== nodeId ||
+      (body.distributed ? body.receivedEntry?.id !== body.emittedEntry.id : body.distributionPending !== true)) {
     throw new Error('No se pudo confirmar la distribución.')
   }
   return body

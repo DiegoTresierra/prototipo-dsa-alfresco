@@ -28,7 +28,7 @@ export function installResponseProposalWrites(app, settings, {
   operations, enabled = canWriteResponseProposals,
 }) {
   if (!operations) {
-    const adapter = createAlfrescoProposalAdapter(settings, { withDocument: repository.withDocument })
+    const adapter = createAlfrescoProposalAdapter(settings, { withDocument: repository.withDocument, readInstitutionalReceipt: repository.readInstitutionalReceipt })
     const decisionService = createResponseReviewDecisions({ alfrescoAdapter: adapter, institutionalProvider: settings.organizationalHierarchyProvider })
     operations = createResponseProposalOperations({ alfrescoAdapter: adapter, decisionService })
   }

@@ -35,12 +35,13 @@ export async function belongsToFolder(documentId, folders, authorization, reques
   return false
 }
 
-async function verifyInstitutionalScope(settings, session, node, request, allowed, operation) {
+async function verifyInstitutionalScope(settings, session, node, request, allowed, operation, receiptFolder) {
   const { institutionalFolders } = validatePilotEnvironment(settings, operation)
   if (!allowed || !session.authorization || !session.capabilities?.includes('documents:read')) fail('HIERARCHICAL_DISPATCH_REQUIRED')
   if (!node?.isFile || node.nodeType !== 'cm:content' || node.content?.mimeType !== 'application/pdf') fail('DISPATCH_INVALID_DOCUMENT')
   const allowedFolders = institutionalFolders[String(session.dependency).toUpperCase()] || []
-  if (!allowedFolders.length || !await belongsToFolder(node.id, allowedFolders, session.authorization, request)) fail('DISPATCH_DOCUMENT_NOT_ALLOWED')
+  if (!allowedFolders.length || !allowedFolders.includes(receiptFolder) &&
+      !await belongsToFolder(node.id, allowedFolders, session.authorization, request)) fail('DISPATCH_DOCUMENT_NOT_ALLOWED')
 }
-export const verifyPilotDocumentScope = (settings, session, node, request, operation = 'dispatch') => verifyInstitutionalScope(settings, session, node, request, canDispatch(session), operation)
-export const verifyAttentionDocumentScope = (settings, session, node, request, operation = 'attend') => verifyInstitutionalScope(settings, session, node, request, canAttendSession(session), operation)
+export const verifyPilotDocumentScope = (settings, session, node, request, operation = 'dispatch', receiptFolder) => verifyInstitutionalScope(settings, session, node, request, canDispatch(session), operation, receiptFolder)
+export const verifyAttentionDocumentScope = (settings, session, node, request, operation = 'attend', receiptFolder) => verifyInstitutionalScope(settings, session, node, request, canAttendSession(session), operation, receiptFolder)

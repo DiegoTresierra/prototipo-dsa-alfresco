@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createOfficialDrafts } from './officialDrafts.js'
 import { createOfficialEmissionService } from './officialEmissionService.js'
-import { createDocumentQueue } from './documentQueue.js'
+import { createAlfrescoDispatchRepository } from './alfrescoDispatchRepository.js'
 import { officialFixture } from './testFixtures/officialEmission.js'
 
 test('authored draft has no number, formalizes in place, and reconciles a lost metadata PUT', async t => {
@@ -68,7 +68,7 @@ test('authored draft has no number, formalizes in place, and reconciles a lost m
     }
     return f.fetch(url, options)
   }
-  const queue = createDocumentQueue()
+  const { withDocument: queue } = createAlfrescoDispatchRepository(f.settings, fetch)
   const fsDrafts = createOfficialDrafts(f.settings, fetch, queue)
   const form = new FormData()
   form.set('filedata', new Blob([file], { type: 'application/pdf' }), 'fixture.pdf')
@@ -95,7 +95,22 @@ test('authored draft has no number, formalizes in place, and reconciles a lost m
   f.settings.officialEmission.directTypes.DSA = []
   await assert.rejects(service.formalizeDraft(session, input), /OFFICIAL_DRAFT_POLICY_OR_VERSION_CHANGED/)
   f.settings.officialEmission.directTypes.DSA = ['OFICIO']
-  await assert.rejects(service.formalizeDraft(session, input), /NUMBERING_RESULT_UNCERTAIN/)
+  let releaseDispatch
+  const holdDispatch = new Promise(resolve => { releaseDispatch = resolve })
+  let entered
+  const dispatchEntered = new Promise(resolve => { entered = resolve })
+  const dispatchTurn = queue(id.toUpperCase(), async () => { entered(); await holdDispatch })
+  await dispatchEntered
+  const issuing = service.formalizeDraft(session, input)
+  const uncertain = assert.rejects(issuing, /NUMBERING_RESULT_UNCERTAIN/)
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(stampCount, 0)
+  } finally {
+    releaseDispatch()
+  }
+  await dispatchTurn
+  await uncertain
   assert.equal(stored.properties['gd:numero'], '1')
   assert.ok(!f.children.get('DSA-emitted').includes(id))
   const result = await service.formalizeDraft(session, input)

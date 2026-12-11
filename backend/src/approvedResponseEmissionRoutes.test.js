@@ -24,7 +24,7 @@ async function setup(t, overrides = {}) {
     requireInstitutionalIdentity: next,
     institutionalWriteTurn: async () => () => {},
     authorizeDocument: async () => state.authorized,
-    enabled: () => state.enabled,
+    enabled: async () => state.enabled,
     createOperations: emissionOptions => ({
       async emit(...args) { state.calls.push({ action: 'emit', args, emissionOptions }); return result },
       async reconcile(...args) { state.calls.push({ action: 'reconcile', args, emissionOptions }); return result },

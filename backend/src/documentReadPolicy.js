@@ -75,7 +75,16 @@ export async function authorizeNodeRead(context, nodeId) {
   // No shared cache or frontend node data enters this context; policy below is unchanged.
   const payload = context.actorNodes?.has(nodeId) ? { entry: context.actorNodes.get(nodeId) }
     : await upstream(context, `${core}/nodes/${encodeURIComponent(nodeId)}`, '?include=properties')
-  if (payload.denied) return false
+  if (payload.denied) {
+    const receipt = await context.readInstitutionalReceipt?.(nodeId)
+    if (!receipt) return false
+    context.nodes ||= new Map()
+    context.receipts ||= new Map()
+    context.nodes.set(nodeId, receipt.node)
+    context.receipts.set(nodeId, receipt)
+    context.decisions.set(nodeId, true)
+    return true
+  }
   const node = payload.entry
   if (!node || node.id !== nodeId) fail('ALFRESCO_INVALID_NODE_RESPONSE', 502)
   context.nodes ||= new Map()

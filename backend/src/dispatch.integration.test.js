@@ -322,6 +322,11 @@ test('HTTP hierarchical dispatch preserves one PDF, parent obligations, traceabi
   parentsDenied.delete(actualId)
   scopedChildren.delete(actualAttention) // The containing folder now reports its ordinary cm:contains association.
   assert.equal((await dispatch(realShapeRequest, realShapeActor)).status, 200, 'ordinary parents verification and idempotence remain valid')
+  const parallelKeys = ['concurrent-first', 'concurrent-second']
+  const parallel = await Promise.all(parallelKeys.map(requestKey => dispatch({ ...realShapeRequest, requestKey }, realShapeActor)))
+  assert.deepEqual(parallel.map(result => result.status), [201, 201])
+  const concurrentRecords = JSON.parse(nodes[actualId].properties['gd:asignaciones']).dispatches
+  assert.deepEqual(concurrentRecords.map(record => record.requestKey).sort(), [realShapeRequest.requestKey, ...parallelKeys].sort())
   denied.add(actualId)
   const scopeReadsBeforeDenial = calls.filter(({ path }) => path.includes('/nodes/') && path.endsWith('/children')).length
   const writesBeforeDenial = calls.filter(({ method }) => method === 'PUT').length

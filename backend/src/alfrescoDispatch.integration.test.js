@@ -411,7 +411,7 @@ test('HTTP Alfresco pilot persists verified DSA unit dispatches and preserves do
   assert.equal(headLookup.status, 403, 'readable PDF with a revoked origin cannot reveal the prior child')
   const staleReplay = await post(head, { ...legacyPayload, recipientUserIds: ['staff'], requestKey: 'child', instruction: 'changed', originAssignmentId: parent.recipients[0].id })
   assert.equal(staleReplay.status, 403)
-  assert.deepEqual(await staleReplay.json(), { error: 'DISPATCH_ATTENTION_ASSIGNMENT_REQUIRED' })
+  assert.deepEqual(await staleReplay.json(), { error: 'DISPATCH_ATTENTION_ASSIGNMENT_REQUIRED', outcome: 'REJECTED_BEFORE_WRITE', requestKey: 'child' })
   node.properties['gd:asignaciones'] = savedEnvelope
   originalInInstitutionalScope = false
   const removedOrigin = await post(head, { ...legacyPayload, recipientUserIds: ['staff'], requestKey: 'removed-from-institutional-scope', originAssignmentId: parent.recipients[0].id })

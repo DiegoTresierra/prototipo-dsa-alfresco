@@ -4,6 +4,7 @@ import { evidenceHash } from './closureEvidenceContract.js'
 import { validatePilotEnvironment, pilotLeaseIsHeld } from './dispatchPilot.js'
 import { createClosureAuthority } from './closureAuthority.js'
 import { beginInstitutionalWriteIntent, verifyInstitutionalWriteIntent } from './institutionalDocumentWrite.js'
+import { findInstitutionalReceipt } from './institutionalReceipt.js'
 const stores = new WeakSet()
 const fail = (code, status = 503) => { throw Object.assign(new Error(code), { status }) }
 export const isAlfrescoClosureStore = store => stores.has(store)
@@ -62,11 +63,17 @@ export function createAlfrescoClosureStore(settings, { withDocument, fetchImpl =
       return { node, raw, envelope }
     }
     const read = async (id, { allowBefore = false } = {}) => {
-      const current = await getNode(id, session.authorization)
+      let current
+      try { current = await getNode(id, session.authorization) } catch (error) {
+        if (error.message !== 'CLOSURE_NODE_ACCESS_DENIED' || error.status !== 403 || session.functionalRole !== 'direccion') throw error
+        const receipt = await findInstitutionalReceipt(settings, session, id, fetchImpl, { includeClosed: true })
+        if (!receipt) throw error
+        current = await getNode(id, receipt.authorization)
+      }
       let intentResult
       if (settings.documentClosure?.writesEnabled === true && pilotLeaseIsHeld(settings)) {
         intentResult = await verifyInstitutionalWriteIntent(settings, id, current.envelope,
-          current.node.properties?.['gd:estado'], { allowBefore, documentSnapshot: closureDocumentSnapshot(current.node) })
+          current.node.properties?.['gd:estado'] ?? null, { allowBefore, documentSnapshot: closureDocumentSnapshot(current.node) })
       }
       if (intentResult === 'NOT_APPLIED') recoverable.add(id)
       if (uncertain.get(id) === current.raw) {

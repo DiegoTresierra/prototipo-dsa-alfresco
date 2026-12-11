@@ -1,3 +1,4 @@
+import { acquirePilotLease } from './dispatchPilot.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { officialFixture } from './testFixtures/officialEmission.js'
@@ -70,7 +71,7 @@ test('resolution issuance is limited to verified Direction membership', async (t
 test('real REST adapter creates PDF and metadata atomically, serializes requests, verifies GET and secondary distribution', async (t) => {
   const f = officialFixture(t)
   const results = await Promise.all(['a', 'b'].map((key) => f.service.issue(f.session('DSA', `test-director-${key}`), f.input(key))))
-  assert.deepEqual(results.map((r) => r.emittedEntry.properties['gd:numero']), ['1', '2'])
+  assert.deepEqual(results.map((r) => r.emittedEntry.properties['gd:numero']).sort(), ['1', '2'])
   assert.deepEqual(results.map((r) => JSON.parse(r.emittedEntry.properties['gd:identidadEmision']).actorId), ['test-director-a', 'test-director-b'])
   assert.ok(results.every((r) => r.emittedEntry.id === r.receivedEntry.id))
   assert.equal(f.children.get('DTI-attention').length, 2)
@@ -251,7 +252,7 @@ test('DTI retries the association without requiring a recipient ACL or creating 
     ['DTI-emitted/children', session.authorization],
     ['DSA-attention/secondary-children', 'Basic ' + Buffer.from('fixture_distribution:test-only').toString('base64')],
   ])
-  assert.equal(f.calls.some((call) => call.path.includes('/classes/') || call.path.includes('/cmm/')), false)
+  assert.ok(f.calls.some(call => call.path.endsWith('/classes/gd_identificacion')))
   await assert.rejects(f.service.retryDirectDistribution(f.session('DTI', 'another-director'), {
     nodeId: pending.emittedEntry.id, requestKey: input.requestKey,
   }), /OFFICIAL_CREATED_NODE_SCOPE_REJECTED/)
@@ -286,43 +287,216 @@ test('DTI releases a rejected creation, resolves a lost confirmed response and n
   assert.equal(f.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/children')).length, 3)
   assert.deepEqual(f.children.get('DTI-emitted'), [recovered.emittedEntry.id])
 })
-test('continuous emission shares numbering immediately across service instances on the authorized DEV origin', async (t) => {
+test('continuous emission serializes concurrent requests without a database and recovers the same key', async t => {
   const f = officialFixture(t)
   f.service.release()
-  const filename = path.join(path.dirname(f.settings.officialEmission.leasePath), 'shared.sqlite')
-  fs.writeFileSync(filename, '')
   f.settings.dispatchPilot.writeProfile = 'continuous-emission'
-  f.settings.officialEmission.sharedDatabase = filename
+  f.settings.dispatchPilot.leasePath = f.settings.officialEmission.leasePath
+  f.settings.officialEmission.legacyNumberingHolds = []
   f.settings.documentWriteAcceptance = { allowedEmissionCodes: new Set(['DTI']), readOnlyDocumentIds: new Set(),
     folderIds: new Set(Object.values(f.settings.officeInboxNodeIds).flatMap(Object.values)) }
-  let releasePost
-  const holdPost = new Promise(resolve => { releasePost = resolve })
-  let started
-  const startedPost = new Promise(resolve => { started = resolve })
-  const first = createOfficialEmissionService(f.settings, async (url, options) => {
-    if (options.method === 'POST' && new URL(url).pathname.endsWith('/children')) {
-      started()
-      await holdPost
+  const release = acquirePilotLease(f.settings)
+  const service = createOfficialEmissionService(f.settings, f.fetch, () => f.clock.now)
+  f.beforeCleanup(() => { service.release(); release() })
+  const session = f.session('DTI')
+  const input = f.input('continuous-first', 'DTI')
+  const next = f.input('continuous-next', 'DTI')
+  const [first, second, replay] = await Promise.all([
+    service.issue(session, input), service.issue(session, next), service.issue(session, input),
+  ])
+  assert.deepEqual([first.number, second.number, replay.number], [1, 2, 1])
+  assert.equal(first.emittedEntry.id, replay.emittedEntry.id)
+  f.conditions.timeoutBeforeCreate = true
+  const lost = f.input('continuous-lost', 'DTI')
+  await assert.rejects(service.issue(session, lost), { uncertain: true })
+  f.clock.now = new Date('2027-01-02T05:00:00Z')
+  await assert.rejects(service.issue(session, lost), /NUMBERING_RESULT_UNCERTAIN/)
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 3)
+})
+
+test('continuous office delivery uses the authorized secondary receipt even without individual node ACL', async t => {
+  const f = officialFixture(t)
+  f.service.release()
+  Object.assign(f.settings.dispatchPilot, { writeProfile: 'continuous-emission', leasePath: f.settings.officialEmission.leasePath })
+  f.settings.officialEmission.legacyNumberingHolds = []
+  f.settings.documentWriteAcceptance = { allowedEmissionCodes: new Set(['DSA']), readOnlyDocumentIds: new Set(),
+    folderIds: new Set(Object.values(f.settings.officeInboxNodeIds).flatMap(Object.values)) }
+  f.conditions.noNodeRecipientRead = true
+  const release = acquirePilotLease(f.settings)
+  const service = createOfficialEmissionService(f.settings, f.fetch, () => f.clock.now)
+  f.beforeCleanup(() => { service.release(); release() })
+  const input = f.input('scoped-office-delivery', 'DSA')
+  const original = await service.issue(f.session('DSA'), input)
+  assert.equal(original.distributed, true)
+  assert.equal(original.receivedEntry.id, original.emittedEntry.id)
+  const replay = await service.issue(f.session('DSA'), input)
+  assert.equal(replay.emittedEntry.id, original.emittedEntry.id)
+  assert.deepEqual(f.children.get('DTI-attention'), [original.emittedEntry.id])
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 1)
+})
+
+test('continuous mode without its lease or migration inventory leaves official writes unavailable', async t => {
+  const f = officialFixture(t)
+  f.service.release()
+  f.settings.dispatchPilot.writeProfile = 'continuous-emission'
+  f.settings.dispatchPilot.leasePath = f.settings.officialEmission.leasePath
+  f.settings.documentWriteAcceptance = { allowedEmissionCodes: new Set(['DTI']), readOnlyDocumentIds: new Set(),
+    folderIds: new Set(Object.values(f.settings.officeInboxNodeIds).flatMap(Object.values)) }
+  const session = f.session('DTI')
+  const input = f.input('blocked', 'DTI')
+  await assert.rejects(createOfficialEmissionService(f.settings, f.fetch).issue(session, input), /DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY/)
+  const release = acquirePilotLease(f.settings)
+  f.beforeCleanup(release)
+  await assert.rejects(createOfficialEmissionService(f.settings, f.fetch).issue(session, input), /OFFICIAL_LEGACY_NUMBERING_INVENTORY_REQUIRED/)
+  assert.equal(f.calls.length, 0)
+})
+
+test('selected principal, urgency and academic period are verified in Alfresco, with no second PDF on retry', async t => {
+  const f = officialFixture(t)
+  f.service.release()
+  f.conditions.noNodeRecipientRead = true
+  const authority = { id: 'fixture-receiving-director', displayName: 'Receiving Director', role: 'direccion',
+    dependency: 'DTI', deliveryAvailable: true, unit: null }
+  let listed = true
+  const service = createOfficialEmissionService(f.settings, f.fetch, () => f.clock.now, undefined, async (session, dep) => {
+    assert.equal(session.functionalRole, 'direccion')
+    assert.equal(dep, 'DTI')
+    return { principals: listed ? [authority] : [], specialists: [] }
+  })
+  f.beforeCleanup(() => service.release())
+  const input = { ...f.input('selected-director'), recipientUserId: authority.id, recipientRole: authority.role, priority: 'Urgente' }
+  const first = await service.issue(f.session(), input)
+  const metadata = JSON.parse(first.emittedEntry.properties['gd:identidadEmision'])
+  assert.equal(metadata.priority, 'Urgente')
+  assert.equal(metadata.documentPeriod, input.documentPeriod)
+  assert.equal(metadata.delivery.recipient.userId, authority.id)
+  assert.equal(first.receivedEntry.id, first.emittedEntry.id)
+  assert.equal((await service.issue(f.session(), input)).emittedEntry.id, first.emittedEntry.id)
+  listed = false
+  await assert.rejects(service.issue(f.session(), { ...input, requestKey: 'stale-recipient' }), /OFFICIAL_RECIPIENT_NOT_ALLOWED/)
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 1)
+})
+
+
+test('selected DTI to DSA receipt recovers a lost association response inside the original emission', async t => {
+  const f = officialFixture(t)
+  f.service.release()
+  f.conditions.noNodeRecipientRead = true
+  let associationWrites = 0
+  const authority = { id: 'dsa-recipient', displayName: 'Receiving Director', role: 'direccion',
+    dependency: 'DSA', unit: null, deliveryAvailable: true }
+  const service = createOfficialEmissionService(f.settings, async (url, options) => {
+    const result = await f.fetch(url, options)
+    if (options.method === 'POST' && new URL(url).pathname.endsWith('/secondary-children')) {
+      associationWrites++
+      throw new Error('response lost after association')
+    }
+    return result
+  }, () => f.clock.now, undefined, async () => ({ principals: [authority], specialists: [] }))
+  f.beforeCleanup(() => service.release())
+  const session = f.session('DTI')
+  const input = { ...f.input('lost-filing', 'DTI'), recipientUserId: authority.id, recipientRole: authority.role }
+  const result = await service.issue(session, input)
+  assert.equal(result.emissionConfirmed, true)
+  assert.equal(result.distributed, true)
+  assert.equal(result.receivedEntry.id, result.emittedEntry.id)
+  assert.deepEqual(f.children.get('DSA-attention'), [result.emittedEntry.id])
+  assert.equal(associationWrites, 1)
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 1)
+  assert.ok(f.calls.every(call => !['PUT', 'PATCH', 'DELETE'].includes(call.method)))
+})
+
+test('a selected office receipt can recover by key or UUID without resending the PDF or allocating again', async t => {
+  const f = officialFixture(t)
+  f.service.release()
+  f.conditions.noNodeRecipientRead = true
+  const authority = { id: 'dsa-recipient', displayName: 'Receiving Director', role: 'direccion',
+    dependency: 'DSA', unit: null, deliveryAvailable: true }
+  let unavailable = true
+  let filingAttempts = 0
+  const service = createOfficialEmissionService(f.settings, async (url, options) => {
+    if (options.method === 'POST' && new URL(url).pathname.endsWith('/secondary-children')) {
+      filingAttempts++
+      if (unavailable) return Response.json({}, { status: 503 })
     }
     return f.fetch(url, options)
-  }, () => f.clock.now)
-  const second = createOfficialEmissionService(f.settings, f.fetch, () => f.clock.now)
-  f.beforeCleanup(() => { releasePost(); first.release(); second.release() })
+  }, () => f.clock.now, undefined, async () => ({ principals: [authority], specialists: [] }))
+  f.beforeCleanup(() => service.release())
   const session = f.session('DTI')
-  const input = f.input('shared-first', 'DTI')
-  const next = f.input('shared-next', 'DTI')
-  const issuing = first.issue(session, input)
-  await Promise.race([startedPost, issuing])
-  try {
-    await assert.rejects(second.issue(session, next), /OFFICIAL_NUMBERING_BUSY/)
-  } finally { releasePost() }
-  const confirmed = await issuing
-  assert.equal(confirmed.number, 1)
-  assert.equal(second.status().shared, true)
-  assert.equal((await second.issue(session, next)).number, 2)
-  f.conditions.timeoutBeforeCreate = true
-  const lost = f.input('shared-lost', 'DTI')
-  await assert.rejects(first.issue(session, lost), { uncertain: true })
-  await assert.rejects(second.issue(session, lost), /NUMBERING_RESULT_UNCERTAIN/)
-  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 3)
+  const input = { ...f.input('recover-by-key', 'DTI'), recipientUserId: authority.id, recipientRole: authority.role }
+  const result = await service.issue(session, input)
+  assert.equal(result.distributionPending, true)
+  assert.equal(filingAttempts, 2)
+  unavailable = false
+  await assert.rejects(service.retryDirectDistribution(f.session('DTI', 'other-director'), {
+    nodeId: result.emittedEntry.id, requestKey: input.requestKey,
+  }), /OFFICIAL_CREATED_NODE_SCOPE_REJECTED/)
+  const recovered = await service.retryDirectDistribution(session, { requestKey: input.requestKey })
+  assert.equal(recovered.distributed, true)
+  assert.equal(recovered.receivedEntry.id, result.emittedEntry.id)
+  assert.equal(recovered.number, result.number)
+  const replay = await service.retryDirectDistribution(session, { nodeId: result.emittedEntry.id, requestKey: input.requestKey })
+  assert.equal(replay.receivedEntry.id, result.emittedEntry.id)
+  assert.equal(filingAttempts, 3)
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 1)
+})
+
+
+for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
+  test(`office receipt ${source} to ${destination} uses one PDF and the same UUID on recovery`, async t => {
+    const f = officialFixture(t)
+    f.conditions.noNodeRecipientRead = true
+    const session = f.session(source)
+    assert.equal(await f.service.officeReceiptAvailable(session, destination), true)
+    assert.equal(await f.service.officeReceiptAvailable(session, source), false)
+    const input = { ...f.input('office-receipt', source), deliveryMode: 'INTER_OFFICE' }
+    const result = await f.service.issue(session, input)
+    assert.equal(result.distributed, true)
+    assert.equal(f.nodes.get(result.emittedEntry.id).parentId, source + '-emitted')
+    assert.deepEqual(f.children.get(destination + '-attention'), [result.emittedEntry.id])
+    assert.equal(result.receivedEntry.id, result.emittedEntry.id)
+    assert.equal(result.number, 1)
+    const retry = await f.service.retryDirectDistribution(session, { requestKey: input.requestKey })
+    assert.equal(retry.emittedEntry.id, result.emittedEntry.id)
+    assert.equal(retry.number, 1)
+    const writes = f.calls.filter(call => call.method === 'POST')
+    assert.deepEqual(writes.map(call => call.path.split('/nodes/')[1]), [
+      source + '-emitted/children', destination + '-attention/secondary-children',
+    ])
+    assert.equal(writes[0].authorization, session.authorization)
+    assert.match(writes[1].authorization, /^Basic /)
+  })
+}
+
+test('office receipt rejects unknown directions, folder aliases and denied technical create before upload', async t => {
+  const f = officialFixture(t)
+  const session = f.session('DSA')
+  const input = { ...f.input('denied-office'), deliveryMode: 'INTER_OFFICE' }
+  for (const recipientDependency of ['OTHER', 'DSA']) {
+    assert.equal(await f.service.officeReceiptAvailable(session, recipientDependency), false)
+    await assert.rejects(f.service.issue(session, { ...input, recipientDependency }), /DIRECTOR_RECIPIENT_NOT_ALLOWED/)
+  }
+  const office = f.settings.officeInboxNodeIds.DTI
+  const saved = office.porAtender
+  office.porAtender = office.emitidos
+  assert.equal(await f.service.officeReceiptAvailable(session, 'DTI'), false)
+  await assert.rejects(f.service.issue(session, input), /DIRECTOR_RECIPIENT_NOT_ALLOWED/)
+  office.porAtender = saved
+  f.nodes.get(saved).allowableOperations = []
+  assert.equal(await f.service.officeReceiptAvailable(session, 'DTI'), false)
+  await assert.rejects(f.service.issue(session, input), /DIRECTOR_MULTIFILING_PERMISSION_REQUIRED/)
+  assert.equal(f.calls.filter(call => call.method === 'POST').length, 0)
+})
+
+
+test('a catalog office disabled for reception never receives an office emission', async t => {
+  const f = officialFixture(t)
+  f.service.release()
+  const service = createOfficialEmissionService(f.settings, f.fetch, () => f.clock.now, undefined, undefined,
+    async () => [{ id: 'DTI', officeActive: false }, { id: 'DSA', officeActive: true }])
+  f.beforeCleanup(() => service.release())
+  const session = f.session('DSA')
+  assert.equal(await service.officeReceiptAvailable(session, 'DTI'), false)
+  await assert.rejects(service.issue(session, { ...f.input(), deliveryMode: 'INTER_OFFICE' }), /DIRECTOR_RECIPIENT_NOT_ALLOWED/)
+  assert.ok(f.calls.every(call => call.method === 'GET'))
 })

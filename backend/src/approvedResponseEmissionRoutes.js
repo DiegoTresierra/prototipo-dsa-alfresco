@@ -30,7 +30,7 @@ export function installApprovedResponseEmissionRoutes(app, {
         response.set('Cache-Control', 'no-store')
         let release
         try {
-          if (repository.kind !== 'alfresco' || !enabled(request.session)) fail('OFFICIAL_EMISSION_WRITES_DISABLED', 503)
+          if (repository.kind !== 'alfresco' || !await enabled(request.session)) fail('OFFICIAL_EMISSION_WRITES_DISABLED', 503)
           if (request.session.authorizationStatus !== 'active' || request.session.functionalRole !== 'direccion' ||
               !request.session.capabilities?.includes('documents:write')) fail('OFFICIAL_DIRECTION_REQUIRED', 403)
           const { input, emissionOptions } = parseInput(request.body)

@@ -48,12 +48,13 @@ test('generic creation revalidates the exact current recipient, constructs type 
       return Response.json({ entry: { id: 'target', enabled: state.enabled } })
     }
     if (p.endsWith('/people/sender')) return Response.json({ entry: { id: 'sender', enabled: true } })
-    if (p.endsWith('/classes/gd_clasificacion')) return Response.json({ properties: state.mismatchModel ? {} : { 'gd:tipoDocumental': {
+    if (p.endsWith('/cmm/gd_uac/aspects/clasificacion')) return Response.json({ entry: { properties: state.mismatchModel ? [] : [{ name: 'tipoDocumental',
       dataType: 'd:text', multiValued: false, protected: false,
       constraints: [{ type: 'LIST', parameters: { allowedValues: ['Oficio'] } }],
-    } } })
+    }] } })
     if (p.endsWith('/nodes/target-folder')) return Response.json({ entry: { id: state.mismatchFolder ? 'other-folder' : 'target-folder', isFolder: true, allowableOperations: state.folderAllowed ? ['create'] : [] } })
     if (p.endsWith('/nodes/target-folder/children') && options.method === 'POST') {
+      assert.equal(u.search, '?autoRename=false')
       assert.ok(options.body instanceof FormData)
       assert.equal(options.body.get('documentType'), null, 'raw business fields never reach Alfresco')
       assert.equal(options.body.get('gd:tipoDocumental'), 'Oficio')
@@ -73,7 +74,7 @@ test('generic creation revalidates the exact current recipient, constructs type 
   const base = `http://127.0.0.1:${server.address().port}`
   const path = '/api/alfresco/api/-default-/public/alfresco/versions/1/nodes/target-folder/children'
   const form = (type = 'Oficio') => { const f = new FormData(); f.set('filedata', new Blob(['%PDF-1.7\nfixture']), 'fixture.pdf'); f.set('cm:title', 'Title'); f.set('documentType', type); return f }
-  const post = (extraHeaders = {}, body = form()) => realFetch(base + path, { method: 'POST', headers: { ...headers, ...extraHeaders }, body })
+  const post = (extraHeaders = {}, body = form(), query = '?autoRename=false') => realFetch(base + path + query, { method: 'POST', headers: { ...headers, ...extraHeaders }, body })
   for (const [key, value, expected] of [['enabled', false, 403], ['dependency', 'DTI', 403], ['role', 'DIR', 403], ['role', 'MISSING', 403],
     ['personStatus', 404, 503], ['personStatus', 500, 503], ['personStatus', 'network', 503], ['directoryStatus', 503, 503], ['folderAllowed', false, 403], ['mismatchFolder', true, 403], ['mismatchModel', true, 503], ['remap', true, 403]]) {
     const previous = state[key]; state[key] = value
@@ -86,6 +87,9 @@ test('generic creation revalidates the exact current recipient, constructs type 
   assert.equal((await post({}, form('unapproved type'))).status, 400)
   const injected = form(); injected.set('gd:tipoDocumental', 'arbitrary')
   assert.equal((await post({}, injected)).status, 403)
+  const unsupported = await post({}, form(), '?autoRename=true')
+  assert.equal(unsupported.status, 400)
+  assert.equal((await unsupported.json()).error, 'GENERIC_CREATE_QUERY_NOT_ALLOWED')
   const valid = await post()
   assert.equal(valid.status, 201)
   assert.equal((await valid.json()).entry.properties['gd:tipoDocumental'], 'Oficio')

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { getDocumentSubmissionError } from './documentValidation.js'
+import { directorReceiptOptions, getDocumentSubmissionError } from './documentValidation.js'
 
 function complete(roleId = 'director-dti') {
   return {
@@ -62,4 +62,19 @@ test('a selected office requires an explicit primary addressee', () => {
   const i = complete('especialista-dti')
   i.recipient = null
   assert.match(getDocumentSubmissionError(i), /destinatario principal/)
+})
+
+
+test('each direction can choose the verified receiving office without choosing a personal account', () => {
+  const offices = ['DSA', 'DTI', 'OTHER'].map(id => ({ id, available: true, officeReceiptAvailable: id !== 'OTHER' }))
+  for (const [source, receiver] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
+    const [dependency] = directorReceiptOptions(offices, [receiver])
+    assert.equal(dependency.id, receiver.toLowerCase())
+    assert.equal(dependency.available, true)
+    const input = complete('director-' + source.toLowerCase())
+    assert.equal(getDocumentSubmissionError({ ...input, dependency, recipient: null }), '')
+  }
+  const [denied] = directorReceiptOptions(offices, ['OTHER'])
+  assert.equal(denied.available, false)
+  assert.match(getDocumentSubmissionError({ ...complete('director-dti'), dependency: denied, recipient: null }), /recepci.n configurada/)
 })

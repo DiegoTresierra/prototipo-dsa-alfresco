@@ -129,6 +129,9 @@ test('marks uncertain persistence as partial and preserves operationId for recon
     code: 'RESPONSE_TIMES_OPERATION_UNCERTAIN', operationId: 'uncertain-op-001', operationStatus: 'PARCIAL',
   })
   assert.equal(pendingLeaseRecord.operationId, 'uncertain-op-001')
+  await assert.rejects(service.update('dti', 'DTI_T', { operationId: 'another-office-01', values: changedValues }),
+    { code: 'RESPONSE_TIMES_WRITER_RECONCILIATION_REQUIRED' })
+  assert.equal(pendingLeaseRecord.operationId, 'uncertain-op-001')
   await assert.rejects(service.update('dsa', 'DSA_T', { operationId: 'different-op-001', expectedRevision: 'r1', values: validValues }), { code: 'RESPONSE_TIMES_OPERATION_PENDING' })
   const reconciled = await service.update('dsa', 'DSA_T', { operationId: 'uncertain-op-001', expectedRevision: 'r1', values: changedValues })
   assert.equal(reconciled.status, 'COMPLETED')

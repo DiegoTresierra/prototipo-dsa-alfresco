@@ -1,6 +1,7 @@
 export const RESPONSE_TIME_PRIORITIES = Object.freeze(['NORMAL', 'ALTA', 'URGENTE'])
 export const RESPONSE_TIME_UNITS = Object.freeze(['DIAS', 'HORAS'])
 export const RESPONSE_TIME_LIMITS = Object.freeze({ DIAS: 365, HORAS: 8760 })
+export const responseTimesWritableDependency = dependency => ['dsa', 'dti'].includes(String(dependency).toLowerCase())
 
 const DEFAULT_VALUES = Object.freeze([
   Object.freeze({ priority: 'NORMAL', value: 5, unit: 'DIAS' }),
@@ -69,30 +70,21 @@ export function validateResponseTimesInput(input) {
   return { operationId: input.operationId, expectedRevision: input.expectedRevision, values }
 }
 
-export function createResponseTimesService({ writesEnabled = false, repository, persistenceConfigurationInvalid = false, pilotDependency = 'dsa', onPendingOperation = () => {} } = {}) {
-  const dependencyQueues = new Map()
-  const pendingOperations = new Map()
-  async function serializeDependency(dependency, task) {
-    const previous = dependencyQueues.get(dependency) || Promise.resolve()
-    let release
-    const current = new Promise((resolve) => { release = resolve })
-    dependencyQueues.set(dependency, current)
-    await previous
-    try { return await task() } finally {
-      release()
-      if (dependencyQueues.get(dependency) === current) dependencyQueues.delete(dependency)
-    }
-  }
+export function createResponseTimesService({ writesEnabled = false, repository, persistenceConfigurationInvalid = false, onPendingOperation = () => {} } = {}) {
+  // The exclusive lease has one durable pending-operation slot shared by both offices.
+  let writer = Promise.resolve()
+  let pending
 
   return {
-    async read(dependency) {
+    async read(dependency, { includeEdit = true } = {}) {
       if (!dependency) throw failure('RESPONSE_TIMES_DEPENDENCY_REQUIRED', 403)
       if (persistenceConfigurationInvalid) throw failure('RESPONSE_TIMES_ALFRESCO_CONFIGURATION_INVALID', 503)
       if (!repository) return responseTimesDefaults(dependency)
       const stored = await repository.getByDependency(dependency)
       let canEdit = false
-      if (writesEnabled && typeof repository.canWrite === 'function' && typeof repository.save === 'function') {
-        try { canEdit = dependency.toLowerCase() === pilotDependency.toLowerCase() && await repository.canWrite(stored, dependency) } catch { canEdit = false }
+      if (includeEdit && writesEnabled && responseTimesWritableDependency(dependency) &&
+          (!pending || pending.dependency === dependency) && typeof repository.canWrite === 'function' && typeof repository.save === 'function') {
+        try { canEdit = await repository.canWrite(stored, dependency) } catch { canEdit = false }
       }
       if (!stored) return { ...responseTimesDefaults(dependency), capabilities: { edit: canEdit } }
       return {
@@ -103,14 +95,17 @@ export function createResponseTimesService({ writesEnabled = false, repository, 
     },
 
     async update(dependency, actorId, input) {
+      if (persistenceConfigurationInvalid) throw failure('RESPONSE_TIMES_ALFRESCO_CONFIGURATION_INVALID', 503)
       if (!repository || typeof repository.getByDependency !== 'function' || typeof repository.save !== 'function') {
         if (!writesEnabled) throw failure('RESPONSE_TIMES_WRITES_DISABLED')
         throw failure('RESPONSE_TIMES_PERSISTENCE_UNAVAILABLE', 503)
       }
       if (!dependency || !actorId) throw failure('RESPONSE_TIMES_ACTOR_REQUIRED', 403)
+      dependency = dependency.toLowerCase()
+      if (!responseTimesWritableDependency(dependency)) throw failure('RESPONSE_TIMES_DEPENDENCY_NOT_WRITABLE', 403)
       const { operationId, expectedRevision, values } = validateResponseTimesInput(input)
-      return serializeDependency(dependency, async () => {
-        const pending = pendingOperations.get(dependency)
+      const update = writer.then(async () => {
+        if (pending && pending.dependency !== dependency) throw failure('RESPONSE_TIMES_WRITER_RECONCILIATION_REQUIRED')
         if (pending && (pending.operationId !== operationId || pending.actorId !== actorId || !sameValues(pending.values, values))) {
           throw failure('RESPONSE_TIMES_OPERATION_PENDING', 409, { operationId: pending.operationId, operationStatus: 'PARCIAL' })
         }
@@ -120,7 +115,7 @@ export function createResponseTimesService({ writesEnabled = false, repository, 
         if (current?.operationId === operationId) {
           if (current.actorId !== actorId || !sameValues(current.values, values)) throw failure('RESPONSE_TIMES_OPERATION_ID_CONFLICT')
           if (pending) {
-            try { onPendingOperation(null); pendingOperations.delete(dependency) } catch {
+            try { onPendingOperation(null); pending = undefined } catch {
               throw failure('RESPONSE_TIMES_OPERATION_UNCERTAIN', 503, { operationId, operationStatus: 'PARCIAL' })
             }
           }
@@ -132,7 +127,6 @@ export function createResponseTimesService({ writesEnabled = false, repository, 
         const before = current?.values || responseTimesDefaults(dependency).values
         if (sameValues(before, values)) return { status: 'UNCHANGED', operationId, settings: current || responseTimesDefaults(dependency) }
         if (!writesEnabled) throw failure('RESPONSE_TIMES_WRITES_DISABLED')
-        if (dependency.toLowerCase() !== pilotDependency.toLowerCase()) throw failure('RESPONSE_TIMES_PILOT_DSA_ONLY', 403)
         if (typeof repository.canWrite === 'function' && !await repository.canWrite(current, dependency)) {
           throw failure('RESPONSE_TIMES_WRITE_PERMISSION_UNAVAILABLE', 403)
         }
@@ -140,13 +134,13 @@ export function createResponseTimesService({ writesEnabled = false, repository, 
         try { onPendingOperation({ dependency, operationId }) } catch {
           throw failure('RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE', 503, { operationId })
         }
-        pendingOperations.set(dependency, { operationId, actorId, values })
+        pending = { dependency, operationId, actorId, values }
         let saved
         try {
           saved = await repository.save({ dependency, values, expectedRevision, operationId, actorId })
         } catch (error) {
           if (error.status === 403 || error.status === 409) {
-            try { onPendingOperation(null); pendingOperations.delete(dependency) } catch {
+            try { onPendingOperation(null); pending = undefined } catch {
               throw failure('RESPONSE_TIMES_OPERATION_UNCERTAIN', 503, { operationId, operationStatus: 'PARCIAL' })
             }
             throw error
@@ -161,7 +155,7 @@ export function createResponseTimesService({ writesEnabled = false, repository, 
             !sameValues(verified.values, values) || !verified.revision || (current && verified.id !== current.id)) {
           throw failure('RESPONSE_TIMES_VERIFICATION_FAILED', 503, { operationId, operationStatus: 'PARCIAL' })
         }
-        try { onPendingOperation(null); pendingOperations.delete(dependency) } catch {
+        try { onPendingOperation(null); pending = undefined } catch {
           throw failure('RESPONSE_TIMES_OPERATION_UNCERTAIN', 503, { operationId, operationStatus: 'PARCIAL' })
         }
         return {
@@ -170,6 +164,8 @@ export function createResponseTimesService({ writesEnabled = false, repository, 
           reused: Boolean(saved?.reused),
         }
       })
+      writer = update.catch(() => {})
+      return update
     },
   }
 }

@@ -59,7 +59,7 @@ async function personInitials(get, personId, actor) {
 }
 
 export async function resolveDocumentIssuer(settings, identity, get, options = {}) {
-  const hasOrganizationalAssignments = Object.hasOwn(settings, 'documentIssuerAssignments')
+  const hasOrganizationalAssignments = settings.documentIssuerAssignments != null
   if (options.organizational === true || options.organizational !== false && hasOrganizationalAssignments && identity?.functionalRole !== 'direccion') {
     return resolveOrganizationalIssuer(settings, identity, get)
   }
@@ -169,7 +169,8 @@ async function resolveOrganizationalIssuer(settings, identity, get) {
 
 export async function resolveDocumentIssuerWithService(settings, identity, fetchImpl = globalThis.fetch) {
   if (identity?.functionalRole === 'direccion') return resolveDocumentIssuer(settings, identity, async () => null)
-  const service = settings.distributionService
+  // Organizational assignments live in GDO, whose reader has independent ACLs.
+  const service = settings.documentIssuerAssignments != null ? settings.hierarchyService : settings.distributionService
   if (!service?.username || !service.password) fail('DOCUMENT_ISSUER_DIRECTORY_REQUIRED')
   const authorization = `Basic ${Buffer.from(`${service.username}:${service.password}`).toString('base64')}`
   const get = async path => {

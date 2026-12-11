@@ -47,3 +47,20 @@ export function documentTypesForRole(model, identity) {
     ? catalog
     : catalog.filter(item => item.value !== 'RESOLUCION')
 }
+
+export async function readInstitutionalDocumentTypeModel(settings, fetchImpl = globalThis.fetch) {
+  const service = settings.distributionService
+  if (!service?.username || !service.password) failure('DOCUMENT_TYPE_CATALOG_UNAVAILABLE')
+  let response
+  try {
+    response = await fetchImpl(settings.alfrescoTarget + '/alfresco/api/-default-/private/alfresco/versions/1/cmm/gd_uac/aspects/clasificacion', {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { Accept: 'application/json', Authorization: 'Basic ' + Buffer.from(service.username + ':' + service.password).toString('base64') },
+    })
+  } catch { failure('DOCUMENT_TYPE_CATALOG_UNAVAILABLE') }
+  if (!response.ok) failure('DOCUMENT_TYPE_MODEL_REQUIRED')
+  const aspect = (await response.json().catch(() => null))?.entry
+  const properties = aspect?.properties?.filter(property => property.name === 'tipoDocumental')
+  if (properties?.length !== 1) failure('DOCUMENT_TYPE_MODEL_REQUIRED')
+  return { properties: { 'gd:tipoDocumental': properties[0] } }
+}

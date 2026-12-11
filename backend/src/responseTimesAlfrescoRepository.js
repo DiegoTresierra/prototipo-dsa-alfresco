@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createHierarchyServiceClient } from './hierarchyServiceClient.js'
+import { responseTimesWritableDependency } from './responseTimesService.js'
 
 const configType = 'gdc:tiemposRespuesta'
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
@@ -44,8 +45,9 @@ function mapEntry(entry, expectedParentId) {
   const source = entry.properties || {}
   const properties = Object.fromEntries(propertyNames.map((key) => [key, source[`gdc:${key}`]]))
   const dependency = properties.codigoDependencia
-  if (typeof dependency !== 'string' || !/^[A-Z0-9_-]{2,32}$/.test(dependency) || !properties.revisionConfiguracion ||
-      !properties.idOperacion || !properties.modificadoPor || !properties.fechaModificacion || Number.isNaN(Date.parse(properties.fechaModificacion))) {
+  if (typeof dependency !== 'string' || !/^[A-Z0-9_-]{2,32}$/.test(dependency) || entry.name !== nodeName(dependency) ||
+      [properties.revisionConfiguracion, properties.idOperacion, properties.modificadoPor, properties.fechaModificacion]
+        .some(value => typeof value !== 'string' || !value.trim()) || Number.isNaN(Date.parse(properties.fechaModificacion))) {
     throw failure('RESPONSE_TIMES_CONFIG_PROPERTIES_INVALID', 502)
   }
   const values = [
@@ -74,8 +76,13 @@ function mapEntry(entry, expectedParentId) {
 export function responseTimesAlfrescoConfigurationReady(settings) {
   const config = settings?.responseTimes || {}
   const hierarchy = settings?.hierarchyService || {}
-  const otherIds = [hierarchy.containerNodeId, hierarchy.auditContainerNodeId, hierarchy.labContainerNodeId].filter(Boolean)
-  return config.storage === 'alfresco' && Boolean(config.username && config.password && settings?.alfrescoTarget) &&
+  const otherIds = [hierarchy.containerNodeId, hierarchy.auditContainerNodeId, hierarchy.labContainerNodeId,
+    ...Object.values(settings?.officeInboxNodeIds || {}).flatMap(Object.values),
+    ...Object.values(settings?.proposalFolderNodeIds || {})].filter(Boolean)
+  const excludedAccounts = ['admin', 'administrator', hierarchy.username, settings?.distributionService?.username]
+    .filter(Boolean).map(username => username.toLowerCase())
+  return config.storage === 'alfresco' && Boolean(config.username?.trim() && config.password && settings?.alfrescoTarget) &&
+    !excludedAccounts.includes(config.username.toLowerCase()) &&
     uuidPattern.test(config.containerNodeId || '') &&
     !otherIds.some((other) => other.toLowerCase() === config.containerNodeId.toLowerCase())
 }
@@ -94,7 +101,6 @@ export function createResponseTimesAlfrescoRepository(settings, { client, allowW
     },
   }
   const serviceClient = client || createHierarchyServiceClient(alfrescoSettings, fetchImpl)
-  let containerPromise
   let typePromise
 
   function assertConfigured() {
@@ -110,25 +116,18 @@ export function createResponseTimesAlfrescoRepository(settings, { client, allowW
 
   async function getContainer() {
     assertConfigured()
-    if (!containerPromise) {
-      containerPromise = serviceClient.getNode(containerId).then((entry) => {
-        if (entry.id !== containerId || entry.name !== 'GD_CONFIGURACION_TIEMPOS_RESPUESTA' || entry.isFolder !== true) {
-          throw failure('RESPONSE_TIMES_CONFIG_CONTAINER_INVALID', 409)
-        }
-        return entry
-      }).catch((error) => {
-        containerPromise = undefined
-        throw error
-      })
+    const entry = await serviceClient.getNode(containerId)
+    if (entry.id !== containerId || entry.name !== 'GD_CONFIGURACION_TIEMPOS_RESPUESTA' || entry.isFolder !== true) {
+      throw failure('RESPONSE_TIMES_CONFIG_CONTAINER_INVALID', 409)
     }
-    return containerPromise
+    return entry
   }
 
   async function verifyType() {
     assertConfigured()
     if (!typePromise) {
       typePromise = serviceClient.inspectType('tiemposRespuesta').then((result) => {
-        if (result.missingProperties.length) throw failure('RESPONSE_TIMES_MODEL_INCOMPLETE', 503)
+        if (!result.available || result.missingProperties.length) throw failure('RESPONSE_TIMES_MODEL_INCOMPLETE', 503)
         return result
       }).catch((error) => {
         typePromise = undefined
@@ -145,7 +144,7 @@ export function createResponseTimesAlfrescoRepository(settings, { client, allowW
     let hasMoreItems = true
     while (hasMoreItems) {
       const page = await serviceClient.listNodeChildren(container.id, { maxItems: 100, skipCount })
-      entries.push(...page.entries.filter((entry) => entry.nodeType === configType))
+      entries.push(...page.entries)
       hasMoreItems = page.hasMoreItems
       if (hasMoreItems && page.entries.length === 0) throw failure('RESPONSE_TIMES_PAGINATION_INVALID', 502)
       skipCount += page.entries.length
@@ -159,11 +158,14 @@ export function createResponseTimesAlfrescoRepository(settings, { client, allowW
     await verifyType()
     if (typeof dependency !== 'string' || !/^[a-z0-9_-]{2,32}$/i.test(dependency)) throw failure('RESPONSE_TIMES_DEPENDENCY_INVALID', 400)
     const entries = await listRaw()
-    const matching = entries.filter((entry) => String(entry.properties?.['gdc:codigoDependencia'] || '').toLowerCase() === dependency.toLowerCase())
+    const matching = entries.filter(entry => entry.name?.toUpperCase() === nodeName(dependency) ||
+      entry.nodeType === configType && String(entry.properties?.['gdc:codigoDependencia'] || '').toLowerCase() === dependency.toLowerCase())
     if (matching.length > 1) throw failure('RESPONSE_TIMES_DUPLICATE_CONFIGURATION', 409)
     if (!matching.length) return null
     const entry = await serviceClient.getNode(matching[0].id)
-    return mapEntry(entry, containerId)
+    const configuration = mapEntry(entry, containerId)
+    if (configuration.dependency !== dependency.toLowerCase()) throw failure('RESPONSE_TIMES_CONFIG_PROPERTIES_INVALID')
+    return configuration
   }
 
   async function canWrite(configuration = null, dependency = 'dsa') {
@@ -171,7 +173,7 @@ export function createResponseTimesAlfrescoRepository(settings, { client, allowW
     if (allowWrites === false) return false
     if (typeof allowWrites === 'function' && allowWrites() !== true) throw failure('RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE', 409)
     if (allowWrites !== true && typeof allowWrites !== 'function') return false
-    if (dependency.toLowerCase() !== 'dsa') return false
+    if (!responseTimesWritableDependency(dependency)) return false
     const container = await getContainer()
     await verifyType()
     if (!configuration) return container.allowableOperations?.includes('create') === true
@@ -181,7 +183,7 @@ export function createResponseTimesAlfrescoRepository(settings, { client, allowW
 
   async function save({ dependency, values, expectedRevision, operationId, actorId }) {
     assertWrites()
-    if (dependency.toLowerCase() !== 'dsa') throw failure('RESPONSE_TIMES_PILOT_DSA_ONLY', 403)
+    if (!responseTimesWritableDependency(dependency)) throw failure('RESPONSE_TIMES_DEPENDENCY_NOT_WRITABLE', 403)
     if (!actorId || !operationId || !Array.isArray(values)) throw failure('RESPONSE_TIMES_INVALID_INPUT', 400)
     const container = await getContainer()
     await verifyType()

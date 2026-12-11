@@ -19,7 +19,7 @@ function proposalActions(p, session) {
   return []
 }
 
-export function createResponseProposalReader(settings, fetchImpl = (...args) => globalThis.fetch(...args)) {
+export function createResponseProposalReader(settings, fetchImpl = (...args) => globalThis.fetch(...args), readInstitutionalReceipt) {
   async function get(path, session, binary = false) {
     const r = await fetchImpl(settings.alfrescoTarget + core + path, { method: 'GET', redirect: 'error',
       signal: AbortSignal.timeout(15000), headers: { Authorization: session.authorization, Accept: binary ? 'application/pdf' : 'application/json' } })
@@ -45,7 +45,12 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
     }
   }
   async function processes(documentId, session) {
-    const { entry } = await get(`/nodes/${encodeURIComponent(documentId)}?include=properties`, session)
+    let entry
+    try { ({ entry } = await get(`/nodes/${encodeURIComponent(documentId)}?include=properties`, session)) } catch (error) {
+      if (error.message !== 'PROPOSAL_INACCESSIBLE') throw error
+      entry = (await readInstitutionalReceipt?.(documentId, session, { includeClosed: true }))?.node
+      if (!entry) throw error
+    }
     if (entry?.id !== documentId || !entry.isFile) fail('PROPOSAL_INCONSISTENT', 409)
     const envelope = parseAssignments(entry.properties?.['gd:asignaciones'], documentId)
     const operations = envelope.reviewOperations || []
@@ -72,8 +77,16 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
     const { entry: node } = await get(path + '?include=properties', session)
     if (node?.id !== p.proposalDocumentId || node.nodeType !== 'cm:content' || !node.isFile || node.content?.mimeType !== 'application/pdf') fail('PROPOSAL_INCONSISTENT', 409)
     if (!node.aspectNames?.includes('cm:versionable') || node.properties?.['cm:versionLabel'] !== p.snapshot.versionId || proposalMetadataHash(node) !== p.snapshot.metadataSha256) fail('PROPOSAL_INCONSISTENT', 409)
-    const targets = await entries(path + "/targets?where=(assocType='cm:references')&include=association", session)
-    if (!targets.some((e) => e?.id === documentId && e.association?.assocType === 'cm:references')) fail('PROPOSAL_INCONSISTENT', 409)
+    const targetPath = path + "/targets?where=(assocType='cm:references')&include=association"
+    const targetMatches = targets => targets.some(e => e?.id === documentId && e.association?.assocType === 'cm:references')
+    const observed = await entries(targetPath, session).catch(error => {
+      if (error.message !== 'PROPOSAL_INACCESSIBLE' || !readInstitutionalReceipt) throw error
+      return []
+    })
+    if (!targetMatches(observed)) {
+      const receipt = await readInstitutionalReceipt?.(documentId, session, { includeClosed: true })
+      if (!receipt || !targetMatches(await entries(targetPath, receipt))) fail('PROPOSAL_INCONSISTENT', 409)
+    }
     const snapshots = p.events.filter((e) => e.snapshot).map((e) => e.snapshot)
     const snapshot = snapshots.find((s) => s.versionId === versionId)
     if (!snapshot) fail('PROPOSAL_INVALID_VERSION', 422)

@@ -20,7 +20,7 @@ export async function verifyGenericRecipient(settings, session, selection, fetch
 }
 
 export async function genericActorGet(settings, session, path, fetchImpl = (...args) => globalThis.fetch(...args)) {
-  const prefix = path === '/classes/gd_clasificacion' ? '/alfresco/service/api' : '/alfresco/api/-default-/public/alfresco/versions/1'
+  const prefix = '/alfresco/api/-default-/public/alfresco/versions/1'
   let response
   try {
     response = await fetchImpl(settings.alfrescoTarget + prefix + path, { method: 'GET', redirect: 'error',

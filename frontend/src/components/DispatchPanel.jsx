@@ -38,12 +38,13 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
   }
   const verify = async () => {
     if (busy.current || !payload) return
+    const phaseBeforeVerification = phase
     busy.current = true
     setPhase('VERIFYING')
     try { await confirm(payload, await reconcileDispatch(payload)) }
     catch (failure) {
-      setPhase('PENDING')
-      setMessage(`${failure?.message || 'No se pudo acreditar el resultado.'} Se mantiene el bloqueo.`)
+      setPhase(phaseBeforeVerification)
+      setMessage(failure?.message || 'No se pudo acreditar el resultado.')
     } finally { busy.current = false }
   }
   const toggleRecipient = (id) => setSelectedIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id])
@@ -53,9 +54,38 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
     setSelectedIds([])
     setMessage('')
   }
+  const send = async (intent, replay) => {
+    try {
+      await confirm(intent, await onDispatch(intent))
+    } catch (failure) {
+      if (failure.rejectedBeforeWrite && failure.status >= 500) {
+        setPhase('RETRYABLE')
+        setMessage(failure.message)
+      } else if (failure.rejectedBeforeWrite && !replay) {
+        try {
+          await releaseDispatch(actorId, intent)
+          setPayload(null)
+          setPhase('IDLE')
+          setMessage(failure.message)
+        } catch { setPhase('PENDING') }
+      } else {
+        setPhase('UNCERTAIN')
+        setMessage(failure?.message || 'No se pudo confirmar el despacho.')
+      }
+    } finally { busy.current = false }
+  }
+  const canRetry = Boolean(payload && ['PENDING', 'RETRYABLE', 'UNCERTAIN'].includes(phase))
   const submit = async (event) => {
     event.preventDefault()
-    if (busy.current || phase !== 'IDLE' || !actorId || loading || error || requiresUnit && !unit) return
+    if (busy.current || !actorId) return
+    if (canRetry) {
+      busy.current = true
+      setMessage('')
+      setPhase('SENDING')
+      await send(payload, true)
+      return
+    }
+    if (phase !== 'IDLE' || loading || error || requiresUnit && !unit) return
     const selectedRecipientIds = selectedIds.filter((id) => eligibleRecipients.some((recipient) => recipient.id === id))
     if (!selectedRecipientIds.length || !instruction.trim()) {
       setMessage('Selecciona al menos un destinatario e indica la instrucción del encargo.')
@@ -80,24 +110,12 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
       return
     }
     setPayload(intent)
-    try {
-      await confirm(intent, await onDispatch(intent))
-    } catch (failure) {
-      setPhase('UNCERTAIN')
-      if (failure.rejectedBeforeWrite) {
-        try {
-          await releaseDispatch(actorId, intent)
-          setPayload(null)
-          setPhase('IDLE')
-          setMessage(failure.message)
-        } catch { setPhase('PENDING') }
-      } else setMessage(`${failure?.message || 'No se pudo confirmar el despacho.'} Se mantiene el bloqueo.`)
-    } finally { busy.current = false }
+    await send(intent, false)
   }
   const disabled = phase !== 'IDLE'
   const submitting = phase === 'SENDING'
   const confirmed = phase === 'CONFIRMED'
-  const unresolved = ['UNCERTAIN', 'PENDING', 'VERIFYING'].includes(phase)
+  const unresolved = Boolean(payload && ['UNCERTAIN', 'PENDING', 'RETRYABLE', 'VERIFYING', 'SENDING'].includes(phase))
   return <form className="dispatch-panel" onSubmit={submit}>
     <h3>Derivar documento</h3>
     <p>Documento: <strong>{document.subject || document.attachmentName}</strong></p>
@@ -125,13 +143,13 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
     <label className="form-field"><span>Instrucción de atención</span><textarea disabled={disabled} maxLength="2000" onChange={(event) => setInstruction(event.target.value)} required rows="3" value={unresolved ? payload.instruction : instruction} /></label>
     <label className="form-field"><span>Prioridad</span><select disabled={disabled} onChange={(event) => setPriority(event.target.value)} value={unresolved ? payload.priority : priority}><option>Normal</option><option>Alta</option><option>Urgente</option></select></label>
     {phase === 'UNAVAILABLE' && <p role="alert">No se puede verificar el registro local del intento. Solicita conciliación antes de enviar.</p>}
-    {unresolved && <div role="status"><p>Resultado pendiente de verificación. El envío y la edición están bloqueados.</p>
+    {unresolved && <div role="status"><p>{phase === 'RETRYABLE' ? 'El intento se detuvo antes de escribir. Puedes reintentar con los datos guardados.' : 'Puedes consultar el resultado o reintentar esta misma solicitud.'}</p>
       <p>Clave de conciliación: <code>{payload.requestKey}</code></p>
       <p>UUID del documento: <code>{payload.documentId}</code></p>
       <p>Destinatarios del intento: {payload.recipientUserIds.join(', ')}</p>
       {payload.unitId && <p>Unidad del intento: {payload.unitId}</p>}
-      <button type="button" disabled={phase === 'VERIFYING'} onClick={verify}>Verificar despacho</button></div>}
+      <button type="button" disabled={!canRetry} onClick={verify}>Verificar despacho</button></div>}
     {message && <p className="form-message" role="status">{message}</p>}
-    <button className="button-primary" disabled={disabled || loading || Boolean(error) || !eligibleRecipients.length} type="submit">{submitting ? 'Registrando...' : confirmed ? 'Derivación registrada' : 'Confirmar derivación'}</button>
+    <button className="button-primary" disabled={!canRetry && (disabled || loading || Boolean(error) || !eligibleRecipients.length)} formNoValidate={canRetry} type="submit">{submitting ? 'Registrando...' : confirmed ? 'Derivación registrada' : canRetry ? 'Reintentar la misma derivación' : 'Confirmar derivación'}</button>
   </form>
 }

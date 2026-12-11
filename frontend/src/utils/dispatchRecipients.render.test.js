@@ -59,6 +59,23 @@ test('dispatch verification reads the saved UUID and key and distinguishes rejec
   } finally { globalThis.fetch = oldFetch }
 })
 
+test('dispatch preserves the original payload and accepts a proven pre-write 503 only for the same request key', async () => {
+  const { dispatchDocument } = await server.ssrLoadModule('/src/api/alfresco.js')
+  const intent = { documentId: document.id, requestKey: 'saved-attempt', recipientUserIds: ['fixture_head_a'], priority: 'Alta', instruction: 'Atender' }
+  const originalFetch = globalThis.fetch
+  let requestKey = intent.requestKey
+  globalThis.fetch = async (url, options) => {
+    assert.equal(new URL(url, 'http://fixture.invalid').pathname, '/api/documents/dispatch')
+    assert.deepEqual(JSON.parse(options.body), intent)
+    return Response.json({ error: 'RESPONSE_TIMES_ALFRESCO_CONFIGURATION_INVALID', outcome: 'REJECTED_BEFORE_WRITE', requestKey }, { status: 503 })
+  }
+  try {
+    await assert.rejects(dispatchDocument(intent, 'fixture-csrf'), { status: 503, rejectedBeforeWrite: true })
+    requestKey = 'a-different-attempt'
+    await assert.rejects(dispatchDocument(intent, 'fixture-csrf'), { status: 503, rejectedBeforeWrite: false })
+  } finally { globalThis.fetch = originalFetch }
+})
+
 test('Dirección DSA renders all three Network recipients as dropdown options with unit null', () => {
   const html = render(DirectorPage, {
     title: 'Recibidos DSA', allowAlfresco: true, canDispatch: true,

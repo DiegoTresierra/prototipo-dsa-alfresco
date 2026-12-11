@@ -22,7 +22,7 @@ export function assertEmissionModel(properties) {
 }
 
 export function canonicalSequenceType(value) {
-  return ['Oficio', 'Memorando', 'Informe', 'Solicitud', 'Carta'].find(type => type.toLowerCase() === String(value || '').trim().toLowerCase())
+  return ['Oficio', 'Memorando', 'Informe', 'Solicitud', 'Carta', 'Proveido', 'Resolucion'].find(type => type.toLowerCase() === String(value || '').trim().toLowerCase())
 }
 
 export function validOrganizationalSequence(sequence, documentCode) {
@@ -30,7 +30,7 @@ export function validOrganizationalSequence(sequence, documentCode) {
     (sequence.unitId === null ? documentCode === 'gd_' + sequence.dependency.toLowerCase()
       : typeof sequence.unitId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(sequence.unitId) &&
         documentCode.startsWith('gd_' + sequence.dependency.toLowerCase() + '_u_') && /_u_[A-Z][A-Z0-9_-]*$/.test(documentCode)) &&
-    ['Oficio', 'Memorando', 'Informe', 'Solicitud', 'Carta'].includes(sequence.documentType) &&
+    ['Oficio', 'Memorando', 'Informe', 'Solicitud', 'Carta', 'Proveido', 'Resolucion'].includes(sequence.documentType) &&
     typeof sequence.period === 'string' && /^\d{4}(?: - (?:I|II))?$/.test(sequence.period))
 }
 
@@ -64,6 +64,7 @@ export function decodeEmissionMetadata(node) {
     actorId: identity.actorId, requestKey: identity.requestKey, payloadHash: identity.payloadHash,
     ...(identity.version === 2 ? { sequence: identity.sequence } : {}),
   }
+  if (record.sequence && canonicalSequenceType(properties['gd:tipoDocumental']) !== record.sequence.documentType) throw fail()
   if (!record.documentId || node.nodeType !== 'cm:content' || node.isFile !== true || node.content?.mimeType !== 'application/pdf') throw fail()
   encodeEmissionMetadata(record)
   return record

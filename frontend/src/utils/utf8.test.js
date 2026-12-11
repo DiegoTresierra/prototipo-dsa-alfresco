@@ -13,7 +13,7 @@ test('production React components remain UTF-8 without corrupted Spanish literal
     assert.doesNotMatch(text, /\uFFFD|Direcci\?n|c\?digo|verificaci\?n|subordinaci\?n|Ã[\u0080-\u00bf]|Â[\u0080-\u00bf]|â€/, file)
   }
   const form = fs.readFileSync(path.join(root, 'components', 'DocumentForm.jsx'), 'utf8')
-  assert.match(form, /title: 'Dirección'/)
-  assert.match(form, /código institucional pendientes de verificación/)
-  assert.match(form, /recipient\.displayName\} · \{recipient\.id\}/)
+  assert.match(form, /Identificación documental/)
+  assert.match(form, /Dependencia destinataria/)
+  assert.match(form, /Cuenta destinataria/)
 })

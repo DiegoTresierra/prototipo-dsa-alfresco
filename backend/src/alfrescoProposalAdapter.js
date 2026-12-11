@@ -18,7 +18,7 @@ const e = encodeURIComponent
 const operationMarker = (id) => `proposal-operation:${id}`
 
 // The fixture transport and the institutional writer have separate activation rules.
-export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis.fetch, withDocument, simulationOnly = false, clock = () => new Date() } = {}) {
+export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis.fetch, withDocument, readInstitutionalReceipt, simulationOnly = false, clock = () => new Date() } = {}) {
   const allowed = () => simulationOnly === true
     ? fetchImpl !== globalThis.fetch && new URL(settings.alfrescoTarget).hostname.endsWith('.invalid')
     : canWriteResponseProposals(settings)
@@ -52,11 +52,19 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
     }
   }
   async function readOriginal(id, session) {
-    const n = await node(id, session)
+    let n, receipt
+    try { n = await node(id, session) } catch (error) {
+      if (error.message !== 'PROPOSAL_ACL_DENIED') throw error
+    }
+    if (!n?.allowableOperations?.includes('update')) {
+      receipt = await readInstitutionalReceipt?.(id, session)
+      if (receipt) n = receipt.node
+    }
+    if (!n) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
     if (n.id !== id || n.nodeType !== 'cm:content' || !n.isFile || n.content?.mimeType !== 'application/pdf' || !n.allowableOperations?.includes('update')) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
     const envelope = parseAssignments(n.properties?.['gd:asignaciones'], id)
     await assertObligationWriteAllowed(settings, id, envelope, String(session.dependency).toLowerCase(), fetchImpl)
-    return { node: n, raw: n.properties?.['gd:asignaciones'], envelope }
+    return { node: n, raw: n.properties?.['gd:asignaciones'], envelope, receipt }
   }
   async function save(id, envelope, raw, session) {
     const serialized = JSON.stringify(envelope)
@@ -66,7 +74,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
     if (current.raw !== raw) fail('PROPOSAL_EXTERNAL_MODIFICATION')
     assertEnvelopeExtensionsPreserved(current.envelope, envelope)
     await beginInstitutionalWriteIntent(settings, id, envelope)
-    await request(`/nodes/${e(id)}`, session, { method: 'PUT', body: {
+    await request(`/nodes/${e(id)}`, current.receipt || session, { method: 'PUT', body: {
       aspectNames: [...new Set([...(current.node.aspectNames || []), 'gd:tramite'])], properties: { 'gd:asignaciones': serialized },
     } })
     const after = await readOriginal(id, session)
@@ -122,8 +130,9 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
       const role = identity.functionalRole
       await assertModel(session)
       let original = await readOriginal(input.documentId, session)
+      const referenceSession = original.receipt || session
       const folders = Object.values(settings.officeInboxNodeIds?.[identity.dependency] || {})
-      if (!folders.length || !await scope(input.documentId, folders, session)) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
+      if (!original.receipt && (!folders.length || !await scope(input.documentId, folders, session))) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
       const folder = settings.proposalFolderNodeIds?.[identity.dependency]
       if (!folder || folders.includes(folder)) fail('PROPOSAL_DRAFT_FOLDER_REQUIRED', 503)
       const draftFolder = await node(folder, session)
@@ -153,7 +162,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
         if (input.action === 'REVISE') {
           n = await node(p.proposalDocumentId, session)
           if (!n.allowableOperations?.includes('update') || !await scope(n.id, [folder], session)) fail('PROPOSAL_UPDATE_FORBIDDEN', 403)
-          if (!await linked(n.id, input.documentId, session)) fail('PROPOSAL_REFERENCE_REQUIRED')
+          if (!await linked(n.id, input.documentId, referenceSession)) fail('PROPOSAL_REFERENCE_REQUIRED')
           if (n.properties?.['cm:autoVersion'] !== true) fail('PROPOSAL_VERSIONING_REQUIRED')
           await verifyPdf(n, session, p.snapshot.contentSha256, p.snapshot.metadataSha256)
           if (n.properties['cm:versionLabel'] !== p.snapshot.versionId) fail('PROPOSAL_EXTERNAL_MODIFICATION')
@@ -179,7 +188,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           n = await node(p.proposalDocumentId, session)
           await verifyPdf(n, session, p.snapshot.contentSha256, p.snapshot.metadataSha256)
           const { entry: historical } = await request(`/nodes/${e(n.id)}/versions/${e(recorded.snapshot.versionId)}?include=properties`, session)
-          if (!historical?.properties || proposalMetadataHash(historical) !== recorded.snapshot.metadataSha256 || !await linked(n.id, input.documentId, session)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+          if (!historical?.properties || proposalMetadataHash(historical) !== recorded.snapshot.metadataSha256 || !await linked(n.id, input.documentId, referenceSession)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
           verifyProposalPdf(await request(`/nodes/${e(n.id)}/versions/${e(recorded.snapshot.versionId)}/content`, session, { binary: true }), recorded.snapshot.contentSha256)
           return p
         }
@@ -223,17 +232,17 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
         op = { ...op, proposalDocumentId: n.id, snapshot: await verifyPdf(n, session, reviewHash(input.file), metadataHash) }
         if (recorded) {
           if (!p || recorded.snapshot?.versionId !== op.snapshot.versionId || recorded.snapshot?.contentSha256 !== op.snapshot.contentSha256 ||
-              recorded.snapshot?.metadataSha256 !== op.snapshot.metadataSha256 || !await linked(n.id, input.documentId, session)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+              recorded.snapshot?.metadataSha256 !== op.snapshot.metadataSha256 || !await linked(n.id, input.documentId, referenceSession)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
           if (op.phase !== 'COMMITTED') await checkpoint('COMMITTED')
           return p
         }
         await checkpoint('PDF_VERIFIED')
-        if (!await linked(n.id, input.documentId, session)) {
+        if (!await linked(n.id, input.documentId, referenceSession)) {
           if (!n.aspectNames?.includes('cm:referencing') || !n.allowableOperations?.includes('update')) fail('PROPOSAL_REFERENCE_FORBIDDEN', 403)
-          try { await request(`/nodes/${e(n.id)}/targets`, session, { method: 'POST', body: { targetId: input.documentId, assocType: 'cm:references' } }) }
-          catch (error) { if (!await linked(n.id, input.documentId, session)) throw error }
+          try { await request(`/nodes/${e(n.id)}/targets`, referenceSession, { method: 'POST', body: { targetId: input.documentId, assocType: 'cm:references' } }) }
+          catch (error) { if (!await linked(n.id, input.documentId, referenceSession)) throw error }
         }
-        if (!await linked(n.id, input.documentId, session)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+        if (!await linked(n.id, input.documentId, referenceSession)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
         await checkpoint('RELATED')
         const base = p || { schemaVersion: 1, id: op.processId, originalDocumentId: input.documentId, proposalDocumentId: n.id,
           authorUserId: actor, authorRole: role, dependency, assignmentId, revision: 0, state: 'BORRADOR', snapshot: null, events: [], approval: null, emissionDocumentId: null }
@@ -244,7 +253,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
         original = await save(input.documentId, { ...original.envelope, revision: original.envelope.revision + 1,
           reviewProcesses: [...(original.envelope.reviewProcesses || []).filter((v) => v.id !== next.id), next],
           reviewOperations: original.envelope.reviewOperations.map((o) => o.id === id ? op : o) }, original.raw, session)
-        if (!await linked(n.id, input.documentId, session)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+        if (!await linked(n.id, input.documentId, referenceSession)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
         return original.envelope.reviewProcesses.find((v) => v.id === next.id)
       } catch (error) {
         // Best effort only: if journaling itself times out, PREPARED is already
@@ -265,7 +274,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
       if (!canAttendSession(session)) fail('REVIEW_AUTHORITY_REQUIRED', 403)
       const original = await readOriginal(documentId, session)
       const folders = Object.values(settings.officeInboxNodeIds?.[identity.dependency] || {})
-      if (!folders.length || !await scope(documentId, folders, session)) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
+      if (!original.receipt && (!folders.length || !await scope(documentId, folders, session))) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
       return operation({ identity, original,
         revalidate: () => revalidateInstitutionalIdentity(settings, session, fetchImpl),
         validate(envelope) {
@@ -282,12 +291,12 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           return { userId, functionalRole: resolved.functionalRole, dependency: resolved.dependency.toLowerCase(), groups }
         },
         async verify(process, snapshot = process.snapshot) {
-          const reader = createResponseProposalReader(settings, fetchImpl)
+          const reader = createResponseProposalReader(settings, fetchImpl, readInstitutionalReceipt)
           await reader.verifyVersion(process, snapshot.versionId, session)
           verifyProposalPdf(await request(`/nodes/${e(process.proposalDocumentId)}/content`, session, { binary: true }), process.snapshot.contentSha256)
         },
         async approvedContent(process) {
-          const bytes = await createResponseProposalReader(settings, fetchImpl).verifyVersion(process, process.snapshot.versionId, session)
+          const bytes = await createResponseProposalReader(settings, fetchImpl, readInstitutionalReceipt).verifyVersion(process, process.snapshot.versionId, session)
           const n = await node(process.proposalDocumentId, session)
           if (proposalMetadataHash(n) !== process.snapshot.metadataSha256) fail('PROPOSAL_EXTERNAL_MODIFICATION')
           return { bytes, properties: n.properties }
@@ -341,16 +350,17 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
         },
         async referenceOfficial(id) {
           const n = await node(id, session)
-          if (await linked(id, documentId, session)) return
+          const referenceSession = original.receipt || session
+          if (await linked(id, documentId, referenceSession)) return
           if (!n.allowableOperations?.includes('update')) fail('PROPOSAL_REFERENCE_FORBIDDEN', 403)
           if (!n.aspectNames?.includes('cm:referencing')) {
             await request(`/nodes/${e(id)}`, session, { method: 'PUT', body: { aspectNames: [...new Set([...(n.aspectNames || []), 'cm:referencing'])] } })
           }
-          if (!await linked(id, documentId, session)) {
-            try { await request(`/nodes/${e(id)}/targets`, session, { method: 'POST', body: { targetId: documentId, assocType: 'cm:references' } }) }
-            catch (error) { if (!await linked(id, documentId, session)) throw error }
+          if (!await linked(id, documentId, referenceSession)) {
+            try { await request(`/nodes/${e(id)}/targets`, referenceSession, { method: 'POST', body: { targetId: documentId, assocType: 'cm:references' } }) }
+            catch (error) { if (!await linked(id, documentId, referenceSession)) throw error }
           }
-          if (!await linked(id, documentId, session)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+          if (!await linked(id, documentId, referenceSession)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
         },
         save: (envelope, raw) => save(documentId, envelope, raw, session),
         read: () => readOriginal(documentId, session),

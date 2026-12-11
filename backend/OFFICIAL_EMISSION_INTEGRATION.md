@@ -14,13 +14,13 @@ Los documentos emitidos permanecen en Emitidos institucional, incluidos anulados
 
 ## Numeración
 
-Cada secuencia se identifica por código completo de emisor, tipo documental y ciclo. El ciclo comienza el 2 de enero en America/Lima y termina el 1 de enero siguiente. Se toma el máximo numérico utilizado, incluyendo anulados; nunca se ordena como texto ni se usa el más reciente por fecha.
+Cada serie usa código emisor, tipo documental y ciclo. Cuando la identidad corresponde a una unidad GDO verificada, la serie se mantiene por dependencia y UUID de unidad, con el tipo y el ciclo. El período académico se conserva como metadato. El ciclo comienza el 2 de enero en America/Lima y termina el 1 de enero siguiente. El máximo numérico se lee por GET paginado desde Emitidos, incluidos los anulados y el histórico pertinente de la unidad. El siguiente correlativo es `MAX(gd:numero) + 1`.
 
 El numerador admite secuencias independientes por código. Dirección usa su dependencia verificada. Jefatura y Especialista formalizan con `DEPENDENCIA-UNIDAD-INICIALES`; la unidad y pertenencia se validan desde grupos Alfresco con el formato `GROUP_GD_<DEPENDENCIA>_U_<CODIGO_UNIDAD>`, descendencia del grupo general y membresías de rol efectivas. Ambos roles requieren iniciales únicas dentro de su unidad. GDO no es obligatorio para construir la serie. RESOLUCION está restringida en backend a Dirección; OFICIO, MEMORANDO, INFORME, CARTA y PROVEIDO permiten los tres roles según la matriz DEV aprobada. No se deducen códigos de nombres ni de asignaciones ambiguas.
 
 La fuente es la enumeración directa y completa de Emitidos mediante GET, con cm:contains, deduplicación y paginación consistente. No se depende del índice eventual, del nombre, de conteos ni de un contador local.
 
-La cola por código/ciclo se conserva durante conciliación, asignación del siguiente número, creación, distribución y GET de comprobación. Solo hay garantía en una instancia con escritor exclusivo.
+El lease documental permite un escritor local. Las colas por solicitud, serie y UUID protegen la conciliación, la asignación, la escritura y las verificaciones. El diario persistente conserva intentos y confirmaciones. Las cifras se calculan con los metadatos leídos de Alfresco. Una lectura incompleta, los duplicados o la falta de evidencia de una operación pendiente bloquean la asignación de esa serie. Véase [configuración continua](INSTITUTIONAL_CONFIGURATION.md).
 
 ## Contrato del documento
 

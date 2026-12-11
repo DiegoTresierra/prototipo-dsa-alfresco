@@ -23,6 +23,33 @@ test('real adapter REST contract creates proposal, references and journal; reade
   assert.deepEqual(f.envelope().dispatches, []); assert.deepEqual(f.envelope().history, [])
 })
 
+test('verified reception lets a proposal reference the original without granting direct node access', async () => {
+  const f = fixture()
+  const authorization = 'Basic fixture-distribution'
+  f.actors.set(authorization, { id: 'fixture-distribution' })
+  const readInstitutionalReceipt = async (id, actor) => {
+    assert.equal(actor.authorization, f.session.authorization)
+    return id === 'original' ? { node: structuredClone(f.state.original), authorization, folderId: 'inbox' } : null
+  }
+  const fetchImpl = async (url, options) => {
+    const path = new URL(url).pathname
+    const actor = options.headers.Authorization === f.session.authorization
+    if (path.endsWith('/nodes/original') && actor) return Response.json({}, { status: 403 })
+    if (path.endsWith('/nodes/proposal-node/targets') && actor) return Response.json({}, { status: 403 })
+    if (path.endsWith('/nodes/drafts/children') && options.method === 'POST') assert.equal(actor, true)
+    return f.fetchImpl(url, options)
+  }
+  const adapter = createAlfrescoProposalAdapter(f.settings, { fetchImpl, withDocument: f.withDocument,
+    simulationOnly: true, readInstitutionalReceipt })
+  const result = await adapter.execute(f.input, f.session)
+  assert.equal(result.state, 'BORRADOR')
+  assert.equal(f.state.linked, true)
+  assert.deepEqual(await adapter.execute(f.input, f.session), result)
+  assert.equal(f.state.postCount, 1)
+  const reader = createResponseProposalReader(f.settings, fetchImpl, readInstitutionalReceipt)
+  assert.equal((await reader.list('original', f.session)).proposals[0].status, 'AVAILABLE')
+})
+
 test('timeouts before/after creation never trigger blind POST; restart reconciles an existing node', async () => {
   for (const failure of ['before-create', 'after-create']) {
     const f = fixture(); f.state.failure = failure

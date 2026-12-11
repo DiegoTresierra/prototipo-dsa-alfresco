@@ -17,6 +17,16 @@ export function nodeToDocument(node) {
       }
     } catch { /* An invalid optional delivery envelope does not make document metadata trusted. */ }
   }
+  let storedEmission
+  try { storedEmission = validNumber && JSON.parse(properties['gd:identidadEmision']) }
+  catch { /* Historical documents may predate the emission identity. */ }
+  if ([1, 2].includes(storedEmission?.version) && storedEmission.delivery?.state === 'EMITIDA' &&
+      storedEmission.delivery.requestKey === storedEmission.requestKey && storedEmission.delivery.sender?.userId === storedEmission.actorId &&
+      storedEmission.delivery.recipient?.userId) {
+    officialDeliveries = [...officialDeliveries.filter(entry => entry.requestKey !== storedEmission.requestKey), storedEmission.delivery]
+  }
+  const priority = [1, 2].includes(storedEmission?.version) && ['Normal', 'Alta', 'Urgente'].includes(storedEmission.priority)
+    ? storedEmission.priority : ''
   const officialDelivery = officialDeliveries.at(-1) || null
   return {
     id: node.id,
@@ -35,8 +45,8 @@ export function nodeToDocument(node) {
     originalConsecutive: validNumber ? rawNumber : '',
     numberingSource: validNumber ? 'alfresco-metadata' : 'unregistered',
     documentNumber: '',
-    priority: '',
-    prioritySource: 'not-recorded',
+    priority,
+    prioritySource: priority ? 'alfresco' : 'not-recorded',
     emittedOrigin: node.emittedOrigin || null,
     contentWarning: node.contentWarning || null,
     recipientName: officialDelivery?.specificRecipient?.displayName || officialDelivery?.recipient?.displayName || properties['gd:destinatario'] || '',

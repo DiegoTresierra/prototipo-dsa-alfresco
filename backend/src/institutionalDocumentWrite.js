@@ -16,7 +16,7 @@ function marker(settings, documentId, readOnly = false) {
 }
 
 export async function verifyInstitutionalWriteIntent(settings, documentId, observed, documentaryState,
-  { allowBefore = false, documentSnapshot } = {}) {
+  { allowBefore = false, documentSnapshot, legacyObserved } = {}) {
   const file = marker(settings, documentId, true)
   if (!file) return
   let expected
@@ -44,9 +44,11 @@ export async function verifyInstitutionalWriteIntent(settings, documentId, obser
   } catch (error) {
     if (error.message === 'DOCUMENT_WRITE_RECONCILIATION_REQUIRED') throw error
   }
-  const attested = expected.startsWith('closure:') && typeof documentaryState === 'string'
+  const attested = expected.startsWith('closure:') && (typeof documentaryState === 'string' || documentaryState === null)
     ? `closure:${evidenceHash([observed, documentaryState])}` : evidenceHash(observed)
-  if (expected !== attested) fail('DOCUMENT_WRITE_RECONCILIATION_REQUIRED', 409)
+  if (expected !== attested && (typeof legacyObserved !== 'string' || expected !== evidenceHash(legacyObserved))) {
+    fail('DOCUMENT_WRITE_RECONCILIATION_REQUIRED', 409)
+  }
   try { await fs.unlink(file) }
   catch { fail('DOCUMENT_WRITE_RECONCILIATION_REQUIRED', 409) }
   return 'APPLIED'

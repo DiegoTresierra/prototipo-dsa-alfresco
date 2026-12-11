@@ -110,7 +110,7 @@ test('direct enumeration paginates cm:contains, includes secondary and cancelled
   await assert.rejects(enumerateIssuedRecords({ rootIds: ['root'], get: async () => ({}) , decode: () => null }), /NUMBERING_INVALID_REPOSITORY_RESPONSE/)
 })
 
-test('organizational series separates offices, units, document types and periods under concurrency', async () => {
+test('organizational series separates offices, units and document types while sharing an annual series across periods', async () => {
   const { adapter, records } = fixture()
   const issue = createAlfrescoNumberedIssuer(adapter)
   const one = '00000000-0000-4000-8000-000000000091'
@@ -131,7 +131,7 @@ test('organizational series separates offices, units, document types and periods
     issue(series('period', 'DSA', one, 'Oficio', '2026 - I')),
     issue(series('new-head', 'DSA', one)),
   ])
-  assert.deepEqual([direction, unit1, unit2, otherOffice, otherType, otherPeriod, sameGroup].map(r => r.number), [11, 7, 7, 1, 7, 7, 8])
-  assert.equal((await issue(series('renamed-unit', 'DSA', one, 'Oficio', '2026 - II', 'UPSI_NEW'))).number, 9)
+  assert.deepEqual([direction, unit1, unit2, otherOffice, otherType, otherPeriod, sameGroup].map(r => r.number), [11, 7, 1, 1, 7, 8, 9])
+  assert.equal((await issue(series('renamed-unit', 'DSA', one, 'Oficio', '2026 - II', 'UPSI_NEW'))).number, 10)
   assert.deepEqual(records.slice(0, 2), [oldDirection, oldUnit])
 })

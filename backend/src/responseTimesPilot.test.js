@@ -42,7 +42,7 @@ test('acquires one same-host process lease and rejects a second writer until rel
   const settings = fixture(root)
   const release = acquireResponseTimesPilotLease(settings)
   assert.equal(responseTimesPilotLeaseIsHeld(settings), true)
-  assert.equal(JSON.parse(fs.readFileSync(settings.responseTimes.pilotLeasePath, 'utf8')).scope, 'response-times-dsa')
+  assert.equal(JSON.parse(fs.readFileSync(settings.responseTimes.pilotLeasePath, 'utf8')).scope, 'response-times-dti-dsa')
   assert.throws(() => acquireResponseTimesPilotLease(settings), { code: 'RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE' })
   const childScript = `import { acquireResponseTimesPilotLease } from ${JSON.stringify(new URL('./responseTimesPilot.js', import.meta.url).href)}; const settings=${JSON.stringify(settings)}; try { acquireResponseTimesPilotLease(settings); process.exit(3) } catch (error) { process.exit(error.code === 'RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE' ? 0 : 2) }`
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', childScript], { encoding: 'utf8', timeout: 5000 })
@@ -83,6 +83,9 @@ test('retains the lease after an unresolved operation until manual reconciliatio
   const settings = fixture(root)
   const release = acquireResponseTimesPilotLease(settings)
   setResponseTimesPilotPendingOperation(settings, { dependency: 'dsa', operationId: 'pending-op-0001' })
+  assert.throws(() => setResponseTimesPilotPendingOperation(settings, { dependency: 'dti', operationId: 'pending-op-0002' }),
+    { code: 'RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE' })
+  assert.equal(JSON.parse(fs.readFileSync(settings.responseTimes.pilotLeasePath, 'utf8')).pendingOperation.operationId, 'pending-op-0001')
   release()
   assert.equal(fs.existsSync(settings.responseTimes.pilotLeasePath), true)
   assert.throws(() => acquireResponseTimesPilotLease(settings), { code: 'RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE' })

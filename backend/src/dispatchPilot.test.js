@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { acquirePilotLease, pilotAcknowledgements, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
@@ -157,4 +158,35 @@ test('closure can acquire the shared document lease with dispatch independently 
   } finally {
     release()
   }
+})
+
+test('continuous emission alone holds the exclusive lease against a second process', () => {
+  const config = settings()
+  config.dispatchPersistence = 'alfresco'
+  config.dispatchPilot.writeProfile = 'continuous-emission'
+  config.dispatchPilot.writesEnabled = false
+  config.dispatchPilot.leasePath = path.join(os.tmpdir(), `continuous-writer-${randomUUID()}.lock`)
+  config.documentWriteAcceptance = { folderIds: new Set(['existing-dsa-folder']), allowedEmissionCodes: new Set(['DSA']) }
+  config.officialEmission = { writesEnabled: true, expectedTarget: devTarget }
+  const child = `
+    import { acquirePilotLease } from ${JSON.stringify(new URL('./dispatchPilot.js', import.meta.url).href)}
+    const config = JSON.parse(process.argv[1])
+    config.documentWriteAcceptance = { folderIds: new Set(['existing-dsa-folder']), allowedEmissionCodes: new Set(['DSA']) }
+    try { acquirePilotLease(config)(); console.log('ACQUIRED') }
+    catch (error) { console.log(error.message) }
+  `
+  const run = () => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', child, JSON.stringify(config)], {
+      encoding: 'utf8', timeout: 15000,
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim().split('\n').at(-1).trim()
+  }
+  const release = acquirePilotLease(config)
+  try {
+    assert.equal(pilotLeaseIsHeld(config), true)
+    assert.equal(run(), 'DISPATCH_PILOT_LEASE_UNAVAILABLE')
+  } finally { release() }
+  assert.equal(run(), 'ACQUIRED')
 })

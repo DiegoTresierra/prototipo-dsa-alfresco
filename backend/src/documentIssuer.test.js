@@ -20,7 +20,8 @@ for (const role of ['jefe-unidad', 'especialista']) test(`${role} issues one num
   const first = await f.service.issue(actor, request)
   assert.equal(first.receivedEntry, null); assert.equal(first.distributed, false)
   assert.equal(first.emittedEntry.properties['gd:numero'], '1')
-  assert.equal(first.emittedEntry.properties['gd:codigoDocumental'], f.settings.documentIssuerAssignments['author-fixture'].documentCode)
+  assert.equal(first.emittedEntry.properties['gd:codigoDocumental'], 'gd_dti_u_UNIT')
+  assert.equal(JSON.parse(first.emittedEntry.properties['gd:identidadEmision']).sequence.unitId, unitId)
   assert.equal(first.emittedEntry.properties['gd:dependenciaOrigen'], 'DTI')
   assert.ok(!first.emittedEntry.properties['gd:dependenciaDestino'])
   assert.equal(first.emittedEntry.properties['gd:asignaciones'], undefined)
@@ -31,14 +32,14 @@ for (const role of ['jefe-unidad', 'especialista']) test(`${role} issues one num
   assert.equal(repeat.emittedEntry.id, first.emittedEntry.id)
   assert.equal(f.calls.filter(c => c.method === 'POST' && c.path.endsWith('/children')).length, 1)
 })
-test('same shared issuer keeps direction, unit and personal sequences independent', async t => {
+test('Direction has its own sequence and verified unit signatories share the unit sequence', async t => {
   const f = officialFixture(t)
   const own = { ...f.input('own'), recipientDependency: '', receiptCategory: '' }
   const d = await f.service.issue(f.session('DTI'), { ...own, requestKey: 'direction' })
   const head = configure(f, 'jefe-unidad'), h = await f.service.issue(head, { ...own, requestKey: 'head' })
   const specialist = configure(f, 'especialista'), s = await f.service.issue(specialist, { ...own, requestKey: 'specialist' })
-  assert.deepEqual([d, h, s].map(r => r.emittedEntry.properties['gd:numero']), ['1', '1', '1'])
-  assert.deepEqual([d, h, s].map(r => r.emittedEntry.properties['gd:codigoDocumental']), ['DTI', 'DTI-UNIT', 'DTI-UNIT-AA'])
+  assert.deepEqual([d, h, s].map(r => r.emittedEntry.properties['gd:numero']), ['1', '1', '2'])
+  assert.deepEqual([d, h, s].map(r => r.emittedEntry.properties['gd:codigoDocumental']), ['DTI', 'gd_dti_u_UNIT', 'gd_dti_u_UNIT'])
 })
 test('missing configuration, inactive relation, foreign unit and duplicate personal code fail before PDF creation', async t => {
   for (const kind of ['missing', 'inactive', 'foreign', 'duplicate']) {

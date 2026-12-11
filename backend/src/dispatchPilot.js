@@ -15,10 +15,11 @@ export const pilotAcknowledgements = {
 export function validatePilotEnvironment(settings, operation = 'dispatch') {
   const pilot = settings.dispatchPilot || {}
   const [enabled, disabledCode] = {
+    generic: [Object.values(settings.userInboxNodeIds || {}).some(id => settings.documentWriteAcceptance?.folderIds.has(id)), 'GENERIC_CREATION_DISABLED'],
     dispatch: [pilot.writesEnabled, 'DISPATCH_ALFRESCO_WRITES_DISABLED'],
     attend: [pilot.attentionWritesEnabled, 'ATTENTION_ALFRESCO_WRITES_DISABLED'],
     link: [pilot.responseLinkWritesEnabled, 'RESPONSE_LINK_WRITES_DISABLED'],
-    responseLink: [pilot.responseLinkWritesEnabled || pilot.writesEnabled, 'RESPONSE_LINK_WRITES_DISABLED'],
+    responseLink: [isBoundedWriteProfile(pilot.writeProfile) ? pilot.responseLinkWritesEnabled : pilot.writesEnabled, 'RESPONSE_LINK_WRITES_DISABLED'],
     proposal: [pilot.proposalWritesEnabled, 'PROPOSAL_WRITES_DISABLED'],
     deliveryRetry: [settings.directorDeliveryRetryWritesEnabled, 'DIRECTOR_DELIVERY_RETRY_WRITES_DISABLED'],
     emit: [settings.officialEmission?.writesEnabled, 'OFFICIAL_EMISSION_WRITES_DISABLED'],
@@ -35,14 +36,14 @@ export function validatePilotEnvironment(settings, operation = 'dispatch') {
     const emission = settings.officialEmission || {}
     const expected = pilot.environments?.[pilot.environment]?.expectedTarget
     const scope = settings.documentWriteAcceptance
-    if (!['dev', 'preprod', 'institutional'].includes(pilot.environment) || !path.isAbsolute(emission.sharedDatabase || '') ||
+    if (!['dev', 'preprod', 'institutional'].includes(pilot.environment) ||
         settings.dispatchPersistence !== 'alfresco' || settings.documentWriteTrial || !scope?.folderIds?.size ||
         expected !== settings.alfrescoTarget || (emissionOperation && (!scope.allowedEmissionCodes.size || emission.expectedTarget !== expected))) {
       fail('OFFICIAL_CONTINUOUS_PREFLIGHT_REQUIRED')
     }
     if (!Object.keys(institutionalFolders).length ||
         Object.values(institutionalFolders).flat().some(id => !scope.folderIds.has(id))) fail('DISPATCH_INSTITUTIONAL_SCOPE_REQUIRED')
-    if (!emissionOperation && !path.isAbsolute(pilot.leasePath || '')) fail('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY')
+    if (!path.isAbsolute(pilot.leasePath || '')) fail('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY')
     let target
     try {
       target = new URL(expected)
@@ -131,6 +132,9 @@ export function acquirePilotLease(settings, operation) {
     [pilot.writeProfile !== continuousEmissionProfile && settings.officialEmission?.writesEnabled &&
       Object.values(settings.officialEmission?.draftFolders || {}).some(Boolean), 'formalize'],
     [settings.documentClosure?.writesEnabled, 'close'],
+    [pilot.writeProfile === continuousEmissionProfile &&
+      Object.values(settings.userInboxNodeIds || {}).some(id => settings.documentWriteAcceptance?.folderIds.has(id)), 'generic'],
+    [pilot.writeProfile === continuousEmissionProfile && settings.officialEmission?.writesEnabled, 'emit'],
   ].find(([enabled]) => enabled)?.[1]
   if (!requested) return () => {}
   const scope = validatePilotEnvironment(settings, requested)

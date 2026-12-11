@@ -1,6 +1,23 @@
 const failure = (code, status = 403) => Object.assign(new Error(code), { code, status })
 const normalized = value => String(value || '').trim().toUpperCase()
 
+export function officeReceiptTarget(settings, sourceDependency, recipientDependency) {
+  const from = normalized(sourceDependency)
+  const dependency = normalized(recipientDependency)
+  if (!['DTI', 'DSA'].includes(from) || !['DTI', 'DSA'].includes(dependency) || from === dependency ||
+      !settings.groupMappings?.dependencies?.[from] || !settings.groupMappings.dependencies[dependency] ||
+      !settings.officeGroupIds?.[dependency]) return null
+  const sourceOffice = settings.officeInboxNodeIds?.[from]
+  const targetOffice = settings.officeInboxNodeIds?.[dependency]
+  const source = sourceOffice?.emitidos
+  const destination = targetOffice?.porAtender
+  if (!source || !destination || Object.values(sourceOffice).includes(destination) ||
+      Object.entries(targetOffice).some(([kind, id]) => kind !== 'porAtender' && id === destination)) return null
+  const scope = settings.documentWriteAcceptance
+  if (scope && (!scope.folderIds.has(source) || !scope.folderIds.has(destination))) return null
+  return { source, destination, dependency }
+}
+
 function authorizedIssuer(session) {
   return session?.authorizationStatus === 'active' && ['direccion', 'jefe-unidad', 'especialista'].includes(session.functionalRole) &&
     session.capabilities?.includes('documents:write') && typeof session.dependency === 'string' && session.dependency.trim()
@@ -16,7 +33,7 @@ export function listRecipientDependencies(session, settings, dependencyCatalog =
     .map(({ id, acronym, name, description, officeActive }) => {
       const code = normalized(id)
       const folders = settings.officeInboxNodeIds?.[code] || {}
-      const receivingConfigured = Boolean(settings.officeGroupIds?.[code] && folders.emitidos && folders.porAtender && folders.porConocimiento)
+      const receivingConfigured = Boolean(settings.officeGroupIds?.[code] && folders.porAtender)
       const active = officeActive !== false
       return {
         id: code, acronym: acronym || code, name: name || code, consultable: true, available: active && receivingConfigured,
@@ -35,7 +52,8 @@ const safePerson = (person, role, unit = null, settings = {}) => ({
   unit,
   functions: 'Funciones no registradas',
   specialty: role === 'especialista' ? 'Especialidad no registrada' : null,
-  deliveryAvailable: role === 'direccion' || Boolean(settings.userInboxNodeIds?.[person.id]),
+  deliveryAvailable: role === 'direccion' || Boolean(settings.userInboxNodeIds?.[person.id] &&
+    (!settings.documentWriteAcceptance || settings.documentWriteAcceptance.folderIds.has(settings.userInboxNodeIds[person.id]))),
 })
 
 export async function readRecipientDirectory({ dependency, session, settings, hierarchyReadService, directory, dependencyCatalog = [] }) {

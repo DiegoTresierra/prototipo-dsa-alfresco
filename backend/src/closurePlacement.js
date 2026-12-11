@@ -1,5 +1,6 @@
 import { evidenceHash } from './closureEvidenceContract.js'
 import { assertClosureWritesEnabled } from './alfrescoClosureStore.js'
+import { findInstitutionalReceipt } from './institutionalReceipt.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const assocType = 'cm:contains'
@@ -31,7 +32,8 @@ export function createClosurePlacement(settings, fetchImpl) {
         ...(body ? { body: JSON.stringify(body) } : {}),
       })
     } catch { fail(method === 'GET' ? 'CLOSURE_PLACEMENT_UNAVAILABLE' : 'CLOSURE_RESULT_UNCERTAIN', 502) }
-    if (!response.ok) fail(method === 'GET' ? 'CLOSURE_PLACEMENT_UNAVAILABLE' : 'CLOSURE_RESULT_UNCERTAIN', response.status === 403 ? 403 : 502)
+    if (!response.ok) fail(method === 'GET' ? 'CLOSURE_PLACEMENT_UNAVAILABLE' : 'CLOSURE_RESULT_UNCERTAIN',
+      response.status === 403 || method === 'GET' && response.status === 404 ? 403 : 502)
     return response
   }
   async function get(path, authorization) {
@@ -45,6 +47,13 @@ export function createClosurePlacement(settings, fetchImpl) {
     const { entry } = await get('/people/-me-', authorization)
     if (entry?.id !== account.username || entry.enabled !== true || entry.capabilities?.isAdmin !== false) fail('CLOSURE_TECHNICAL_IDENTITY_NOT_VERIFIED', 403)
     return authorization
+  }
+  async function filingVisible(id, folder, session) {
+    try {
+      if ((await parents(id, session.authorization)).some(link => link.id === folder && link.type === assocType && !link.primary)) return true
+    } catch (error) { if (error.status !== 403) throw error }
+    return session.functionalRole === 'direccion' && Boolean(await findInstitutionalReceipt(settings, session, id, fetchImpl,
+      { includeClosed: true, requiredFolder: folder }))
   }
   async function parents(id, authorization) {
     const links = [], unique = new Set()
@@ -94,7 +103,7 @@ export function createClosurePlacement(settings, fetchImpl) {
     if (current.fingerprint !== placement.fingerprint || current.state !== placement.originalState) fail('CLOSURE_PLACEMENT_CHANGED')
   }
   return {
-    async prepare(id, dependency, envelope, actorAuthorization) {
+    async prepare(id, dependency, envelope, session) {
       const folders = closureFolders(settings, dependency)
       const authorization = await service()
       // Attest that both configured targets exist before putting a preparation in the envelope.
@@ -103,8 +112,7 @@ export function createClosurePlacement(settings, fetchImpl) {
         if (entry?.id !== folder || entry.isFolder !== true || entry.nodeType !== 'cm:folder') fail('CLOSURE_FOLDERS_NOT_CONFIGURED', 503)
       }
       const state = await snapshot(id, folders, authorization)
-      if (!state.inSource || state.inDestination || !(await parents(id, actorAuthorization)).some(
-        link => link.id === folders.source && link.type === assocType && !link.primary)) fail('CLOSURE_SECONDARY_RECEIPT_REQUIRED')
+      if (!state.inSource || state.inDestination || !await filingVisible(id, folders.source, session)) fail('CLOSURE_SECONDARY_RECEIPT_REQUIRED')
       const own = settings.officeInboxNodeIds[dependency.toUpperCase()]
       const foreignAssignment = envelope.dispatches.some(d => d.senderDependency !== dependency || d.recipients.some(a => a.dependency !== dependency))
       const sharedEvidence = ['reviewProcesses', 'reviewOperations', 'closureProcesses', 'closureOperations'].some(
@@ -117,7 +125,7 @@ export function createClosurePlacement(settings, fetchImpl) {
       if (updateState && !['POR_ATENDER', 'ATENDIDO'].includes(state.state)) fail('CLOSURE_DOCUMENT_STATE_UNVERIFIED')
       return { ...folders, fingerprint: state.fingerprint, originalState: state.state, updateState }
     },
-    async apply(id, dependency, placement, raw, actorAuthorization) {
+    async apply(id, dependency, placement, raw, session) {
       const folders = closureFolders(settings, dependency)
       if (folders.source !== placement.source || folders.destination !== placement.destination) fail('CLOSURE_PLACEMENT_CHANGED')
       const authorization = await service()
@@ -136,8 +144,7 @@ export function createClosurePlacement(settings, fetchImpl) {
         if (!current.inDestination) fail('CLOSURE_RESULT_UNCERTAIN', 502)
       }
       // Confirm the actor can see the remaining institutional filing before dropping reception.
-      const actorParents = await parents(id, actorAuthorization)
-      if (!actorParents.some(link => link.id === folders.destination && link.type === assocType && !link.primary)) fail('CLOSURE_DESTINATION_NOT_VISIBLE', 403)
+      if (!await filingVisible(id, folders.destination, session)) fail('CLOSURE_DESTINATION_NOT_VISIBLE', 403)
       if (current.inSource) {
         try {
           await request('/nodes/' + enc(folders.source) + '/secondary-children/' + enc(id) + '?assocType=cm%3Acontains', authorization, 'DELETE')
@@ -147,12 +154,12 @@ export function createClosurePlacement(settings, fetchImpl) {
       }
       return placement.updateState ? { [statusKey]: 'ATENDIDO' } : {}
     },
-    async verify(id, placement, actorAuthorization, { verifyBaseline = false } = {}) {
+    async verify(id, placement, session, { verifyBaseline = false } = {}) {
       const current = await snapshot(id, placement, await service())
       if (!current.inDestination || current.inSource || placement.updateState && current.state !== 'ATENDIDO') return false
       if (verifyBaseline && (current.fingerprint !== placement.fingerprint ||
           !placement.updateState && current.state !== placement.originalState)) return false
-      return (await parents(id, actorAuthorization)).some(link => link.id === placement.destination && link.type === assocType && !link.primary)
+      return filingVisible(id, placement.destination, session)
     },
   }
 }

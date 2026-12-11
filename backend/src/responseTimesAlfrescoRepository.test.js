@@ -144,7 +144,7 @@ test('rejects stale revisions, wrong dependency and duplicate config without wri
   const repository = createResponseTimesAlfrescoRepository(settings, { client, allowWrites: true })
   const values = [{ priority: 'NORMAL', value: 8, unit: 'HORAS' }, { priority: 'ALTA', value: 3, unit: 'DIAS' }, { priority: 'URGENTE', value: 1, unit: 'DIAS' }]
   await assert.rejects(repository.save({ dependency: 'dsa', values, expectedRevision: 'r1', operationId: 'operation-003', actorId: 'DSA_T' }), { code: 'RESPONSE_TIMES_REVISION_CONFLICT' })
-  await assert.rejects(repository.save({ dependency: 'dti', values, expectedRevision: null, operationId: 'operation-003', actorId: 'DSA_T' }), { code: 'RESPONSE_TIMES_PILOT_DSA_ONLY' })
+  await assert.rejects(repository.save({ dependency: 'other', values, expectedRevision: null, operationId: 'operation-003', actorId: 'DSA_T' }), { code: 'RESPONSE_TIMES_DEPENDENCY_NOT_WRITABLE' })
   assert.equal(calls.some(([method]) => method === 'update' || method === 'create'), false)
 })
 

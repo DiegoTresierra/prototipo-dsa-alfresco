@@ -15,9 +15,9 @@ export async function readIndependentClosureState(settings, documentId, dependen
   return (await independentClosureRepository(settings, fetchImpl)?.read(documentId, dependency))?.state
 }
 
-export async function assertObligationWriteAllowed(settings, documentId, envelope, dependency, fetchImpl) {
+export async function assertObligationWriteAllowed(settings, documentId, envelope, dependency, fetchImpl, legacyObserved) {
   assertInterventionMutable(envelope, dependency)
-  await verifyInstitutionalWriteIntent(settings, documentId, envelope)
+  await verifyInstitutionalWriteIntent(settings, documentId, envelope, undefined, { legacyObserved })
   if (!settings.documentClosure?.independentFolderId) return
   if (envelope.closureOperations?.some(o => o.executionMode === 'ALFRESCO' && o.phase !== 'COMMITTED')) {
     throw Object.assign(new Error('DOCUMENT_INTERVENTION_CLOSURE_PENDING'), { status: 409 })

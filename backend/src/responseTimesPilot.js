@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { responseTimesAlfrescoConfigurationReady } from './responseTimesAlfrescoRepository.js'
 
-export const RESPONSE_TIMES_PILOT_ACKNOWLEDGEMENT = 'single-instance-exclusive-writer-response-times-dsa'
+export const RESPONSE_TIMES_PILOT_ACKNOWLEDGEMENT = 'single-instance-exclusive-writer-response-times-dti-dsa'
+const scope = 'response-times-dti-dsa'
 const activeLeases = new Map()
 
 function fail(code, status = 503) {
@@ -17,7 +18,7 @@ export function responseTimesPilotLeaseIsHeld(settings) {
   try {
     const current = JSON.parse(fs.readFileSync(lease.leasePath, 'utf8'))
     return current.token === lease.token && current.pid === process.pid && current.hostname === os.hostname() &&
-      current.scope === 'response-times-dsa'
+      current.scope === scope
   } catch { return false }
 }
 
@@ -34,7 +35,10 @@ export function setResponseTimesPilotPendingOperation(settings, operation) {
   }
   try {
     const current = JSON.parse(fs.readFileSync(lease.leasePath, 'utf8'))
-    if (current.token !== lease.token || current.pid !== process.pid || current.hostname !== os.hostname()) {
+    if (current.token !== lease.token || current.pid !== process.pid || current.hostname !== os.hostname() || current.scope !== scope ||
+        JSON.stringify(current.pendingOperation) !== JSON.stringify(lease.owner.pendingOperation) ||
+        operation && current.pendingOperation && (current.pendingOperation.dependency !== operation.dependency ||
+          current.pendingOperation.operationId !== operation.operationId)) {
       fail('RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE')
     }
     fs.ftruncateSync(lease.descriptor, 0)
@@ -66,7 +70,7 @@ export function acquireResponseTimesPilotLease(settings) {
   }
   let target
   try { target = new URL(settings.alfrescoTarget) } catch { fail('RESPONSE_TIMES_PILOT_TARGET_INVALID') }
-  if (target.protocol !== 'https:' || target.username || target.password || target.search || target.hash) {
+  if (target.protocol !== 'https:' || target.origin !== settings.alfrescoTarget || target.username || target.password) {
     fail('RESPONSE_TIMES_PILOT_TARGET_INVALID')
   }
   if (Number(process.env.WEB_CONCURRENCY || 1) !== 1 || process.env.NODE_UNIQUE_ID ||
@@ -83,7 +87,7 @@ export function acquireResponseTimesPilotLease(settings) {
   fs.mkdirSync(path.dirname(leasePath), { recursive: true })
   const token = crypto.randomUUID()
   const descriptor = openExclusiveLease(leasePath)
-  const owner = { pid: process.pid, hostname: os.hostname(), token, startedAt: new Date().toISOString(), scope: 'response-times-dsa', pendingOperation: null }
+  const owner = { pid: process.pid, hostname: os.hostname(), token, startedAt: new Date().toISOString(), scope, pendingOperation: null }
   try {
     fs.writeFileSync(descriptor, JSON.stringify(owner))
     if (fs.readFileSync(leasePath, 'utf8') !== JSON.stringify(owner)) fail('RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE')
@@ -95,7 +99,7 @@ export function acquireResponseTimesPilotLease(settings) {
 
   const state = { leasePath, token, descriptor, owner }
   activeLeases.set(path.resolve(leasePath), state)
-  console.info('[response-times-pilot]', JSON.stringify({ enabled: true, dependency: 'DSA', concurrency: 'single-process-single-host', target: target.origin }))
+  console.info('[response-times-pilot]', JSON.stringify({ enabled: true, dependencies: ['DTI', 'DSA'], concurrency: 'single-process-single-host', target: target.origin }))
   let released = false
   return () => {
     if (released) return

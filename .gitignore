@@ -21,6 +21,8 @@ backend/data/organization.json
 backend/data/dispatch-pilot.lock
 /backend/data/*.lock.pending-documents/
 /backend/data/*.pending-numbering/
+/backend/data/*.confirmed-numbering/
+/backend/data/archive/
 /backend/data/*.pending-draft-versions/
 backend/data/model-backups/
 frontend/artifacts/

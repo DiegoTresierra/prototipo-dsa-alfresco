@@ -191,7 +191,7 @@ export const config = {
     expectedTarget: process.env.OFFICIAL_EMISSION_EXPECTED_TARGET || '',
     acknowledgement: process.env.OFFICIAL_EMISSION_ACK || '',
     leasePath: process.env.OFFICIAL_EMISSION_LEASE_PATH || path.join(backendRoot, 'data', 'official-emission.lock'),
-    sharedDatabase: process.env.OFFICIAL_EMISSION_SHARED_DATABASE_PATH || '',
+    legacyNumberingHolds: parseJson('OFFICIAL_EMISSION_LEGACY_HOLDS_JSON', null),
     draftWritesEnabled: process.env.OFFICIAL_DRAFT_WRITES_ENABLED === 'true',
     draftFolders: officialDraftFolders,
     directTypes: parseJson('ALFRESCO_DIRECT_FORMALIZATION_TYPES_JSON', {}),
@@ -253,7 +253,7 @@ export const config = {
     specialistReassignmentsEnabled: process.env.ALFRESCO_HIERARCHY_SPECIALIST_REASSIGNMENTS_ENABLED === 'true',
   },
   technicalUserIds,
-  documentIssuerAssignments: parseJson('ALFRESCO_DOCUMENT_ISSUER_ASSIGNMENTS_JSON', {}),
+  documentIssuerAssignments: parseJson('ALFRESCO_DOCUMENT_ISSUER_ASSIGNMENTS_JSON', null),
   keycloak: {
     issuer: required('KEYCLOAK_ISSUER'),
     clientId: required('KEYCLOAK_CLIENT_ID'),

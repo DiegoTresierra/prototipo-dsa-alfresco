@@ -1,4 +1,4 @@
-# Persistencia y piloto DSA de tiempos de respuesta
+# Persistencia institucional de tiempos de respuesta
 
 ## Estado y alcance
 
@@ -27,13 +27,13 @@ Las unidades permitidas son `DIAS` y `HORAS`. Los límites son 365 días y 8760 
 
 ## Exclusividad del piloto
 
-Para habilitar temporalmente el guardado DSA se requieren **ambos** flags: `ALFRESCO_RESPONSE_TIMES_WRITES_ENABLED=true` y `ALFRESCO_RESPONSE_TIMES_SINGLE_INSTANCE_PILOT_ENABLED=true`. Al iniciar, el BFF valida almacenamiento Alfresco y UUID, destino esperado, una confirmación explícita de piloto y `ALFRESCO_RESPONSE_TIMES_PILOT_NO_EXTERNAL_WRITERS_CONFIRMED=true`. Además, exige un worker y un destino HTTPS válido.
+Para habilitar el guardado en DTI y DSA se requieren **ambos** flags `ALFRESCO_RESPONSE_TIMES_WRITES_ENABLED=true` y `ALFRESCO_RESPONSE_TIMES_SINGLE_INSTANCE_PILOT_ENABLED=true`. Al iniciar, el BFF valida almacenamiento Alfresco y UUID, destino esperado, reconocimiento del alcance DTI y DSA y `ALFRESCO_RESPONSE_TIMES_PILOT_NO_EXTERNAL_WRITERS_CONFIRMED=true`. Además, exige un worker y un origen HTTPS válido.
 
-El proceso adquiere con apertura exclusiva (`wx`) un archivo de lease compartido por los arranques del mismo host, en `backend/data/response-times-pilot.lock` por defecto. Si ya existe cualquier archivo de lease, el nuevo proceso sigue en modo de lectura y no anuncia edición; no intenta decidir automáticamente si una lease antigua es obsoleta. Antes de cada mutación escribe en la lease el `operationId` pendiente. Si el resultado es incierto, bloquea nuevas operaciones para esa dependencia y permite reconciliar solamente el mismo intento. Al cerrar el proceso, conserva la lease si queda una operación pendiente. Un administrador debe verificar el estado de Alfresco y retirar manualmente una lease huérfana o pendiente. En un proceso, las operaciones se serializan por dependencia.
+El proceso adquiere con apertura exclusiva (`wx`) un archivo de lease compartido por los arranques del mismo host, en `backend/data/response-times-pilot.lock` por defecto. Si ya existe, el nuevo proceso puede consultar Alfresco y no anuncia edición. Una sola cola serializa las actualizaciones de ambas dependencias porque el lease conserva un único `operationId` pendiente. Un resultado incierto impide otras actualizaciones hasta reconciliar el mismo intento. Si el proceso se cierra con una operación pendiente, un administrador debe verificar el estado en Alfresco antes de retirar el lease.
 
 **Alcance:** este archivo de lease coordina procesos del mismo host que usan la misma ruta local. No es un bloqueo distribuido, no impide escrituras desde otros hosts ni desde llamadas manuales a Alfresco. La variable de confirmación externa es una atestación del operador, no una comprobación automática del BFF. Antes de habilitar el piloto, un responsable debe documentar que solo existe una instancia escritora, que las credenciales técnicas no las usa otra aplicación y que los permisos efectivos restringen la escritura al proceso piloto. Si no se puede comprobar esto, ambos flags deben seguir en `false`; el siguiente requisito sería un coordinador distribuido compartido o una operación compare-and-swap proporcionada por la persistencia.
 
-La pantalla ofrece edición solo a DSA cuando GET confirma que el lease de este proceso está tomado y la cuenta técnica tiene la operación Alfresco necesaria. Las otras dependencias permanecen en lectura. Si la lease no se adquiere o no se valida, el servidor no anuncia edición.
+La pantalla ofrece edición a Dirección de DTI y DSA sobre su propia dependencia cuando el lease está activo y la cuenta técnica tiene la operación Alfresco necesaria. Cada despacho guarda una copia del plazo aplicado, con su fuente y revisión. Un fallo de lectura o configuración antes del PUT conserva el intento para reintentar con la misma clave.
 
 ## Escritura, revisión y recuperación
 
@@ -45,7 +45,7 @@ La cola y el lease local no protegen frente a escritores externos. La garantía 
 
 ## Variables de entorno
 
-No copiar secretos a Git ni al chat. `.env.example` solo documenta nombres; `.env.local` no se modifica en esta etapa.
+Guardar los secretos únicamente en el entorno local protegido.
 
 - `ALFRESCO_RESPONSE_TIMES_STORAGE=alfresco`
 - `ALFRESCO_RESPONSE_TIMES_SERVICE_USERNAME=gd_tiempos_respuesta_servicio`
@@ -54,11 +54,11 @@ No copiar secretos a Git ni al chat. `.env.example` solo documenta nombres; `.en
 - `ALFRESCO_RESPONSE_TIMES_WRITES_ENABLED=false`
 - `ALFRESCO_RESPONSE_TIMES_SINGLE_INSTANCE_PILOT_ENABLED=false`
 - `ALFRESCO_RESPONSE_TIMES_PILOT_EXPECTED_TARGET=<ALFRESCO_TARGET exacto>`
-- `ALFRESCO_RESPONSE_TIMES_PILOT_ACKNOWLEDGEMENT=single-instance-exclusive-writer-response-times-dsa`
+- `ALFRESCO_RESPONSE_TIMES_PILOT_ACKNOWLEDGEMENT=single-instance-exclusive-writer-response-times-dti-dsa`
 - `ALFRESCO_RESPONSE_TIMES_PILOT_NO_EXTERNAL_WRITERS_CONFIRMED=false`
 - `ALFRESCO_RESPONSE_TIMES_PILOT_LEASE_PATH=<ruta local compartida por los arranques del mismo host>`
 
-El UUID debe diferir de los contenedores de jerarquía y laboratorio. Para el estado actual de lectura, dejar ambos flags de escritura en `false`. No habilitar el piloto hasta completar la verificación operativa y autorizar una prueba separada.
+El UUID debe corresponder al contenedor de plazos en el destino efectivo y diferir de los contenedores de jerarquía, laboratorio y bandejas documentales.
 
 ## Lista administrativa para un futuro piloto
 
@@ -67,6 +67,6 @@ El UUID debe diferir de los contenedores de jerarquía y laboratorio. Para el es
 3. Confirmar que los arranques escritores del mismo host usen la misma ruta local de lease y un único worker.
 4. Mantener `ALFRESCO_RESPONSE_TIMES_WRITES_ENABLED=false` y `ALFRESCO_RESPONSE_TIMES_SINGLE_INSTANCE_PILOT_ENABLED=false` mientras se revisan los puntos anteriores.
 5. Autorizar explícitamente la prueba de escritura; habilitar variables únicamente en el entorno local protegido, nunca en Git ni en `.env.example`.
-6. Crear/actualizar solo una configuración DSA ficticia o aprobada, verificar UUID, valores, actor, fecha y revisión por lectura, y restaurar los flags a `false` al terminar.
+6. Crear o actualizar solo una configuración expresamente aprobada y verificar UUID, valores, actor, fecha y revisión mediante lectura posterior.
 
 La cuenta propuesta `gd_tiempos_respuesta_servicio` debe ser independiente de distribución y jerarquías. No se ha creado un contenedor de auditoría de tiempos, ni se han alterado los eventos de jerarquías.

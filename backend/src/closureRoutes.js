@@ -38,7 +38,7 @@ export function installClosureRoutes(app, settings, { repository, requireSession
       const closed = independent?.state === 'COMMITTED' ? independentClosureProcess(independent) : historical
       const own = pending.find(o => o.placement && o.actorUserId === session.alfresco.id && o.dependency === scope.dependency)
       const closedOperation = current.envelope.closureOperations?.find(o => o.id === closed?.events[0]?.operationId)
-      const placementUnverified = closedOperation?.placement && !await placement.verify(documentId, closedOperation.placement, session.authorization, {
+      const placementUnverified = closedOperation?.placement && !await placement.verify(documentId, closedOperation.placement, session, {
         verifyBaseline: current.envelope.revision === closedOperation.expectedEnvelopeRevision + 2,
       })
       const uncertain = Boolean(store.hasUncertain(evaluation.documentId) || independent?.state === 'UNCERTAIN' || placementUnverified)
