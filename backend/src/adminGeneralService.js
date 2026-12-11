@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { Buffer } from 'node:buffer'
 import { mapConcurrent } from './mapConcurrent.js'
 
 const CORE = '/alfresco/api/-default-/public/alfresco/versions/1'
@@ -7,6 +8,7 @@ const AUDIT_TYPE = 'gdo:eventoAdministrativo'
 const officeFields = ['codigoOficina', 'siglaOficina', 'nombreOficina', 'descripcionOficina', 'grupoOficina', 'directorOficina', 'oficinaActiva']
 const pendingParticipantWrites = new Set()
 const pendingLocalUsers = new Set()
+const pendingDirectorWrites = new Set()
 const localUserAction = 'CREAR_USUARIO_LOCAL'
 const unassignedOffice = 'SIN_DEPENDENCIA'
 const requiredOfficeFields = ['codigoOficina', 'siglaOficina', 'nombreOficina', 'grupoOficina', 'oficinaActiva']
@@ -34,7 +36,8 @@ function mapOffice(entry, parentId) {
   return { id: entry.id, name: entry.name, ...office, allowableOperations: entry.allowableOperations || [] }
 }
 
-export function createAdminGeneralService({ settings, authorization, fetchImpl = globalThis.fetch, writesReady = false }) {
+export function createAdminGeneralService({ settings, authorization, fetchImpl = globalThis.fetch, writesReady = false,
+  readAssignments, readDispatches }) {
   const cfg = settings.adminGeneral || {}
   const officesParentId = cfg.officesContainerNodeId
   const auditParentId = cfg.auditContainerNodeId
@@ -44,12 +47,12 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     if (writesReady !== true) fail('ADMIN_GENERAL_WRITES_NOT_READY', 503)
   }
 
-  async function request(path, { method = 'GET', body } = {}) {
+  async function request(path, { method = 'GET', body, requestAuthorization = authorization } = {}) {
     let response
     try {
       response = await fetchImpl(`${settings.alfrescoTarget}${path}`, {
         method, redirect: 'error', signal: AbortSignal.timeout(15_000),
-        headers: { Accept: 'application/json', Authorization: authorization, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Accept: 'application/json', Authorization: requestAuthorization, ...(body ? { 'Content-Type': 'application/json' } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
       })
     } catch { fail('ADMIN_GENERAL_ALFRESCO_UNAVAILABLE', 503) }
@@ -62,12 +65,12 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     if (payload?.entry?.id !== id) fail('ADMIN_GENERAL_NODE_INVALID', 502)
     return payload.entry
   }
-  async function children(parentId) {
+  async function children(parentId, requestAuthorization = authorization) {
     const result = []
     let skipCount = 0
     for (;;) {
       const query = new URLSearchParams({ include: 'properties,allowableOperations', maxItems: '100', skipCount: String(skipCount) })
-      const list = (await request(`${CORE}/nodes/${encodeURIComponent(parentId)}/children?${query}`))?.list
+      const list = (await request(`${CORE}/nodes/${encodeURIComponent(parentId)}/children?${query}`, { requestAuthorization }))?.list
       if (!Array.isArray(list?.entries) || typeof list.pagination?.hasMoreItems !== 'boolean' ||
           list.pagination.skipCount !== undefined && list.pagination.skipCount !== skipCount) fail('ADMIN_GENERAL_CHILDREN_INVALID', 502)
       const page = list.entries.map(row => row?.entry).filter(Boolean)
@@ -86,20 +89,45 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     const audit = await assertContainer(auditParentId, 'Auditoria_Administrativa')
     await verifyModels()
     const ready = writesReady === true
+    const directionGroups = [cfg.groupMappings?.functions?.direccion ?? settings.groupMappings?.functions?.direccion].flat().filter(Boolean)
+    let directorGroupReady = directionGroups.length === 1 && /^GROUP_[A-Za-z0-9_-]+$/.test(directionGroups[0])
+    if (directorGroupReady) {
+      try {
+        const group = (await request(`${CORE}/groups/${encodeURIComponent(directionGroups[0])}?include=zones,parentIds`))?.entry
+        directorGroupReady = group?.id === directionGroups[0] && Array.isArray(await groupMembers(directionGroups[0]))
+      } catch { directorGroupReady = false }
+    }
+    const directorRegistryReady = directorGroupReady && await officeDirectorRegistryReadable()
     return {
       officesRead: true, usersRead: true, auditRead: true,
       officeContainerCreateAllowed: offices.allowableOperations?.includes('create') === true,
       auditAppendAllowed: audit.allowableOperations?.includes('create') === true,
       pilotLeaseReady: ready,
-      officeCreate: ready && offices.allowableOperations?.includes('create') === true && audit.allowableOperations?.includes('create') === true,
+      officeCreate: ready && offices.allowableOperations?.includes('create') === true && audit.allowableOperations?.includes('create') === true && directorRegistryReady,
       linkExistingOffices: ready && offices.allowableOperations?.includes('create') === true && audit.allowableOperations?.includes('create') === true,
       officeEdit: ready && audit.allowableOperations?.includes('create') === true,
       officeActivate: false,
       membershipManage: false,
-      directorAssign: false,
+      directorAssign: ready && offices.allowableOperations?.includes('create') === true &&
+        audit.allowableOperations?.includes('create') === true && directorRegistryReady,
       auditAppend: ready && audit.allowableOperations?.includes('create') === true,
       writeBlockReason: ready ? null : 'ADMIN_GENERAL_PILOT_NOT_READY',
     }
+  }
+
+  async function officeDirectorRegistryReadable() {
+    const { username, password } = settings.distributionService || {}
+    if (!username || !password) return false
+    const requestAuthorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
+    try {
+      const identity = (await request(`${CORE}/people/-me-`, { requestAuthorization }))?.entry
+      if (identity?.id !== username || identity.enabled !== true || identity.capabilities?.isAdmin !== false) return false
+      const container = (await request(`${CORE}/nodes/${encodeURIComponent(officesParentId)}?include=properties`, { requestAuthorization }))?.entry
+      if (container?.id !== officesParentId || container.name !== 'Oficinas_Institucionales' ||
+          container.nodeType !== 'cm:folder' || container.isFolder !== true) return false
+      await children(officesParentId, requestAuthorization)
+      return true
+    } catch { return false }
   }
   async function verifyModels() {
     for (const [name, required] of [['gdo_oficina', officeFields], ['gdo_eventoAdministrativo', [
@@ -120,13 +148,24 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     const offices = entries.filter(entry => entry.nodeType === OFFICE_TYPE).map(entry => mapOffice(entry, officesParentId))
     const codes = new Set()
     const acronyms = new Set()
+    const directorIds = new Set()
     for (const office of offices) {
       const code = office.codigoOficina.toUpperCase()
       const acronym = office.siglaOficina.toUpperCase()
       if (codes.has(code) || acronyms.has(acronym)) fail('ADMIN_GENERAL_OFFICE_DUPLICATE', 409)
       codes.add(code); acronyms.add(acronym)
+      if (office.directorOficina) {
+        if (directorIds.has(office.directorOficina)) fail('ADMIN_GENERAL_DIRECTOR_DUPLICATE', 409)
+        directorIds.add(office.directorOficina)
+      }
     }
-    return offices
+    return Promise.all(offices.map(async office => {
+      if (!office.directorOficina) return office
+      try {
+        const person = await getPerson(office.directorOficina)
+        return person ? { ...office, directorDisplayName: personSummary(person).name } : office
+      } catch { return office }
+    }))
   }
   async function appendAudit({ operationId, phase, action, officeCode, actorId, affectedUser = '', before = '', after = '', result, detail = '', existingOnly = false }) {
     const container = await assertContainer(auditParentId, 'Auditoria_Administrativa')
@@ -164,8 +203,8 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
   }
   async function createOffice(input, actorId, { existingOfficeLink = false } = {}) {
     assertWritable()
-    if (input?.directorOficina && !existingOfficeLink) fail('ADMIN_GENERAL_DIRECTOR_AUTHORITY_TRANSITION_REQUIRED', 409)
     const office = existingOfficeLink ? validateOffice(input) : validateNewOffice(input)
+    if (!existingOfficeLink && !office.directorOficina) fail('ADMIN_GENERAL_OFFICE_DIRECTOR_REQUIRED', 400)
     const code = office.codigoOficina.toUpperCase()
     if (existingOfficeLink) {
       if (!['DSA', 'DTI'].includes(code) || office.oficinaActiva !== true || !settings.officeInboxNodeIds?.[code]) fail('ADMIN_GENERAL_EXISTING_OFFICE_LINK_NOT_ALLOWED', 403)
@@ -235,9 +274,26 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
         const verifiedGroup = (await request(groupPath + groupQuery))?.entry
         if (!ownsGroup(verifiedGroup)) fail('ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED', 409)
         const members = (await request(groupPath + '/members?maxItems=1'))?.list
-        if (!Array.isArray(members?.entries) || members.entries.length !== 0 ||
-            members.pagination?.hasMoreItems !== false) fail('ADMIN_GENERAL_GROUP_NOT_EMPTY', 409)
+        const existingPeople = Array.isArray(members?.entries) ? members.entries.map(row => row.entry).filter(Boolean) : null
+        const expectedDirectorOnly = existingPeople?.length === 1 && existingPeople[0].memberType === 'PERSON' &&
+          existingPeople[0].id === office.directorOficina && members.pagination?.hasMoreItems === false
+        if (!existingPeople || members.pagination?.hasMoreItems !== false && !expectedDirectorOnly ||
+            existingPeople.length && !expectedDirectorOnly) fail('ADMIN_GENERAL_GROUP_NOT_EMPTY', 409)
         await appendAudit({ ...audit, phase: 'GRUPO_CREADO', result: 'GRUPO_CREADO', detail: displayName })
+      }
+      if (!existingOfficeLink) {
+        const director = await validateDirectorCandidate(office.directorOficina, code, { creating: true })
+        if (!director) fail('ADMIN_GENERAL_DIRECTOR_INVALID', 409)
+        const directionGroup = getDirectionGroup()
+        const directorAudit = { ...audit, operationId: directorOperationKey(operationId), action: 'DESIGNAR_DIRECTOR', affectedUser: director.id,
+          before: JSON.stringify({ directorOficina: null }),
+          after: JSON.stringify({ officeCode: code, directorOficina: director.id }) }
+        await appendAudit({ ...directorAudit,
+          phase: 'INICIADA', result: 'INICIADA', after: JSON.stringify({ officeCode: code, directorId: director.id }) })
+        await ensureGroupMember(groupId, director.id)
+        await ensureGroupMember(directionGroup, director.id)
+        await appendAudit({ ...directorAudit,
+          phase: 'MEMBRESIAS_VERIFICADAS', result: 'MEMBRESIAS_VERIFICADAS', after: JSON.stringify({ officeCode: code, directorId: director.id }) })
       }
       if (sameCode) {
         await appendAudit({ ...audit, phase: 'COMPLETADA', result: 'COMPLETADA' })
@@ -251,6 +307,8 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
       if (!created?.entry?.id || created.entry.nodeType !== OFFICE_TYPE || created.entry.parentId !== officesParentId) fail('ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN', 502)
       const verified = mapOffice(await getNode(created.entry.id), officesParentId)
       await appendAudit({ operationId, phase: 'COMPLETADA', action, officeCode: office.codigoOficina, actorId, after: JSON.stringify(office), result: 'COMPLETADA' })
+      if (!existingOfficeLink) await appendAudit({ operationId: directorOperationKey(operationId), phase: 'COMPLETADA', action: 'DESIGNAR_DIRECTOR',
+        officeCode: code, actorId, affectedUser: office.directorOficina, after: JSON.stringify({ officeCode: code, directorId: office.directorOficina }), result: 'COMPLETADA' })
       return verified
     } catch (error) {
       try { await appendAudit({ operationId, phase: 'PARCIAL', action, officeCode: office.codigoOficina, actorId, after: JSON.stringify(office), result: 'REVISIÓN_REQUERIDA', detail: error.code || 'ERROR' }) } catch { /* preserve the original uncertainty */ }
@@ -334,11 +392,261 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
       throw error
     }
   }
+
+  function getDirectionGroup() {
+    const groups = [settings.groupMappings?.functions?.direccion].flat().filter(Boolean)
+    if (groups.length !== 1 || !/^GROUP_[A-Za-z0-9_-]+$/.test(groups[0])) fail('ADMIN_GENERAL_DIRECTOR_GROUP_UNAVAILABLE', 503)
+    return groups[0]
+  }
+
+  async function groupMembers(groupId) {
+    const entries = await pageEntries(`${CORE}/groups/${encodeURIComponent(groupId)}/members`)
+    if (entries.some(entry => !['PERSON', 'GROUP'].includes(entry.memberType))) fail('ADMIN_GENERAL_DIRECTORY_RESPONSE_INVALID', 502)
+    return entries
+  }
+
+  async function ensureGroupMember(groupId, userId) {
+    const group = (await request(`${CORE}/groups/${encodeURIComponent(groupId)}?include=zones,parentIds`))?.entry
+    if (group?.id !== groupId) fail('ADMIN_GENERAL_DIRECTOR_GROUP_UNAVAILABLE', 503)
+    const path = `${CORE}/groups/${encodeURIComponent(groupId)}/members`
+    const current = await groupMembers(groupId)
+    if (!current.some(entry => entry.memberType === 'PERSON' && entry.id === userId)) {
+      await request(path, { method: 'POST', body: { id: userId, memberType: 'PERSON' } })
+    }
+    if (!(await groupMembers(groupId)).some(entry => entry.memberType === 'PERSON' && entry.id === userId)) {
+      fail('ADMIN_GENERAL_DIRECTOR_MEMBERSHIP_OUTCOME_UNKNOWN', 502)
+    }
+  }
+
+  async function removeGroupMember(groupId, userId) {
+    const group = (await request(`${CORE}/groups/${encodeURIComponent(groupId)}?include=zones,parentIds`))?.entry
+    if (group?.id !== groupId) fail('ADMIN_GENERAL_DIRECTOR_GROUP_UNAVAILABLE', 503)
+    const members = await groupMembers(groupId)
+    if (!members.some(entry => entry.memberType === 'PERSON' && entry.id === userId)) return
+    await request(`${CORE}/groups/${encodeURIComponent(groupId)}/members/PERSON/${encodeURIComponent(userId)}`, { method: 'DELETE' })
+    if ((await groupMembers(groupId)).some(entry => entry.memberType === 'PERSON' && entry.id === userId)) {
+      fail('ADMIN_GENERAL_DIRECTOR_MEMBERSHIP_OUTCOME_UNKNOWN', 502)
+    }
+  }
+
+  async function validateDirectorCandidate(userId, officeCode, { creating = false, offices: knownOffices,
+    assignments: knownAssignments, dispatches: knownDispatches } = {}) {
+    const id = text(userId, 160, 'ADMIN_GENERAL_OFFICE_DIRECTOR_REQUIRED')
+    const person = await getPerson(id)
+    const serviceIds = [settings.distributionService?.username, settings.hierarchyService?.username,
+      settings.responseTimes?.username, ...(settings.technicalUserIds || [])].filter(Boolean).map(value => value.toLowerCase())
+    if (!person || person.enabled !== true || person.capabilities?.isAdmin !== false || serviceIds.includes(id.toLowerCase())) {
+      fail('ADMIN_GENERAL_DIRECTOR_INVALID', 409)
+    }
+    const offices = knownOffices || await listOffices()
+    if (offices.some(office => office.codigoOficina.toUpperCase() !== officeCode.toUpperCase() && office.directorOficina === id)) {
+      fail('ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED', 409)
+    }
+    const groups = await personGroups(id)
+    const targetOffice = offices.find(office => office.codigoOficina.toUpperCase() === officeCode.toUpperCase())
+    const officeGroupIds = new Set([...offices.map(office => office.grupoOficina),
+      ...Object.values(settings.officeGroupIds || {}), ...Object.values(settings.groupMappings?.dependencies || {}).flat()].filter(Boolean))
+    const directionGroupIds = [settings.groupMappings?.functions?.direccion].flat().filter(Boolean)
+    const belongsToOtherOffice = groups.some(group => officeGroupIds.has(group.id) && group.id !== targetOffice?.grupoOficina)
+    const hasDirectionFunction = groups.some(group => directionGroupIds.includes(group.id))
+    if (belongsToOtherOffice && hasDirectionFunction) {
+      fail('ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED', 409)
+    }
+    const functionGroups = Object.entries(settings.groupMappings?.functions || {}).flatMap(([role, values]) =>
+      [values].flat().filter(Boolean).map(groupId => ({ role, groupId })))
+    if (functionGroups.some(({ role, groupId }) => role !== 'direccion' && groups.some(group => group.id === groupId))) {
+      fail('ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES', 409)
+    }
+    const assignments = knownAssignments || (readAssignments ? await readAssignments() : null)
+    const dispatches = knownDispatches || (readDispatches ? await readDispatches() : null)
+    if (!Array.isArray(assignments) || !Array.isArray(dispatches)) fail('ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES_UNAVAILABLE', 503)
+    if (assignments.some(item => item.userId === id && item.status !== 'INACTIVA' && item.active !== false) ||
+        dispatches.some(record => record.recipients?.some(item => item.userId === id && ['ASIGNADO', 'DESPACHADO'].includes(item.status)))) {
+      fail('ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES', 409)
+    }
+    if (!creating && !offices.some(office => office.codigoOficina.toUpperCase() === officeCode.toUpperCase())) {
+      fail('ADMIN_GENERAL_OFFICE_NOT_FOUND', 404)
+    }
+    return person
+  }
+
+  async function directorCandidates(search, officeCode = '') {
+    const term = text(search, 120, 'ADMIN_GENERAL_QUERY_INVALID')
+    if (term.length < 2) fail('ADMIN_GENERAL_QUERY_INVALID', 400)
+    const query = new URLSearchParams({ term, maxItems: '50' })
+    const result = (await request(`${CORE}/queries/people?${query}`))?.list
+    if (!Array.isArray(result?.entries)) fail('ADMIN_GENERAL_DIRECTORY_RESPONSE_INVALID', 502)
+    const offices = await listOffices()
+    if (officeCode && !offices.some(office => office.codigoOficina.toUpperCase() === officeCode.toUpperCase())) fail('ADMIN_GENERAL_OFFICE_NOT_FOUND', 404)
+    const assignments = readAssignments ? await readAssignments() : null
+    const dispatches = readDispatches ? await readDispatches() : null
+    if (!Array.isArray(assignments) || !Array.isArray(dispatches)) fail('ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES_UNAVAILABLE', 503)
+    const candidates = await mapConcurrent(result.entries.map(row => row.entry).filter(person => person?.id), 5, async person => {
+      try {
+        await validateDirectorCandidate(person.id, officeCode || '__NEW__', { creating: !officeCode, offices, assignments, dispatches })
+        const members = officeCode ? await groupMembers((offices.find(item => item.codigoOficina.toUpperCase() === officeCode.toUpperCase()) || {}).grupoOficina) : []
+        return { ...personSummary(person), preferred: members.some(member => member.memberType === 'PERSON' && member.id === person.id) }
+      } catch (error) {
+        if (['ADMIN_GENERAL_DIRECTOR_INVALID', 'ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED',
+          'ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES'].includes(error.code)) return null
+        throw error
+      }
+    })
+    return candidates.filter(Boolean).sort((a, b) => Number(b.preferred) - Number(a.preferred) || a.name.localeCompare(b.name, 'es'))
+  }
+
+  async function assignDirector(code, input, actorId) {
+    assertWritable()
+    const key = text(code, 32, 'ADMIN_GENERAL_OFFICE_CODE_INVALID').toUpperCase()
+    const userId = text(input?.directorOficina, 160, 'ADMIN_GENERAL_OFFICE_DIRECTOR_REQUIRED')
+    const operationId = operationKey(input?.operationId || randomUUID())
+    const lockKey = key
+    if (pendingDirectorWrites.has(lockKey)) fail('ADMIN_GENERAL_DIRECTOR_WRITE_PENDING', 409)
+    pendingDirectorWrites.add(lockKey)
+    try {
+      const office = await resolveOffice(key)
+      if (!office.id) fail('ADMIN_GENERAL_OFFICE_NOT_FOUND', 404)
+      const offices = await listOffices()
+      const currentNode = await getNode(office.id)
+      if (!currentNode.allowableOperations?.includes('update')) fail('ADMIN_GENERAL_OFFICE_UPDATE_FORBIDDEN', 403)
+      const currentId = office.directorOficina || ''
+      if (currentId === userId) fail('ADMIN_GENERAL_DIRECTOR_UNCHANGED', 409)
+      const person = await validateDirectorCandidate(userId, key)
+      const directionGroup = getDirectionGroup()
+      if (currentId) {
+        const assignments = readAssignments ? await readAssignments() : null
+        const dispatches = readDispatches ? await readDispatches() : null
+        if (!Array.isArray(assignments) || !Array.isArray(dispatches)) fail('ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES_UNAVAILABLE', 503)
+        if (assignments.some(item => item.userId === currentId && item.status !== 'INACTIVA' && item.active !== false) ||
+            dispatches.some(record => record.recipients?.some(item => item.userId === currentId && ['ASIGNADO', 'DESPACHADO'].includes(item.status)))) {
+          fail('ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES', 409)
+        }
+      }
+      const before = JSON.stringify({ directorOficina: currentId })
+      const after = JSON.stringify({ directorOficina: userId })
+      const audit = { operationId, action: currentId ? 'CAMBIAR_DIRECTOR' : 'ASIGNAR_DIRECTOR', officeCode: key,
+        actorId, affectedUser: userId, before, after }
+      await appendAudit({ ...audit, phase: 'INICIADA', result: 'INICIADA' })
+      try {
+        await ensureGroupMember(office.grupoOficina, person.id)
+        await ensureGroupMember(directionGroup, person.id)
+        await request(`${CORE}/nodes/${encodeURIComponent(office.id)}`, { method: 'PUT', body: {
+          properties: { 'gdo:directorOficina': person.id },
+        } })
+        const verified = mapOffice(await getNode(office.id), officesParentId)
+        if (verified.directorOficina !== person.id) fail('ADMIN_GENERAL_DIRECTOR_OUTCOME_UNKNOWN', 502)
+        if (currentId) {
+          const currentGroups = await personGroups(currentId)
+          const currentGroupIds = new Set(currentGroups.map(group => group.id))
+          const legacyDependencyGroups = new Set(Object.values(settings.groupMappings?.dependencies || {}).flat())
+          const retainsOtherOfficeAuthority = offices.some(item => item.codigoOficina.toUpperCase() !== key &&
+            (item.directorOficina === currentId || !item.directorOficina && legacyDependencyGroups.has(item.grupoOficina) && currentGroupIds.has(item.grupoOficina)))
+          if (!retainsOtherOfficeAuthority) {
+            await removeGroupMember(directionGroup, currentId)
+          }
+        }
+        await appendAudit({ ...audit, phase: 'COMPLETADA', result: 'COMPLETADA' })
+        if (currentId) await appendAudit({ ...audit, operationId: directorOperationKey(operationId) + '_RET', action: 'RETIRAR_FUNCION_DIRECCION', affectedUser: currentId,
+          before: JSON.stringify({ directorOficina: currentId }), after: JSON.stringify({ directorOficina: null }), phase: 'COMPLETADA', result: 'COMPLETADA' })
+        return verified
+      } catch (error) {
+        try { await appendAudit({ ...audit, phase: 'PARCIAL', result: 'REVISION_REQUERIDA', detail: error.code || 'ERROR' }) } catch { /* preserve uncertainty */ }
+        throw error
+      }
+    } finally { pendingDirectorWrites.delete(lockKey) }
+  }
+
+  function directorOperationKey(operationId) {
+    return 'DIR_' + createHash('sha256').update(operationId).digest('hex').slice(0, 40)
+  }
   async function listAudit() {
     await assertContainer(auditParentId, 'Auditoria_Administrativa')
     return (await children(auditParentId)).filter(entry => entry.nodeType === AUDIT_TYPE).map(entry => ({
       id: entry.id, name: entry.name, properties: entry.properties || {}, createdAt: entry.createdAt || null,
     })).sort((a, b) => String(b.properties['gdo:fechaOperacion']).localeCompare(String(a.properties['gdo:fechaOperacion'])))
+  }
+  async function assessLegacyLeaseRecovery() {
+    const events = await listAudit()
+    const operations = new Map()
+    let unlinkedHistoricalEvents = 0
+    for (const event of events) {
+      const properties = event.properties
+      let detail
+      try { detail = JSON.parse(properties['gdo:detalleOperacion'] || '{}') } catch { detail = null }
+      const operationId = typeof detail?.operationId === 'string' && detail.operationId.trim() ? detail.operationId : null
+      if (!operationId) {
+        // Older audit entries predate operation IDs and are not evidence of an open write.
+        unlinkedHistoricalEvents += 1
+        continue
+      }
+      const encodedAction = String(properties['gdo:accionAdministrativa'] || '')
+      const actionParts = encodedAction.split(':')
+      const phase = String(detail?.phase || actionParts.at(-1) || properties['gdo:resultadoOperacion'] || '').toUpperCase()
+      const action = actionParts.length > 1 ? actionParts.slice(0, -1).join(':') : encodedAction
+      const operation = operations.get(operationId) || {
+        operationId, action, officeCode: String(properties['gdo:oficinaAfectada'] || ''), phases: new Set(),
+        affectedUser: String(properties['gdo:usuarioAfectado'] || ''), invalid: false, expectedAfter: null,
+      }
+      if (!phase || !['INICIADA', 'GRUPO_CREADO', 'MEMBRESIAS_VERIFICADAS', 'CUENTA_CREADA', 'COMPLETADA', 'RECHAZADA', 'PARCIAL', 'ALTA_NO_CONFIRMADA'].includes(phase)) operation.invalid = true
+      operation.phases.add(phase)
+      if (properties['gdo:valorNuevo']) {
+        try { operation.expectedAfter = JSON.parse(properties['gdo:valorNuevo']) } catch { operation.invalid = true }
+      }
+      operations.set(operationId, operation)
+    }
+    const unfinished = [...operations.values()].filter(operation =>
+      !operation.invalid && !operation.phases.has('COMPLETADA') && !operation.phases.has('RECHAZADA'))
+    const ambiguous = [...operations.values()].filter(operation => operation.invalid ||
+      (operation.phases.has('COMPLETADA') && operation.phases.has('RECHAZADA')))
+    const inspect = [...new Map([...unfinished, ...ambiguous].map(item => [item.operationId, item])).values()]
+    let currentOffices = []
+    if (inspect.some(operation => operation.officeCode)) currentOffices = await listOffices()
+    const pendingOperations = await Promise.all(inspect.map(async operation => {
+      const current = currentOffices.find(office => office.codigoOficina?.toUpperCase() === operation.officeCode.toUpperCase())
+      const expected = operation.expectedAfter
+      const resourceState = !operation.officeCode ? 'NOT_APPLICABLE' : !current ? 'OFFICE_NOT_FOUND'
+        : expected && ['codigoOficina', 'siglaOficina', 'nombreOficina', 'grupoOficina', 'oficinaActiva']
+          .every(key => expected[key] === undefined || current[key] === expected[key])
+          ? 'OFFICE_MATCHES_AUDIT' : 'OFFICE_DIFFERS_OR_AUDIT_INCOMPLETE'
+      let groupState = 'NOT_APPLICABLE'
+      const groupId = current?.grupoOficina || expected?.grupoOficina || ''
+      if (groupId && (operation.action.includes('OFICINA') || operation.action.includes('PARTICIPANTE'))) {
+        try {
+          const group = (await request(`${CORE}/groups/${encodeURIComponent(groupId)}?include=zones,parentIds`))?.entry
+          groupState = group?.id === groupId ? 'GROUP_EXISTS' : 'GROUP_UNVERIFIED'
+        } catch (error) { groupState = error.status === 404 ? 'GROUP_NOT_FOUND' : 'GROUP_UNVERIFIED' }
+      }
+      let userState = 'NOT_APPLICABLE'
+      let membershipState = 'NOT_APPLICABLE'
+      const userId = operation.affectedUser || (operation.action.includes('USUARIO') && typeof expected?.id === 'string' ? expected.id : '')
+      if (userId) {
+        try {
+          const person = await getPerson(userId)
+          userState = !person ? 'USER_NOT_FOUND' : person.enabled === true ? 'USER_ACTIVE'
+            : person.enabled === false ? 'USER_INACTIVE' : 'USER_STATUS_UNKNOWN'
+          if (operation.action.includes('PARTICIPANTE') && groupId) {
+            const members = await pageEntries(membershipPath({ grupoOficina: groupId }))
+            membershipState = members.some(member => member.id === userId && member.memberType === 'PERSON')
+              ? 'MEMBERSHIP_PRESENT' : 'MEMBERSHIP_ABSENT'
+          }
+        } catch { userState = 'USER_UNVERIFIED'; if (operation.action.includes('PARTICIPANTE')) membershipState = 'MEMBERSHIP_UNVERIFIED' }
+      }
+      return { operationId: operation.operationId, action: operation.action, officeCode: operation.officeCode || null,
+        phases: [...operation.phases], resourceState, groupState, userState, membershipState,
+        status: operation.invalid ? 'AMBIGUOUS' : 'UNFINISHED' }
+    }))
+    const pendingOperationCount = unfinished.filter(operation => !operation.invalid).length
+    const ambiguousOperationCount = ambiguous.length
+    return {
+      auditReadComplete: true,
+      auditEventCount: events.length,
+      correlatedOperationCount: operations.size,
+      unlinkedHistoricalEventCount: unlinkedHistoricalEvents,
+      pendingOperationCount,
+      ambiguousOperationCount,
+      pendingOperations,
+      safeToRecover: pendingOperationCount === 0 && ambiguousOperationCount === 0,
+    }
   }
   async function resolveOffice(code) {
     const key = text(code, 32, 'ADMIN_GENERAL_OFFICE_CODE_INVALID').toUpperCase()
@@ -523,10 +831,12 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
   async function listUsers(query = {}, readHierarchy) {
     const search = query.search === undefined ? '' : text(query.search, 120, 'ADMIN_GENERAL_QUERY_INVALID')
     const skip = query.skip === undefined ? 0 : Number(query.skip)
+    const limit = query.limit === undefined ? 25 : Number(query.limit)
     const originFilter = query.origin || ''
     const statusFilter = query.status || ''
     const officeFilter = query.office || ''
     if (!Number.isSafeInteger(skip) || skip < 0 || skip > 1000000 ||
+        !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
         !['', 'local', 'institutional', 'unknown'].includes(originFilter) ||
         !['', 'enabled', 'disabled', 'unknown'].includes(statusFilter) ||
         typeof officeFilter !== 'string' || officeFilter.length > 32) fail('ADMIN_GENERAL_QUERY_INVALID', 400)
@@ -548,7 +858,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
         if (typeof detail === 'string' && detail.startsWith('UAC-PILOTO:')) localMarkers.set(properties['gdo:usuarioAfectado'], detail)
       } catch { /* An incomplete event cannot establish origin. */ }
     }
-    const params = new URLSearchParams({ skipCount: String(skip), maxItems: '25', orderBy: 'id ASC' })
+    const params = new URLSearchParams({ skipCount: String(skip), maxItems: String(limit), orderBy: 'id ASC' })
     if (search) params.set('term', search)
     // Read a complete pilot identifier directly, including accounts not yet visible to the search index.
     const exact = skip === 0 && /^PILOTO_[a-z0-9][a-z0-9._-]*$/.test(search) ? await getPerson(search) : null
@@ -680,7 +990,9 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     return { user: personSummary(person), result: 'COMPLETADA', office: officeCode === unassignedOffice ? null : officeCode }
   }
 
-  return { capabilities, listOffices, planExistingOfficeLinks, linkExistingOffices, createOffice, updateOffice, listAudit, getNode, officeMembers, participantCandidates, addParticipant, officeRemovalStatus, createLocalUser, listUsers, localUserOffices }
+  return { capabilities, listOffices, planExistingOfficeLinks, linkExistingOffices, createOffice, updateOffice, assignDirector,
+    directorCandidates, listAudit, assessLegacyLeaseRecovery, getNode, officeMembers, participantCandidates, addParticipant,
+    officeRemovalStatus, createLocalUser, listUsers, localUserOffices }
 }
 
 function validateNewOffice(input) {

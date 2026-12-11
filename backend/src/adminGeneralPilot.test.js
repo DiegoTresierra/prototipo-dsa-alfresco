@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT, acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralPilotLeaseIsHeld } from './adminGeneralPilot.js'
+import { ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT, acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralPilotLeaseIsHeld, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
 
 test('admin pilot is closed unless DEV target, shared lease root, explicit acknowledgement, and exclusivity are configured', () => {
   const root = path.join(os.tmpdir(), 'uac-admin-general-shared')
@@ -39,4 +39,48 @@ test('shared pilot lease permits only one local worktree writer and releases onl
     if (release) release()
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('admin operation intent remains in the lease after an uncertain shutdown', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uac-admin-general-pending-'))
+  const env = { ADMIN_GENERAL_SHARED_LOCK_ROOT: root, WEB_CONCURRENCY: '1' }
+  const settings = { alfrescoTarget: 'https://alfresco-dev.uandina.edu.pe', adminGeneral: {
+    officesContainerNodeId: 'aaaa1111-1111-4111-8111-111111111111', auditContainerNodeId: 'bbbb2222-2222-4222-8222-222222222222',
+    writesEnabled: true, expectedTarget: 'https://alfresco-dev.uandina.edu.pe', acknowledgement: ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT,
+    noExternalWritersConfirmed: true, leasePath: path.join(root, 'admin-general.lock'),
+  } }
+  try {
+    const release = acquireAdminGeneralPilotLease(settings, env)
+    setAdminGeneralPilotPendingOperation(settings, { operationId: 'office-create-1', action: 'CREATE_OFFICE' })
+    release()
+    assert.equal(fs.existsSync(settings.adminGeneral.leasePath), true)
+    assert.equal(JSON.parse(fs.readFileSync(settings.adminGeneral.leasePath, 'utf8')).pendingOperation.operationId, 'office-create-1')
+    assert.throws(() => acquireAdminGeneralPilotLease(settings, env), /ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE/)
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('recovers a legacy admin lease only after a complete authenticated audit assessment', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uac-admin-general-legacy-'))
+  const leasePath = path.join(root, 'admin-general.lock')
+  const env = { ADMIN_GENERAL_SHARED_LOCK_ROOT: root, WEB_CONCURRENCY: '1' }
+  const settings = { alfrescoTarget: 'https://alfresco-dev.uandina.edu.pe', adminGeneral: {
+    officesContainerNodeId: 'aaaa1111-1111-4111-8111-111111111111', auditContainerNodeId: 'bbbb2222-2222-4222-8222-222222222222',
+    writesEnabled: true, expectedTarget: 'https://alfresco-dev.uandina.edu.pe', acknowledgement: ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT,
+    noExternalWritersConfirmed: true, leasePath,
+  } }
+  fs.writeFileSync(leasePath, JSON.stringify({ pid: 2_147_483_000, hostname: os.hostname(), startedAt: new Date().toISOString(), scope: 'admin-general' }))
+  try {
+    const probeProcess = pid => pid === 2_147_483_000 ? { state: 'exited' }
+      : { state: 'running', identity: { startToken: 'test-current', executable: process.execPath } }
+    const ownerSnapshot = inspectAdminGeneralPilotLeaseOwner(settings, { probeProcess })
+    assert.throws(() => recoverAdminGeneralPilotLease(settings, env, { auditReadComplete: true, safeToRecover: false,
+      pendingOperationCount: 1, ambiguousOperationCount: 0, ownerSnapshot }), { code: 'ADMIN_GENERAL_LEGACY_RECOVERY_NOT_VERIFIED' })
+    assert.equal(fs.existsSync(leasePath), true)
+    const release = recoverAdminGeneralPilotLease(settings, env, { auditReadComplete: true, safeToRecover: true,
+      pendingOperationCount: 0, ambiguousOperationCount: 0, ownerSnapshot }, { probeProcess })
+    assert.equal(adminGeneralPilotLeaseIsHeld(settings), true)
+    assert.equal(fs.readdirSync(root).some(name => name.startsWith('admin-general.lock.stale-') && name.endsWith('.bak')), true)
+    assert.equal(JSON.parse(fs.readFileSync(leasePath, 'utf8')).leaseVersion, 2)
+    release()
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })

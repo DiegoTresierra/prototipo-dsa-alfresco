@@ -1,4 +1,5 @@
 import { resolveRole } from './roleResolver.js'
+import { resolvePersistedOfficeDirector } from './adminGeneralAuthority.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const fail = (code, status) => Object.assign(new Error(code), { status })
@@ -52,7 +53,11 @@ export async function revalidateInstitutionalIdentity(settings, session, fetchIm
   const me = (await get(settings.alfrescoTarget, `${core}/people/-me-`, session.authorization, fetchImpl))?.entry
   if (me?.id !== id || me.enabled !== true) throw fail('INSTITUTIONAL_IDENTITY_REJECTED', 403)
   const groups = await readInstitutionalGroups(settings.alfrescoTarget, id, session.authorization, fetchImpl, settings.institutionalGroupReader)
-  const identity = resolveRole(groups, settings.groupMappings, id)
+  const mappedIdentity = resolveRole(groups, settings.groupMappings, id)
+  const authority = await resolvePersistedOfficeDirector(settings, me, groups, mappedIdentity, fetchImpl)
+  const identity = authority.overrides ? authority.identity || {
+    userId: id, dependency: null, functionalRole: null, authorizationStatus: 'incomplete', status: 'incomplete', roleId: null, groups,
+  } : mappedIdentity
   if (identity.authorizationStatus !== 'active' || identity.functionalRole !== session.functionalRole ||
       identity.dependency !== String(session.dependency || '').toUpperCase()) throw fail('INSTITUTIONAL_IDENTITY_REJECTED', 403)
   return { ...identity, person: me }

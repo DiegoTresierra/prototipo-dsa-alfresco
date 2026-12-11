@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { acquirePilotLease, pilotAcknowledgements, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
+import { acquirePilotLease, closureSettingsForLease, dispatchWritesAvailable, pilotAcknowledgements, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
 import { dispatchPilotSettings } from './config.js'
 import os from 'node:os'
 import path from 'node:path'
@@ -148,13 +148,28 @@ test('DEV acceptance requires its exact mapped folders, active expiry and scoped
 test('closure can acquire the shared document lease with dispatch independently disabled', () => {
   const config = settings()
   config.dispatchPersistence = 'alfresco'
-  config.dispatchPilot.writesEnabled = false
   config.dispatchPilot.leasePath = path.join(os.tmpdir(), `closure-writer-${randomUUID()}.lock`)
+  assert.equal(dispatchWritesAvailable(config), false, 'a dispatch flag alone never authorizes writes without the shared lease')
+  config.dispatchPilot.writesEnabled = false
   config.documentClosure = { writesEnabled: true }
   const release = acquirePilotLease(config)
   try {
     assert.equal(pilotLeaseIsHeld(config), true)
+    assert.equal(dispatchWritesAvailable(config), false, 'a closure-only lease does not authorize dispatch')
+    config.dispatchPilot.writesEnabled = true
+    assert.equal(dispatchWritesAvailable(config), true)
   } finally {
     release()
   }
+  assert.equal(dispatchWritesAvailable(config), false, 'release immediately removes write readiness')
+})
+
+test('closure writes are read-only when the shared dispatch lease is unavailable', () => {
+  const config = { documentClosure: { writesEnabled: true, independentFolderId: 'configured' }, other: 'preserved' }
+  const gated = closureSettingsForLease(config, false)
+  assert.equal(gated.documentClosure.writesEnabled, false)
+  assert.equal(gated.documentClosure.independentFolderId, 'configured')
+  assert.equal(gated.other, 'preserved')
+  assert.equal(config.documentClosure.writesEnabled, true)
+  assert.equal(closureSettingsForLease(config, true), config)
 })

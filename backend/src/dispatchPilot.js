@@ -1,10 +1,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { continuousEmissionProfile, isBoundedWriteProfile } from './documentWriteAcceptance.js'
+import { acquireRecoverablePilotLease } from './recoverablePilotLease.js'
 
-const fail = (code) => { throw Object.assign(new Error(code), { status: 503 }) }
-const activeLeases = new Set()
-export const pilotLeaseIsHeld = settings => activeLeases.has(settings.dispatchPilot?.leasePath)
+const fail = (code, causeCode) => { throw Object.assign(new Error(code), { code, causeCode, status: 503 }) }
+const activeLeases = new Map()
+export const pilotLeaseIsHeld = settings => Boolean(activeLeases.get(path.resolve(settings.dispatchPilot?.leasePath || ''))?.isHeld())
+export const dispatchWritesAvailable = settings => settings.dispatchPilot?.writesEnabled === true && pilotLeaseIsHeld(settings)
+export function closureSettingsForLease(settings, leaseHeld) {
+  return leaseHeld ? settings : { ...settings, documentClosure: { ...settings.documentClosure, writesEnabled: false } }
+}
 
 export const pilotAcknowledgements = {
   dev: 'single-instance-exclusive-writer-dev-institutional-documents',
@@ -140,41 +145,30 @@ export function acquirePilotLease(settings, operation) {
   if (Number(process.env.WEB_CONCURRENCY || 1) !== 1 || process.env.NODE_UNIQUE_ID || process.env.NODE_APP_INSTANCE && process.env.NODE_APP_INSTANCE !== '0') {
     fail('DISPATCH_PILOT_ENVIRONMENT_REQUIRED')
   }
-  fs.mkdirSync(path.dirname(pilot.leasePath), { recursive: true })
-  let descriptor
+  let lease
   try {
-  descriptor = fs.openSync(pilot.leasePath, 'wx')
-} catch (error) {
-  console.error('[dispatch-pilot] lease acquisition failed', {
-    code: error.code,
-    syscall: error.syscall,
-    path: pilot.leasePath,
-  })
-
-  fail('DISPATCH_PILOT_LEASE_UNAVAILABLE')
-}
-  if (!isBoundedWriteProfile(pilot.writeProfile)) {
-    let pending = true
-    try { pending = fs.readdirSync(pilot.leasePath + '.pending-documents').length > 0 }
-    catch (error) { pending = error.code !== 'ENOENT' }
-    if (pending) {
-      fs.closeSync(descriptor)
-      fs.unlinkSync(pilot.leasePath)
-      fail('DOCUMENT_WRITE_RECONCILIATION_REQUIRED')
-    }
+    lease = acquireRecoverablePilotLease({
+      leasePath: pilot.leasePath,
+      scope: `dispatch-${requested}`,
+      metadata: scope,
+      allowMissingHostname: true,
+      canRecover: owner => {
+        const uncertainStates = new Set(['UNKNOWN', 'PENDING', 'UNCERTAIN', 'PREPARED', 'IN_PROGRESS'])
+        if (owner.pendingDocuments?.length || owner.pendingOperation || uncertainStates.has(String(owner.outcome || owner.state || '').toUpperCase())) return false
+        try { return fs.readdirSync(pilot.leasePath + '.pending-documents').length === 0 }
+        catch (error) { return error.code === 'ENOENT' }
+      },
+    })
+  } catch (error) {
+    console.error('[dispatch-pilot] lease acquisition unavailable', { code: error.code || 'LEASE_RECOVERY_FAILED' })
+    fail('DISPATCH_PILOT_LEASE_UNAVAILABLE', error.code)
   }
-  fs.writeFileSync(descriptor, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(),
-    ...scope }))
   console.info('[dispatch-pilot]', JSON.stringify({ ...scope,
     scope: scope.writerScope?.mode === 'folder-scoped-dev-acceptance' ? 'dev-acceptance-folders' : 'institutional-inboxes',
     concurrency: 'single-process-only' }))
-  let released = false
-  activeLeases.add(pilot.leasePath)
+  activeLeases.set(path.resolve(pilot.leasePath), lease)
   return () => {
-    if (released) return
-    released = true
-    activeLeases.delete(pilot.leasePath)
-    fs.closeSync(descriptor)
-    fs.unlinkSync(pilot.leasePath)
+    activeLeases.delete(path.resolve(pilot.leasePath))
+    lease.release()
   }
 }

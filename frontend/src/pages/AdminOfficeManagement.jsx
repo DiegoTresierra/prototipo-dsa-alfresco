@@ -1,9 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { apiFetch } from '../api/client'
+import { fetchAllAdminGeneralUsers } from '../api/adminGeneralUsers'
 
 const tabs = ['Información general', 'Estructura organizacional', 'Integrantes']
 const errors = {
+  ADMIN_GENERAL_DIRECTOR_INVALID: 'La cuenta no está activa o no es elegible para Dirección.',
+  ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED: 'La cuenta ya ejerce Dirección en otra oficina.',
+  ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES: 'La cuenta mantiene responsabilidades organizacionales o documentales que deben resolverse antes del cambio.',
+  ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES_UNAVAILABLE: 'No se pudo comprobar el inventario de responsabilidades. El cambio quedó bloqueado.',
+  ADMIN_GENERAL_DIRECTOR_GROUP_UPDATE_FORBIDDEN: 'Alfresco no permite administrar la membresía del grupo funcional Dirección.',
+  ADMIN_GENERAL_DIRECTOR_UNCHANGED: 'Selecciona una persona distinta del Director actual.',
   ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED: 'El grupo está protegido o su origen administrativo no se pudo verificar.',
   ADMIN_GENERAL_PARTICIPANT_OTHER_OFFICE: 'La cuenta ya pertenece a otra oficina. Se requiere un traslado autorizado.',
   ADMIN_GENERAL_PARTICIPANT_DUPLICATE: 'La cuenta ya pertenece a esta oficina.',
@@ -16,7 +23,17 @@ const errors = {
 }
 
 const matches = (values, query) => values.some(value => String(value || '').toLocaleLowerCase('es').includes(query.trim().toLocaleLowerCase('es')))
-const directorName = office => office.directors?.length === 1 ? office.directors[0].displayName : office.directors?.length > 1 ? 'Por determinar' : office.directorOficina || 'Sin titular identificado'
+const directorName = office => office.directors?.length === 1 ? office.directors[0].displayName || office.directors[0].id : office.directors?.length > 1 ? 'Por determinar' : office.directorDisplayName || office.directorOficina || 'Sin Director asignado'
+const directorBlockReason = (person, office, offices, currentId = '') => {
+  if (person.id === currentId) return 'Es el Director actual'
+  const assigned = offices.find(item => item.directorOficina === person.id && item.codigoOficina.toUpperCase() !== office.codigoOficina.toUpperCase())
+  if (assigned) return `Ya dirige ${assigned.nombreOficina || assigned.codigoOficina}`
+  if (person.status !== 'enabled') return 'Cuenta inactiva o sin estado verificable'
+  if (person.role && person.role !== 'direccion') return 'Tiene otra funciÃ³n documental asignada'
+  const otherOffice = person.offices?.find(item => item.code.toUpperCase() !== office.codigoOficina.toUpperCase())
+  if (person.role === 'direccion' && otherOffice) return `Ya ejerce DirecciÃ³n en ${otherOffice.name}`
+  return ''
+}
 const assignmentRole = item => item.role || (item.laneId === 'jefes' ? 'jefe-unidad' : 'especialista')
 const roleLabel = role => ({ 'jefe-unidad': 'Jefatura', especialista: 'Especialista' })[role] || role
 const officeStatus = office => office.id ? (office.oficinaActiva ? 'Activa' : 'Inactiva') : 'Pendiente de vinculación'
@@ -47,7 +64,7 @@ export function OfficeTable({ rows, counts, search, onView, onDelete }) {
   </table></div>
 }
 
-export function AdminOfficeManagement({ offices, directory, csrfToken, canEdit, onEdit, onMembershipSaved }) {
+export function AdminOfficeManagement({ offices, directory, csrfToken, canEdit, canDirectorAssign, onEdit, onMembershipSaved }) {
   const [search, setSearch] = useState('')
   const [code, setCode] = useState('')
   const [counts, setCounts] = useState({})
@@ -73,7 +90,7 @@ export function AdminOfficeManagement({ offices, directory, csrfToken, canEdit, 
   return <div>
     <label className="form-field admin-general-page__search"><span>Buscar oficina por nombre o sigla</span><input type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
     <OfficeTable rows={rows} counts={counts} search={search} onView={office => setCode(office.codigoOficina)} onDelete={office => setReview({ office })} />
-    {selected && <OfficeDetail key={code} office={selected} csrfToken={csrfToken} canEdit={canEdit} onEdit={onEdit}
+    {selected && <OfficeDetail key={code} office={selected} offices={offices} csrfToken={csrfToken} canEdit={canEdit} canDirectorAssign={canDirectorAssign} onEdit={onEdit}
       onClose={() => setCode('')} onRemove={member => setReview({ office: selected, member })}
       onSaved={async () => { setRevision(value => value + 1); await onMembershipSaved() }} />}
     {review && <RemovalReview key={review.office.codigoOficina + ':' + (review.member?.id || '')} {...review} close={() => setReview(null)} />}
@@ -90,7 +107,7 @@ export function OfficeStructure({ structure }) {
   </section>
 }
 
-export function OfficeDetail({ office, csrfToken, canEdit, onEdit, onClose, onRemove, onSaved }) {
+export function OfficeDetail({ office, offices = [], csrfToken, canEdit, canDirectorAssign, onEdit, onClose, onRemove, onSaved }) {
   const [tab, setTab] = useState(tabs[0])
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
@@ -100,6 +117,11 @@ export function OfficeDetail({ office, csrfToken, canEdit, onEdit, onClose, onRe
   const [adding, setAdding] = useState(false)
   const [pending, setPending] = useState(null)
   const [saving, setSaving] = useState(false)
+  const [directorDialog, setDirectorDialog] = useState(false)
+  const [directorSearch, setDirectorSearch] = useState('')
+  const [directorCandidates, setDirectorCandidates] = useState([])
+  const [directorChoice, setDirectorChoice] = useState('')
+  const [directorLoading, setDirectorLoading] = useState(false)
   const code = office.codigoOficina
 
   useEffect(() => {
@@ -123,6 +145,32 @@ export function OfficeDetail({ office, csrfToken, canEdit, onEdit, onClose, onRe
       const result = await officeRequest(code, 'candidates?' + new URLSearchParams({ search: candidateSearch.trim() }))
       setCandidates(result.candidates)
     } catch (reason) { setError(reason.message) }
+  }
+
+  async function findDirectorCandidates(event, searchValue = directorSearch) {
+    event?.preventDefault()
+    const search = searchValue.trim()
+    if ((search && search.length < 2) || saving || directorLoading) return
+    setError('')
+    setDirectorCandidates([])
+    setDirectorLoading(true)
+    try {
+      setDirectorCandidates(await fetchAllAdminGeneralUsers(search))
+      setDirectorChoice('')
+    } catch (reason) { setError(reason.message) }
+    finally { setDirectorLoading(false) }
+  }
+  async function saveDirector(event) {
+    event.preventDefault()
+    if (!directorChoice || saving) return
+    setSaving(true); setError('')
+    try {
+      await officeRequest(code, 'director', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' },
+        body: JSON.stringify({ directorOficina: directorChoice, operationId: crypto.randomUUID() }) })
+      setDirectorDialog(false); setDirectorCandidates([]); setDirectorChoice('')
+      await onSaved()
+    } catch (reason) { setError(reason.message) }
+    finally { setSaving(false) }
   }
 
   async function add(candidate) {
@@ -161,6 +209,7 @@ export function OfficeDetail({ office, csrfToken, canEdit, onEdit, onClose, onRe
       aria-pressed={tab === item} onClick={() => { if (tab !== item) { setData(null); setError(''); setTab(item) } }}>{item}</button>)}</div>
     {error && <p role="alert" className="form-message form-message--error">{error}</p>}
     {tab === tabs[0] && <><dl className="admin-office-fields">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
+      {office.id && <div className="admin-general-page__office-toolbar"><span><strong>Director responsable:</strong> {directorName(office)}</span><button type="button" className="button-secondary" disabled={!canDirectorAssign || saving} onClick={() => { setDirectorSearch(''); setDirectorCandidates([]); setDirectorChoice(''); setDirectorDialog(true); void findDirectorCandidates(null, '') }}>{office.directorOficina ? 'Cambiar Director' : 'Asignar Director'}</button></div>}
       {office.id && <div><button type="button" className="button-secondary" disabled={!canEdit || !office.allowableOperations?.includes('update')} onClick={() => onEdit(office)}>Editar información</button></div>}</>}
     {tab !== tabs[0] && !data && !error && <p role="status">Consultando Alfresco…</p>}
     {tab === tabs[1] && data && <OfficeStructure structure={data} />}
@@ -185,7 +234,40 @@ export function OfficeDetail({ office, csrfToken, canEdit, onEdit, onClose, onRe
         </tr>)}</tbody></table></div>
       {!data.members.length && <p>La oficina no tiene integrantes directos.</p>}
     </>}
+    {directorDialog && <DirectorAssignmentDialog office={office} offices={offices} currentId={office.directorOficina || ''} currentName={directorName(office)}
+      search={directorSearch} setSearch={setDirectorSearch} candidates={directorCandidates} choice={directorChoice}
+      setChoice={setDirectorChoice} saving={saving} loading={directorLoading} onSearch={findDirectorCandidates} onSubmit={saveDirector} onCancel={() => setDirectorDialog(false)} />}
   </section>
+}
+
+function DirectorAssignmentDialog({ office, offices, currentId, currentName, search, setSearch, candidates, choice, setChoice, saving, loading, onSearch, onSubmit, onCancel }) {
+  const dialog = useRef(null)
+  useEffect(() => {
+    const element = dialog.current
+    element.showModal()
+    return () => element.close()
+  }, [])
+  return <dialog ref={dialog} onCancel={onCancel} className="panel-card admin-general-page__office-form admin-office-dialog" aria-label="Asignar o cambiar Director">
+    <h2>{currentId ? 'Cambiar Director' : 'Asignar Director'}</h2>
+    <p><strong>Oficina:</strong> {office.nombreOficina} ({office.siglaOficina})</p>
+    <p><strong>Director actual:</strong> {currentName}</p>
+    <form onSubmit={event => onSearch(event, search, 0, false)}>
+      <label className="form-field"><span>Buscar nuevo Director</span><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Nombres, apellidos o usuario" /></label>
+      <button type="submit" className="button-secondary" disabled={saving || loading || Boolean(search.trim() && search.trim().length < 2)}>{loading ? 'Buscando…' : 'Buscar'}</button>
+    </form>
+    <label className="form-field"><span>Nuevo Director</span><select required value={choice} onChange={event => setChoice(event.target.value)}>
+      <option value="">Selecciona un usuario institucional</option>
+      {[...candidates].sort((a, b) => Number(b.offices?.some(item => item.code.toUpperCase() === office.codigoOficina.toUpperCase())) - Number(a.offices?.some(item => item.code.toUpperCase() === office.codigoOficina.toUpperCase())) || a.name.localeCompare(b.name, 'es')).map(person => {
+        const blocked = directorBlockReason(person, office, offices, currentId)
+        const memberOfThisOffice = person.offices?.some(item => item.code.toUpperCase() === office.codigoOficina.toUpperCase())
+        return <option key={person.id} value={person.id} disabled={Boolean(blocked)}>{person.name} · {person.id}{memberOfThisOffice ? ' · Integrante de la oficina' : ''}{blocked ? ` · ${blocked}` : ''}</option>
+      })}
+    </select></label>
+    <p role="status">{loading ? 'Consultando usuarios de Alfresco…' : candidates.length ? `${candidates.length} usuario(s) en esta página. Las opciones no elegibles aparecen deshabilitadas.` : 'No hay usuarios para mostrar en esta página.'}</p>
+    <p>Al confirmar, el Director anterior perderá su función de Dirección. Su cuenta, pertenencia a la oficina e historial se conservarán.</p>
+    <div className="admin-general-page__office-actions"><button type="button" className="button-secondary" disabled={saving} onClick={onCancel}>Cancelar</button>
+      <button type="button" className="button-primary" disabled={saving || !choice || choice === currentId} onClick={onSubmit}>{saving ? 'Guardando…' : 'Confirmar cambio'}</button></div>
+  </dialog>
 }
 
 function RemovalReview({ office, member, close }) {

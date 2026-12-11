@@ -18,7 +18,7 @@ import { config } from './config.js'
 import { authenticateBasic, authenticateBearer, buildAlfrescoUrl, getAlfrescoIdentity } from './alfrescoClient.js'
 import { createDispatchRepository } from './dispatchRepository.js'
 import { annotateWorkloadClosures, buildDirectorWorkload } from './directorWorkload.js'
-import { acquirePilotLease, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
+import { acquirePilotLease, closureSettingsForLease, dispatchWritesAvailable, pilotLeaseIsHeld, validatePilotEnvironment } from './dispatchPilot.js'
 import { continuousEmissionProfile, isBoundedWriteProfile, isEmissionCodeAllowed } from './documentWriteAcceptance.js'
 import { allowedRecipientRoles, canDispatch, dispatchDirectoryRoles, dispatchIdentity, dispatchRequestMatches, parseDispatchRequest, requiresDispatchUnit, validateDispatchRequest } from './dispatchPolicy.js'
 import { reserveDocumentNumber } from './numberingStore.js'
@@ -59,14 +59,36 @@ import { listRecipientDependencies, readRecipientDirectory } from './recipientDi
 import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession } from './adminGeneralAuthority.js'
 import { readAdminGeneralDirectory } from './adminGeneralDirectory.js'
 import { createAdminGeneralService } from './adminGeneralService.js'
-import { acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralWriteReady } from './adminGeneralPilot.js'
+import { acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralWriteReady, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
+import { createLeaseLifecycle } from './leaseLifecycle.js'
+import { acquireOptionalPilotLease } from './optionalPilotLease.js'
 
 const app = express()
 const trial = config.documentWriteTrial
+const leaseLifecycle = createLeaseLifecycle(error => console.error('[pilot-leases] release failed', { code: error?.code || 'LEASE_RELEASE_FAILED' }))
+process.once('exit', () => leaseLifecycle.releaseAll())
+let server
+let shutdownRequested = false
+function shutdownBackend() {
+  if (shutdownRequested) return
+  shutdownRequested = true
+  if (!server?.listening) {
+    leaseLifecycle.releaseAll()
+    return process.exit(0)
+  }
+  server.close(error => {
+    if (error) process.exitCode = 1
+    leaseLifecycle.releaseAll()
+    process.exit(process.exitCode || 0)
+  })
+  server.closeIdleConnections?.()
+}
+process.once('SIGINT', shutdownBackend)
+process.once('SIGTERM', shutdownBackend)
 let releaseAdminGeneralLease = () => {}
 if (adminGeneralPilotConfigurationReady(config)) {
-  try { releaseAdminGeneralLease = acquireAdminGeneralPilotLease(config) }
-  catch (error) { console.warn('[admin-general-pilot] writes remain unavailable', { code: error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
+  try { releaseAdminGeneralLease = leaseLifecycle.register(acquireAdminGeneralPilotLease(config)) }
+  catch (error) { console.warn('[admin-general-pilot] writes remain unavailable', { code: error.causeCode || error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
 }
 const trialTransport = trial && documentTrialTransport(trial, config.alfrescoTarget, globalThis.fetch)
 if (trialTransport) {
@@ -87,9 +109,9 @@ const hierarchyServiceConfigurationReady = (() => {
 })()
 let releaseHierarchyPilotLease = () => {}
 try { releaseHierarchyPilotLease = acquireHierarchyPilotLease(config) } catch (error) {
-  console.warn('[hierarchy-pilot] read-only: writer lease unavailable', { code: error.code || 'HIERARCHY_PILOT_LEASE_UNAVAILABLE' })
+  console.warn('[hierarchy-pilot] read-only: writer lease unavailable', { code: error.causeCode || error.code || 'HIERARCHY_PILOT_LEASE_UNAVAILABLE' })
 }
-process.once('exit', releaseHierarchyPilotLease)
+leaseLifecycle.register(releaseHierarchyPilotLease)
 const institutionalWriteReadiness = (operation, dependency = 'DSA') =>
   hierarchyServiceConfigurationReady && hierarchyOperationReady(config, operation, dependency)
 const hierarchyUnitWritesAvailable = institutionalWriteReadiness('createUnits') && config.hierarchyService.unitWritesEnabled === true
@@ -163,10 +185,10 @@ try {
   responseTimesPilotLeaseReady = responseTimesPilotLeaseIsHeld(config)
 } catch (error) {
   console.warn('[response-times-pilot] writer lease unavailable; response-time API remains read-only', {
-    code: error.code || 'RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE',
+    code: error.causeCode || error.code || 'RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE',
   })
 }
-process.once('exit', releaseResponseTimesPilotLease)
+leaseLifecycle.register(releaseResponseTimesPilotLease)
 const responseTimesWritesAvailable = responseTimesAlfrescoReady && config.responseTimes.writesEnabled === true &&
   responseTimesPilotLeaseReady
 const responseTimesRepository = responseTimesAlfrescoReady
@@ -181,24 +203,28 @@ const responseTimesService = createResponseTimesService({
   onPendingOperation: (operation) => setResponseTimesPilotPendingOperation(config, operation),
 })
 const continuous = config.dispatchPilot.writeProfile === continuousEmissionProfile
-let releasePilotLease = () => {}
-try { releasePilotLease = acquirePilotLease(config) } catch (error) {
-  if (!continuous) throw error
-  console.warn('[dispatch-pilot] workflow writes unavailable', { code: error.message })
-}
-process.once('exit', releasePilotLease)
+const dispatchLease = acquireOptionalPilotLease(() => acquirePilotLease(config), error => {
+  console.warn('[dispatch-pilot] read-only: writer lease unavailable', { code: error.causeCode || error.code || error.message || 'DISPATCH_PILOT_LEASE_UNAVAILABLE' })
+})
+const releasePilotLease = dispatchLease.release
+leaseLifecycle.register(releasePilotLease)
 let sharedCoordinator
-if (continuous && (config.officialEmission.writesEnabled || pilotLeaseIsHeld(config))) {
+if (continuous && pilotLeaseIsHeld(config) && config.officialEmission.writesEnabled) {
   if (config.officialEmission.writesEnabled) validatePilotEnvironment(config, 'emit')
   sharedCoordinator = createSharedOfficialNumbering(config.alfrescoTarget, config.officialEmission.sharedDatabase)
+  leaseLifecycle.register(() => sharedCoordinator.close())
 }
 const dispatchRepository = createDispatchRepository(config, undefined, {
   readResponseTimes: (dependency) => responseTimesService.read(dependency),
   trialTransport,
   coordinateDocument: sharedCoordinator && ((id, operation) => sharedCoordinator.withClaim('document', id.toLowerCase(), operation)),
 })
-const officialEmissionService = createOfficialEmissionService(config, undefined, undefined, dispatchRepository.withDocument, sharedCoordinator)
-process.once('exit', officialEmissionService.release)
+const officialEmissionSettings = pilotLeaseIsHeld(config) ? config : {
+  ...config,
+  officialEmission: { ...config.officialEmission, writesEnabled: false, draftWritesEnabled: false },
+}
+const officialEmissionService = createOfficialEmissionService(officialEmissionSettings, undefined, undefined, dispatchRepository.withDocument, sharedCoordinator)
+leaseLifecycle.register(officialEmissionService.release)
 const officialDrafts = createOfficialDrafts(config, undefined, dispatchRepository.withDocument)
 function draftCapability(session) {
   if (!canAttendSession(session)) return false
@@ -414,9 +440,29 @@ function requireAdminGeneralWrite(_request, response, next) {
   return next()
 }
 
+function trackAdminGeneralOperation(action) {
+  return (request, response, next) => {
+    const candidate = request.body?.operationId
+    const operationId = typeof candidate === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(candidate)
+      ? candidate : crypto.randomUUID()
+    try { setAdminGeneralPilotPendingOperation(config, { operationId, action }) }
+    catch { return response.status(503).json({ error: 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
+    let settled = false
+    response.once('finish', () => {
+      if (settled || response.statusCode === 202 || response.statusCode >= 500) return
+      settled = true
+      try { setAdminGeneralPilotPendingOperation(config, null) }
+      catch (error) { console.error('[admin-general-pilot] operation completion remains pending', { code: error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
+    })
+    next()
+  }
+}
+
 function adminGeneralServiceFor(request) {
   return createAdminGeneralService({ settings: config, authorization: request.session.authorization,
-    writesReady: adminGeneralWriteReady(config) })
+    writesReady: adminGeneralWriteReady(config),
+    readAssignments: async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments,
+    readDispatches: async () => dispatchRepository.allRecords(request.session) })
 }
 
 async function loadRecipientDependencyCatalog() {
@@ -485,7 +531,8 @@ async function requireInstitutionalIdentity(request, response, next) {
   }
 }
 
-installClosureRoutes(app, config, { repository: dispatchRepository, requireSession, requireCsrf })
+const closureSettings = closureSettingsForLease(config, pilotLeaseIsHeld(config))
+installClosureRoutes(app, closureSettings, { repository: dispatchRepository, requireSession, requireCsrf })
 
 app.get('/api/auth/login', async (request, response) => {
   try {
@@ -675,6 +722,18 @@ app.get('/api/admin/general/offices/link-plan', requireSession, requireAdminGene
   catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_LINK_PLAN_UNAVAILABLE' }) }
 })
 
+app.get('/api/admin/general/directors/candidates', requireSession, requireAdminGeneral, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  if (Object.keys(request.query).some(key => !['search', 'officeCode'].includes(key)) ||
+      typeof request.query.search !== 'string' || request.query.search.length > 120 ||
+      typeof request.query.officeCode === 'string' && request.query.officeCode.length > 32) {
+    return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
+  }
+  try {
+    return response.json({ candidates: await adminGeneralServiceFor(request).directorCandidates(request.query.search, request.query.officeCode || '') })
+  } catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_DIRECTOR_CANDIDATES_UNAVAILABLE' }) }
+})
+
 app.get('/api/admin/general/audit', requireSession, requireAdminGeneral, async (request, response) => {
   response.set('Cache-Control', 'no-store')
   if (Object.keys(request.query).length) return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
@@ -682,19 +741,36 @@ app.get('/api/admin/general/audit', requireSession, requireAdminGeneral, async (
   catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_AUDIT_UNAVAILABLE' }) }
 })
 
-app.post('/api/admin/general/offices', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+app.post('/api/admin/general/pilot/recover-lease', requireSession, requireCsrf, requireAdminGeneral, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  if (!adminGeneralPilotConfigurationReady(config)) return response.status(503).json({ error: 'ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE' })
+  try {
+    const ownerSnapshot = inspectAdminGeneralPilotLeaseOwner(config)
+    const auditAssessment = await adminGeneralServiceFor(request).assessLegacyLeaseRecovery()
+    const assessment = { ...auditAssessment, ownerState: ownerSnapshot.state }
+    if (!assessment.safeToRecover) return response.status(409).json({ error: 'ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW', assessment })
+    releaseAdminGeneralLease = leaseLifecycle.register(recoverAdminGeneralPilotLease(config, process.env, { ...assessment, ownerSnapshot }))
+    const capabilities = await adminGeneralServiceFor(request).capabilities()
+    return response.json({ recovered: capabilities.pilotLeaseReady === true, assessment, capabilities })
+  } catch (error) {
+    const code = error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE'
+    return response.status(error.status || 503).json({ error: code })
+  }
+})
+
+app.post('/api/admin/general/offices', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('CREATE_OFFICE'), async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try { return response.status(201).json({ office: await adminGeneralServiceFor(request).createOffice(request.body, request.session.alfresco.id) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_CREATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
 })
 
-app.post('/api/admin/general/offices/link-existing', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+app.post('/api/admin/general/offices/link-existing', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('LINK_EXISTING_OFFICES'), async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try { return response.json({ offices: await adminGeneralServiceFor(request).linkExistingOffices(request.session.alfresco.id, request.body?.codes) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_LINK_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
 })
 
-app.put('/api/admin/general/offices/:officeId', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+app.put('/api/admin/general/offices/:officeId', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('UPDATE_OFFICE'), async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try { return response.json({ office: await adminGeneralServiceFor(request).updateOffice(request.params.officeId, request.body, request.session.alfresco.id) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_UPDATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
@@ -709,6 +785,10 @@ function officeManagementResponse(handler) {
   }
 }
 
+app.post(officeManagementPath + '/director', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  trackAdminGeneralOperation('ASSIGN_OFFICE_DIRECTOR'),
+  officeManagementResponse((service, request) => service.assignDirector(request.params.code, request.body, request.session.alfresco.id)))
+
 app.get('/api/admin/general/users', requireSession, requireAdminGeneral,
   officeManagementResponse((service, request) => service.listUsers(request.query, async () => {
     const [units, assignments] = await Promise.all([
@@ -719,7 +799,7 @@ app.get('/api/admin/general/users', requireSession, requireAdminGeneral,
   })))
 app.get('/api/admin/general/users/local/offices', requireSession, requireAdminGeneral,
   officeManagementResponse(async service => ({ offices: await service.localUserOffices() })))
-app.post('/api/admin/general/users/local', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+app.post('/api/admin/general/users/local', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('CREATE_LOCAL_USER'), async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try {
     const result = await adminGeneralServiceFor(request).createLocalUser(request.body, request.session.alfresco.id)
@@ -731,6 +811,7 @@ app.get(officeManagementPath + '/members', requireSession, requireAdminGeneral,
 app.get(officeManagementPath + '/candidates', requireSession, requireAdminGeneral,
   officeManagementResponse((service, request) => service.participantCandidates(request.params.code, request.query.search)))
 app.post(officeManagementPath + '/members', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  trackAdminGeneralOperation('ADD_OFFICE_MEMBER'),
   officeManagementResponse((service, request) => service.addParticipant(request.params.code, request.body, request.session.alfresco.id)))
 app.get(officeManagementPath + '/removal-status', requireSession, requireAdminGeneral,
   officeManagementResponse((service, request) => service.officeRemovalStatus(request.params.code, request.query.userId,
@@ -1739,7 +1820,7 @@ function requireDeliveryLock(request, response, next) {
       const userId = request.session.alfresco?.id || request.session.user?.id
       if (!canDispatch(request.session)) return dispatchError(response, 403, 'HIERARCHICAL_DISPATCH_REQUIRED')
       if (!request.session.capabilities?.includes('documents:read')) return dispatchError(response, 403, 'DOCUMENT_READ_REQUIRED')
-      if (trial && (!config.dispatchPilot.writesEnabled || !pilotLeaseIsHeld(config))) return dispatchError(response, 503, 'DISPATCH_ALFRESCO_WRITES_DISABLED')
+      if (!dispatchWritesAvailable(config)) return dispatchError(response, 503, 'DISPATCH_ALFRESCO_WRITES_DISABLED')
       const requireUnit = requiresDispatchUnit(request.session, dispatchRepository.kind, config.hierarchyService.storage)
       let input
       try {
@@ -2180,14 +2261,13 @@ const reportListening = () => {
   const address = server.address()
   console.log(`Authentication backend listening on ${typeof address === 'object' && address ? address.address + ':' + address.port : config.port}`)
 }
-export const server = config.bindAddress
+server = config.bindAddress
   ? app.listen(config.port, config.bindAddress, reportListening)
   : app.listen(config.port, reportListening)
-server.once('close', releasePilotLease)
-server.once('close', officialEmissionService.release)
-server.once('close', releaseAdminGeneralLease)
-process.once('exit', releaseAdminGeneralLease)
-if (sharedCoordinator) server.once('close', sharedCoordinator.close)
-if ((config.dispatchPersistence === 'alfresco' && (config.dispatchPilot.writesEnabled || config.dispatchPilot.attentionWritesEnabled || config.dispatchPilot.responseLinkWritesEnabled || config.dispatchPilot.proposalWritesEnabled)) || config.adminGeneral?.writesEnabled) {
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close(() => process.exit(0)))
-}
+export { server }
+server.once('close', () => leaseLifecycle.releaseAll())
+server.once('error', error => {
+  console.error('[backend] listener failed', { code: error.code || 'BACKEND_LISTENER_FAILED' })
+  process.exitCode = 1
+  leaseLifecycle.releaseAll()
+})

@@ -27,6 +27,7 @@ test('legacy creation cannot bypass official emission; recovery only associates 
   })
   const { server } = await import('./index.js')
   const { config } = await import('./config.js')
+  config.adminGeneral = { ...config.adminGeneral, officesContainerNodeId: '' }
   const { createSession } = await import('./sessionStore.js')
   if (!server.listening) await once(server, 'listening')
   const realFetch = globalThis.fetch
