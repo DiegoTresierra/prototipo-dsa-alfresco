@@ -9,7 +9,7 @@ import { formatDocumentDate } from './documentFormat.js'
 import { dispatchTrackingRows } from './dispatchTracking.js'
 
 const unitId = '20000000-0000-4000-8000-000000000001'
-const documents = [{ id: 'original', subject: 'Oficio recibido' }]
+const documents = [{ id: 'original', subject: 'Oficio recibido', receivedAt: '2026-11-25T12:00:00Z' }]
 const records = [
   { documentId: 'original', createdAt: '2026-11-25T10:00:00Z', priority: 'Alta', persistence: 'alfresco',
     recipients: [{ id: 'a-current', userId: 'head', displayName: 'Jefatura de prueba', assignedAt: '2026-11-26T10:00:00Z', unitId,
@@ -18,15 +18,17 @@ const records = [
     recipients: [{ id: 'a-previous', userId: 'head', unit: { id: unitId, name: 'Etiqueta provisional' }, status: 'ATENDIDO' }] },
 ]
 
-test('documentary tracking keeps each assignment and never infers its unit from historical labels', () => {
+test('tracking retains persisted assignment rows and only uses an explicit receipt timestamp', () => {
   const rows = dispatchTrackingRows([...records, { ...records[0], persistence: 'local' }], documents)
-  assert.deepEqual(rows.map(({ id, unitName, active }) => ({ id, unitName, active })), [
-    { id: 'a-current', unitName: 'Unidad verificada', active: true },
-    { id: 'a-previous', unitName: 'Unidad no registrada', active: false },
+  assert.deepEqual(rows.map(({ id, unitName, active, receivedAt }) => ({ id, unitName, active, receivedAt })), [
+    { id: 'a-current', unitName: 'Unidad verificada', active: true, receivedAt: documents[0].receivedAt },
+    { id: 'a-previous', unitName: 'Unidad no registrada', active: false, receivedAt: documents[0].receivedAt },
   ])
+  const noReceiptDate = dispatchTrackingRows(records, [{ id: 'original', subject: 'Oficio' }])
+  assert.equal(noReceiptDate[0].receivedAt, null)
 })
 
-test('the Director tracking view renders persisted units, responsible users, dates and separate histories', async () => {
+test('the Director tracking view has the compact requested columns and detail action', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('../../', import.meta.url)), configFile: false,
     plugins: [react()], server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'silent',
     optimizeDeps: { noDiscovery: true, include: [] } })
@@ -34,22 +36,15 @@ test('the Director tracking view renders persisted units, responsible users, dat
     const { DirectorWorkspacePage } = await server.ssrLoadModule('/src/pages/DirectorWorkspacePage.jsx')
     const html = renderToStaticMarkup(createElement(DirectorWorkspacePage, { activePanel: 'seguimiento', title: 'Seguimiento',
       inbox: { documents }, allowAlfresco: true, dispatchRecords: records }))
-    assert.match(html, /Por documento/)
-    assert.match(html, /Carga por responsable/)
-    assert.match(html, /Oficio recibido/)
-    assert.match(html, /Unidad verificada/)
-    assert.match(html, /Jefatura de prueba/)
-    assert.match(html, /Asignado/)
-    assert.match(html, /Fecha del despacho/)
-    assert.doesNotMatch(html, /Fecha de asignación individual|Prioridad del encargo/)
-    assert.match(html, /Unidad no registrada/)
-    assert.doesNotMatch(html, /Etiqueta provisional/)
+    for (const label of ['Documento', 'Encargado', 'Fecha de llegada', 'Fecha de despacho', 'Plazo', 'Fecha limite', 'Detalle', 'Ver detalle']) {
+      assert.ok(html.includes(label), `missing ${label}`)
+    }
+    assert.doesNotMatch(html, /Unidad asignada|Estado del encargo/)
+    assert.ok(html.includes(formatDocumentDate(documents[0].receivedAt)))
+    assert.doesNotMatch(html, /Calendario laboral provisional/)
     const { DispatchAssignmentDetails } = await server.ssrLoadModule('/src/components/DispatchTracking.jsx')
     const detail = renderToStaticMarkup(createElement(DispatchAssignmentDetails, { rows: dispatchTrackingRows(records, documents) }))
-    assert.match(detail, /Fecha del despacho[\s\S]+Fecha de asignación individual[\s\S]+Prioridad del encargo/)
-    assert.ok(detail.includes(formatDocumentDate('2026-11-25T10:00:00Z')))
-    assert.ok(detail.includes(formatDocumentDate('2026-11-26T10:00:00Z')))
-    assert.match(detail, />Alta<\/td>/)
-    assert.match(detail, /Encargos activos[\s\S]+Unidad verificada[\s\S]+Historial de encargos[\s\S]+Atendido/)
+    assert.match(detail, /Encargos activos[\s\S]+Historial de encargos[\s\S]+Atendido/)
+    assert.match(detail, /Prioridad del encargo/)
   } finally { await server.close() }
 })

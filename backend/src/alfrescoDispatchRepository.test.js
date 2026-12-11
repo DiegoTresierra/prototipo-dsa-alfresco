@@ -250,7 +250,7 @@ test('external writes after verification CAN lose data: local queue provides no 
   assert.equal(envelope.dispatches.length, 1, 'this test demonstrates the explicitly accepted limitation')
 })
 
-test('pilot requires explicit deployment attestation and exclusive local lease; stale lock is not auto-removed', () => {
+test('pilot requires explicit deployment attestation; stale lease with unknown prior outcome remains blocked', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-lease-'))
   try {
     const { settings } = fixture()
@@ -276,7 +276,7 @@ test('pilot requires explicit deployment attestation and exclusive local lease; 
     try {
       process.kill = () => { throw Object.assign(new Error('simulated dead process'), { code: 'ESRCH' }) }
       assert.throws(() => acquirePilotLease(settings), /DISPATCH_PILOT_LEASE_UNAVAILABLE/,
-        'a dead process is not proof that its last Alfresco PUT did not execute')
+        'an uncertain outcome remains blocked even when the process has exited')
       assert.equal(fs.readFileSync(settings.dispatchPilot.leasePath, 'utf8'), stale, 'uncertainty evidence remains intact')
     } finally { process.kill = originalKill }
   } finally { fs.rmSync(directory, { recursive: true, force: true }) }

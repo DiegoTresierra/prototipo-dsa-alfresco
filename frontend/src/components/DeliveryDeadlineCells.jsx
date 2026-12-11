@@ -17,17 +17,16 @@ function DeadlineStatusIcon({ status }) {
   return <span aria-hidden="true">{status === 'ATENDIDO' ? '✓' : '—'}</span>
 }
 
-export function DeliveryDeadlineCells({ assignment, now }) {
+export function DeliveryDeadlineCells({ assignment, now, compact = false }) {
   const deadline = deliveryDeadline(assignment, now)
   const date = deadline.dueDate || deadline.dueAt
-  return <>
-    <td>{date ? <time dateTime={date}>{formatDeliveryDeadline(deadline)}</time> : 'No definida'}
-      {deadline.calendarSource === 'PROVISIONAL' && <small className="table-secondary">Calendario laboral provisional (lunes a viernes)</small>}
-      {deadline.legacyDays && <small className="table-secondary">Plazo histórico por duración</small>}
-    </td>
-    <td><span className={`delivery-deadline delivery-deadline--${deadline.status.toLowerCase()}`}>
-      <DeadlineStatusIcon status={deadline.status} />
-      {labels[deadline.status]}
-    </span></td>
-  </>
+  const deadlineCell = <td>{date ? <time dateTime={date}>{formatDeliveryDeadline(deadline)}</time> : 'No definida'}
+    {!compact && deadline.calendarSource === 'PROVISIONAL' && <small className="table-secondary">Calendario laboral provisional (lunes a viernes)</small>}
+    {deadline.legacyDays && <small className="table-secondary">Plazo histórico por duración</small>}
+  </td>
+  const statusCell = <td><span className={`delivery-deadline delivery-deadline--${deadline.status.toLowerCase()}`}>
+    <DeadlineStatusIcon status={deadline.status} />
+    {compact && deadline.status === 'ULTIMO_DIA' ? 'Último día' : labels[deadline.status]}
+  </span></td>
+  return compact ? <>{statusCell}{deadlineCell}</> : <>{deadlineCell}{statusCell}</>
 }

@@ -14,6 +14,7 @@ test('HTTP attention, existing institutional emission, verified response relatio
   const { config } = await import('./config.js')
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'attention-http-'))
   Object.assign(config, f.settings, { port: 0, sessionSecret: 'attention-test-only' })
+  config.adminGeneral = { ...config.adminGeneral, officesContainerNodeId: '' }
 
   // Esta prueba utiliza documentos existentes: no necesita emitir otros.
   // Evita heredar la emisión habilitada en .env.local.

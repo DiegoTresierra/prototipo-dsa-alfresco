@@ -8,12 +8,13 @@ export function dispatchUnitLabel(assignment) {
 }
 
 export function dispatchTrackingRows(records, documents = []) {
-  const names = new Map(documents.map((document) => [document.id, document.subject || document.attachmentName]))
+  const documentById = new Map(documents.map((document) => [document.id, document]))
   return records.filter((record) => record.persistence === 'alfresco').flatMap((record) => record.recipients.map((assignment) => ({
     id: assignment.id,
     assignment,
     documentId: record.documentId,
-    documentName: names.get(record.documentId) || 'Documento ' + record.documentId,
+    documentName: documentById.get(record.documentId)?.subject || documentById.get(record.documentId)?.attachmentName || 'Documento ' + record.documentId,
+    receivedAt: documentById.get(record.documentId)?.receivedAt || null,
     unitId: assignment.unitId || '',
     unitName: dispatchUnitLabel(assignment),
     responsible: assignment.displayName || assignment.userId,
