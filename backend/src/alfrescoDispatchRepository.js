@@ -5,7 +5,7 @@ import { assertTrialInput, verifyTrialInstitution, verifyTrialStage } from './do
 import { isBoundedWriteProfile } from './documentWriteAcceptance.js'
 import { pilotLeaseIsHeld } from './dispatchPilot.js'
 import { verifyPilotDocumentScope, verifyAttentionDocumentScope, belongsToFolder } from './dispatchPilotScope.js'
-import { findInstitutionalReceipt } from './institutionalReceipt.js'
+import { findInstitutionalReceipt, listInstitutionalReceipts } from './institutionalReceipt.js'
 import { mapConcurrent } from './mapConcurrent.js'
 import { assignmentIsActive, canAttendSession, canLinkResponse, ownsAssignment, attentionSummary } from './attentionPolicy.js'
 import { documentIdentity } from './documentIdentity.js'
@@ -228,6 +228,9 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
   async function readInstitutionalReceipt(documentId, session, { assignmentId, includeClosed = false } = {}) {
     const receipt = await findInstitutionalReceipt(settings, session, documentId, fetchImpl, { includeClosed })
     if (!receipt) return null
+    return readVerifiedInstitutionalReceipt(documentId, session, receipt, assignmentId)
+  }
+  async function readVerifiedInstitutionalReceipt(documentId, session, receipt, assignmentId) {
     const value = await read(documentId, receipt.authorization)
     if (session.functionalRole !== 'direccion' && !value.envelope.dispatches.some(dispatch => dispatch.recipients.some(assignment =>
       (!assignmentId || assignment.id === assignmentId) && ownsAssignment(assignment, session) &&
@@ -726,6 +729,19 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         discoveryErrors.push({ error: 'DISPATCH_DISCOVERY_PARTIAL', scope: ownFolder ? 'own-dependency' : 'other-dependency' })
       }
     })
+    // A successful actor folder listing may omit PDFs protected by the original node ACL.
+    const verifiedReceipts = new Map()
+    try {
+      for (const { id, folderId, authorization } of await listInstitutionalReceipts(settings, session, fetchImpl)) {
+        ids.add(id)
+        if (!institutionalMemberships.has(id)) institutionalMemberships.set(id, new Set())
+        institutionalMemberships.get(id).add(folderId)
+        if (!verifiedReceipts.has(id)) verifiedReceipts.set(id, { folderId, authorization })
+      }
+    } catch {
+      discoveryCoverage.discoveryFailures++
+      discoveryErrors.push({ error: 'DISPATCH_DISCOVERY_PARTIAL', scope: 'own-dependency' })
+    }
     const batches = await mapConcurrent([...ids], 4, async (id) => {
       // An ACL-filtered actor snapshot or a verified reception with an owned assignment.
       try {
@@ -743,16 +759,23 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         return value.envelope.dispatches
       } catch (error) {
         if (error.message === 'DISPATCH_NODE_READ_DENIED' || error.upstreamStatus === 404) {
-          if ([office.porAtender, office.cerrados].some(folder => folder && institutionalMemberships.get(id)?.has(folder))) {
-            const receipt = await readInstitutionalReceipt(id, session, { includeClosed: true }).catch(() => null)
-            if (receipt) {
-              const { permissions, allowableOperations, ...document } = receipt.node
-              actorNodes.set(id, document)
-              if (includeReceivedAssignmentState) {
-                if (receipt.folderId === receiptFolder) actorReceipts.add(id)
-                receiptEnvelopes.set(id, receipt.envelope)
+          const verified = verifiedReceipts.get(id)
+          if (verified) {
+            try {
+              const receipt = await readVerifiedInstitutionalReceipt(id, session, verified)
+              if (receipt) {
+                const { permissions, allowableOperations, ...document } = receipt.node
+                actorNodes.set(id, document)
+                if (includeReceivedAssignmentState) {
+                  if (receipt.folderId === receiptFolder) actorReceipts.add(id)
+                  receiptEnvelopes.set(id, receipt.envelope)
+                }
+                return receipt.envelope.dispatches
               }
-              return receipt.envelope.dispatches
+            } catch {
+              discoveryCoverage.discoveryFailures++
+              discoveryErrors.push({ error: 'DISPATCH_DISCOVERY_PARTIAL', scope: 'own-dependency' })
+              return []
             }
           }
           discoveryCoverage.knownNodeOmissions++

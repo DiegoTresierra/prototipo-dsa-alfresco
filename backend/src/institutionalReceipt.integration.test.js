@@ -9,6 +9,7 @@ import { createClosurePlacement } from './closurePlacement.js'
 import { createAlfrescoClosureStore } from './alfrescoClosureStore.js'
 import { createAlfrescoOrdinaryClosureEngine } from './ordinaryClosureEngine.js'
 import { responseTimesDefaults } from './responseTimesService.js'
+import { authorizeNodeRead } from './documentReadPolicy.js'
 
 for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
   test(`${source} to ${destination}: one official PDF, secondary receipt, delegation, attention and closure with recipient node ACL denied`, async t => {
@@ -42,12 +43,14 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     let documentId
     let responseId
     let linked = false
+    const methods = []
     const transport = async (url, options = {}) => {
       const parsed = new URL(url)
       assert.equal(parsed.origin, settings.alfrescoTarget)
       assert.equal(parsed.hostname, 'official.invalid')
       const pathname = parsed.pathname
       const method = options.method || 'GET'
+      methods.push(method)
       const authorization = options.headers?.Authorization
       if (actorRoles.has(authorization) && pathname.endsWith('/groups')) {
         const entries = [settings.groupMappings.dependencies[destination], settings.groupMappings.functions[actorRoles.get(authorization)]]
@@ -78,7 +81,8 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
       const nodePath = '/nodes/' + documentId
       if (documentId && method === 'GET' && actorRoles.has(authorization)) {
         if ([nodePath, nodePath + '/parents', nodePath + '/content'].some(path => pathname.endsWith(path))) return Response.json({}, { status: 403 })
-        if ([office.porAtender, office.cerrados].some(folder => pathname.endsWith('/nodes/' + folder + '/children'))) {
+        const listingFolder = pathname.match(/\/nodes\/([^/]+)\/children$/)?.[1]
+        if (listingFolder && f.children.get(listingFolder)?.includes(documentId)) {
           return Response.json({ list: { entries: [], pagination: { hasMoreItems: false } } })
         }
       }
@@ -150,6 +154,30 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     const dispatch = (input, actor) => repository.withDocument(documentId, () => repository.createDispatch(input, actor))
     const rootInput = request(receiver, head)
     const root = await dispatch(rootInput, receiver)
+    assert.equal(root.documentId, documentId)
+    assert.equal(root.recipients[0].userId, head.alfresco.id)
+    const persisted = f.nodes.get(documentId).properties
+    assert.equal(JSON.parse(persisted['gd:asignaciones']).dispatches[0].id, root.id)
+    assert.deepEqual(persisted['gd:responsablesActuales'], [head.alfresco.id])
+    assert.deepEqual(persisted['gd:dependenciasResponsablesActuales'], [scope])
+    const readsStart = methods.length
+    const refreshed = await repository.loadInbox(receiver)
+    assert.deepEqual(refreshed.discoveryErrors, [])
+    assert.deepEqual(refreshed.dispatches.map(record => record.id), [root.id])
+    const reopened = createAlfrescoDispatchRepository(settings, transport)
+    const headInbox = await reopened.loadInbox(head, { includeReceivedAssignmentState: true })
+    assert.deepEqual(headInbox.discoveryErrors, [])
+    assert.deepEqual(headInbox.dispatches.map(record => record.id), [root.id])
+    assert.equal(headInbox.actorNodes.get(documentId).id, documentId)
+    assert.equal(headInbox.actorNodes.get(documentId).permissions, undefined)
+    const readContext = { session: head, settings, fetchImpl: transport, listDispatches: () => headInbox.dispatches,
+      actorNodes: headInbox.actorNodes, institutionalMemberships: headInbox.institutionalMemberships }
+    assert.equal(await authorizeNodeRead(readContext, documentId), true)
+    assert.equal(readContext.nodes.get(documentId).id, documentId)
+    const unassigned = await reopened.loadInbox(stranger, { includeReceivedAssignmentState: true })
+    assert.deepEqual(unassigned.dispatches, [])
+    assert.equal(unassigned.actorNodes.has(documentId), false)
+    assert.deepEqual([...new Set(methods.slice(readsStart))], ['GET'])
     const deadline = root.recipients[0].deadlineSnapshot
     assert.equal(deadline.priority, 'ALTA')
     if (destination === 'DSA') {
@@ -171,7 +199,7 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     assert.equal((await repository.relatedResponses(documentId, receiver)).responses[0].available, true)
     const attendance = { documentId, assignmentId: delegated.recipients[0].id, requestKey: 'attend', responseDocumentId: null }
     await assert.rejects(repository.attendAssignment(attendance, stranger), { status: 403 })
-    assert.equal((await repository.loadInbox(specialist)).dispatches[0].id, delegated.id)
+    assert.deepEqual((await reopened.loadInbox(specialist)).dispatches.map(record => record.id), [delegated.id])
     assert.equal((await repository.attendAssignment(attendance, specialist)).assignment.status, 'ATENDIDO')
     assert.equal((await repository.reconcileAttention(attendance, specialist)).outcome, 'CONFIRMED')
     await repository.attendAssignment({ ...attendance, assignmentId: root.recipients[0].id, requestKey: 'attend-head' }, head)
