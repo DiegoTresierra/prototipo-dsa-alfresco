@@ -34,6 +34,7 @@ function normalize(value) {
 function priorityOf(document) {
   return documentPriority(document.priority)
 }
+const documentStatusLabels = { POR_ATENDER: 'Por atender', ATENDIDO: 'Atendido', CERRADO: 'Cerrado' }
 function timestamp(value) {
   const time = value ? new Date(value).getTime() : NaN
   return Number.isFinite(time) ? time : 0
@@ -132,11 +133,18 @@ export function DirectorPage({ title, description, allowAlfresco = false, inbox,
           <tbody>{visibleDocuments.length === 0 ? <tr><td colSpan={isSent ? 5 : 7} className="received-inbox__empty">{emptyMessage}</td></tr> : visibleDocuments.map((document) => {
             const priority = priorityOf(document)
             const subject = document.subject || document.attachmentName || 'Documento sin título'
-            const documentDispatch = { recipients: documentResponsibilities(dispatchRecords, document.id, true) }
-            const assignedUnits = responsibilityBadges(documentDispatch.recipients)
-            const assignedUserIds = new Set(documentDispatch.recipients.map((recipient) => recipient.userId))
+            const records = visibleRecords.filter(record => record.documentId === document.id)
+            const assignedUnits = responsibilityBadges(documentResponsibilities(records, document.id, true, { includeAttended: true }))
+            const assignedUserIds = new Set(documentResponsibilities(records, document.id, true).map(recipient => recipient.userId))
+            const attended = dispatchTrackingRows(records).filter(row => row.assignment.status === 'ATENDIDO')
             return <tr className={[selectedDocumentId === document.id ? 'document-table__row--selected' : '', assignedUnits.length ? 'document-table__row--assigned' : ''].filter(Boolean).join(' ')} style={assignedUnits.length ? { '--assignment-background': assignmentBackground(assignedUnits.map((unit) => unit.color)) } : undefined} key={document.id}>
-              <td><div className="received-inbox__document"><ResponsibilityIndicator badges={assignedUnits} /><span className="received-inbox__file-icon"><Icon name="file" size={21} /></span><div><button className="document-link received-inbox__subject" onClick={() => setSelectedDocumentId(document.id)} type="button">{subject}</button><span className="table-secondary">{document.attachmentName}</span>{isSent && <><span className="table-secondary">Origen: {document.emittedOrigin?.dependency || 'No registrado'}{document.emittedOrigin?.evidence === 'institutional-primary-folder' ? ' (ubicacion primaria verificada)' : ''}</span><DocumentIdentityFields compact identity={document.documentIdentity} />{document.emissionDate && <span className="table-secondary">Fecha documental: {document.emissionDate}</span>}{document.contentWarning && <span className="form-message--error">PDF registrado sin contenido</span>}</>}{document.description && <p className="received-inbox__description">{document.description}</p>}</div></div></td>
+              <td><div className="received-inbox__document"><ResponsibilityIndicator badges={assignedUnits} labelPrefix="Responsables registrados: " /><span className="received-inbox__file-icon"><Icon name="file" size={21} /></span><div><button className="document-link received-inbox__subject" onClick={() => setSelectedDocumentId(document.id)} type="button">{subject}</button><span className="table-secondary">{document.attachmentName}</span>{isSent && <><span className="table-secondary">Origen: {document.emittedOrigin?.dependency || 'No registrado'}{document.emittedOrigin?.evidence === 'institutional-primary-folder' ? ' (ubicacion primaria verificada)' : ''}</span><DocumentIdentityFields compact identity={document.documentIdentity} />{document.emissionDate && <span className="table-secondary">Fecha documental: {document.emissionDate}</span>}{document.contentWarning && <span className="form-message--error">PDF registrado sin contenido</span>}</>}{document.description && <p className="received-inbox__description">{document.description}</p>}
+                {document.status && <p className="table-secondary">Estado del documento: {documentStatusLabels[document.status] || document.status}</p>}
+                {attended.length > 0 && <ul className="document-attention-history" aria-label="Atenciones individuales">
+                  {attended.map(({ id, responsible, assignment }) => <li key={id}><span className="assignment-state--attended">Atendido</span> <strong>{responsible}</strong> <DocumentDate value={assignment.attendedAt} /></li>)}
+                </ul>}
+                {document.closedInterventions?.map(({ dependency, at }) => <p className="table-secondary" key={dependency}>Cierre de intervención registrado en {dependency.toUpperCase()} <DocumentDate value={at} /></p>)}
+              </div></div></td>
               <td>{isSent ? <><span className="received-inbox__sender">{document.recipientName || 'No registrado'}</span><span className="table-secondary">{document.recipientUnit || document.recipientDependencyId?.toLocaleUpperCase('es')}</span></> : <DocumentIdentityFields compact identity={identityForDisplay(document, dispatchRecords.find((record) => record.documentId === document.id))} />}</td>
               <td><DocumentDate value={document.createdAt} /></td>{!isSent && <td><DocumentDate value={document.receivedAt} /></td>}
               <td><span className={'inbox-priority inbox-priority--' + priority.className} title={document.prioritySource === 'browser' ? 'Prioridad seleccionada al enviar, guardada en este navegador' : undefined}>{priority.label}</span></td>

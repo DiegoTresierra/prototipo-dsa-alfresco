@@ -7,6 +7,7 @@ import { PanelPage } from './PanelPage'
 import { Icon } from './Icon'
 import { formatDocumentDate } from '../utils/documentFormat'
 import { dispatchTrackingRows } from '../utils/dispatchTracking'
+import { responsibleColor } from '../utils/responsibleColors'
 
 function AssignmentTable({ rows, openDocument, showAssignmentMetadata = false, openDetails }) {
   const now = useDeadlineClock()
@@ -20,7 +21,7 @@ function AssignmentTable({ rows, openDocument, showAssignmentMetadata = false, o
     </tr></thead>
     <tbody>{rows.map((row) => <tr key={row.id}>
       {openDocument && <td><button className="document-link" onClick={() => openDocument(row.documentId)} type="button">{row.documentName}</button></td>}
-      <td>{row.responsible}</td>
+      <td><i aria-hidden="true" className="responsibility-dot" style={{ '--assignment-color': responsibleColor(row.assignment.userId) }} />{row.responsible}</td>
       <td>{row.receivedAt ? formatDocumentDate(row.receivedAt) : '\u2014'}</td>
       <td>{formatDocumentDate(row.date)}</td>
       <DeliveryDeadlineCells assignment={row.assignment} now={now} compact />

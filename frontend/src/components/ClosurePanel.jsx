@@ -79,7 +79,7 @@ export function ClosurePanel({ actorId, documentId, csrfToken, onChanged, autoEv
     <button type="button" disabled={busy} onClick={() => run(refresh)}>Evaluar cierre de mi intervención</button>
     {intent && !result?.closed && <p role="status">Hay un intento de cierre registrado. Consulta el resultado antes de continuar.</p>}
     {result && <div>
-      <p>{result.closed ? 'Intervención cerrada definitivamente.' : `Cumplimiento preliminar: ${result.evaluation.preliminaryCompliance}. La evaluación no cierra el documento.`}</p>
+      <p>{result.closed ? `Cierre definitivo de la intervención de ${result.closureReceipt?.dependency?.toUpperCase() || 'esta dependencia'}.` : `Cumplimiento preliminar: ${result.evaluation.preliminaryCompliance}. El cierre requiere confirmación de Dirección.`}</p>
       {!result.writesEnabled && <p>Cierre deshabilitado. {result.writeBlockReason && closureReasonMessage(result.writeBlockReason)}</p>}
       {result.writesEnabled && !storageReady && <p role="alert">No está disponible el registro local de intentos de cierre.</p>}
       {(result.uncertain || intent) && !pending && !result.closed && <p role="alert">Resultado pendiente de acreditar. Se requiere conciliación técnica antes de otra decisión.</p>}

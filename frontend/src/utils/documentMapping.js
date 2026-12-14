@@ -48,6 +48,7 @@ export function nodeToDocument(node) {
     priority,
     prioritySource: priority ? 'alfresco' : 'not-recorded',
     emittedOrigin: node.emittedOrigin || null,
+    closedInterventions: node.closedInterventions || [],
     contentWarning: node.contentWarning || null,
     recipientName: officialDelivery?.specificRecipient?.displayName || officialDelivery?.recipient?.displayName || properties['gd:destinatario'] || '',
     recipientDependencyId: properties['gd:dependenciaDestino'] || '',

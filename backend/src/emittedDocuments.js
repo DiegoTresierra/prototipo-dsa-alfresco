@@ -73,11 +73,19 @@ export async function listInstitutionalEmitted(settings, session, fetchImpl = gl
         delete properties['gd:asignaciones']
         delete properties['gd:responsablesActuales']
         delete properties['gd:dependenciasResponsablesActuales']
-        documents.push({ ...node, properties, documentIdentity: identity, emittedOrigin: origin,
-          contentWarning: node.content?.sizeInBytes === 0 ? 'EMPTY_PDF_CONTENT' : null })
+        const document = { ...node, properties, documentIdentity: identity, emittedOrigin: origin,
+          contentWarning: node.content?.sizeInBytes === 0 ? 'EMPTY_PDF_CONTENT' : null }
+        documents.push(document)
         if (rawAssignments !== undefined) {
           try {
             const { envelope } = decodeDispatchNode(node, node.id)
+            if (session.functionalRole === 'direccion') {
+              const filed = new Set(envelope.closureOperations?.filter(operation => operation.phase === 'COMMITTED' && operation.placement)
+                .map(operation => operation.processId))
+              const closedInterventions = (envelope.closureProcesses || []).filter(process => process.executionMode === 'ALFRESCO' && filed.has(process.id))
+                .map(process => ({ dependency: process.dependency, at: process.at }))
+              if (closedInterventions.length) document.closedInterventions = closedInterventions
+            }
             const actor = session.alfresco.id
             const formalIssuer = identity.officialIssuer
             const attributableEmission = formalIssuer?.userId === actor ||

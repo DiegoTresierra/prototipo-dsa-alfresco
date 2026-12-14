@@ -59,6 +59,7 @@ async function setup(t, dependency = 'DSA', { institutionalWriter = false } = {}
       const parts = p.split('/')
       const id = parts.at(-1)
       if (p.endsWith('/parents')) {
+        if (!options.headers.Authorization) return Response.json({}, { status: 401 })
         const entries = [...state.filing].map(folder => ({ entry: { id: folder, association: { isPrimary: node.parentId === folder, assocType: 'cm:contains' } } }))
         return Response.json({ list: { entries, pagination: { skipCount: 0, count: entries.length, totalItems: entries.length, hasMoreItems: false } } })
       }
@@ -223,8 +224,13 @@ test('HTTP evaluation, explicit confirmation and reconciliation require session,
   const base = `http://127.0.0.1:${server.address().port}/api/documents/closure`
   const headers = { 'x-fixture-session': 'director', 'x-csrf-token': 'test-only', 'Content-Type': 'application/json' }
   assert.equal((await fetch(base + `?documentId=${originalId}`)).status, 401)
-  const evaluation = await (await fetch(base + `?documentId=${originalId}`, { headers })).json(); assert.equal(evaluation.canClose, true)
+  const evaluation = await (await fetch(base + `?documentId=${originalId}`, { headers })).json()
+  assert.equal(evaluation.evaluation.preliminaryCompliance, 'MET')
+  assert.equal(evaluation.placementBlockReason, null)
+  assert.equal(evaluation.canClose, true)
   assert.equal(evaluation.closureOperationState, 'NO_RECORD_OBSERVED')
+  assert.equal(x.state.puts, 0)
+  assert.deepEqual(x.state.associationCalls, [])
   const { scope, ...body } = x.input
   assert.equal((await fetch(base, { method: 'POST', headers: { ...headers, 'x-csrf-token': 'bad' }, body: JSON.stringify(body) })).status, 403)
   x.f.settings.documentClosure.writesEnabled = false

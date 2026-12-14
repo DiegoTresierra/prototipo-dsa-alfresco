@@ -10,6 +10,7 @@ import { createAlfrescoClosureStore } from './alfrescoClosureStore.js'
 import { createAlfrescoOrdinaryClosureEngine } from './ordinaryClosureEngine.js'
 import { responseTimesDefaults } from './responseTimesService.js'
 import { authorizeNodeRead } from './documentReadPolicy.js'
+import { listInstitutionalEmitted } from './emittedDocuments.js'
 
 for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
   test(`${source} to ${destination}: one official PDF, secondary receipt, delegation, attention and closure with recipient node ACL denied`, async t => {
@@ -203,17 +204,26 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     assert.equal((await repository.attendAssignment(attendance, specialist)).assignment.status, 'ATENDIDO')
     assert.equal((await repository.reconcileAttention(attendance, specialist)).outcome, 'CONFIRMED')
     await repository.attendAssignment({ ...attendance, assignmentId: root.recipients[0].id, requestKey: 'attend-head' }, head)
+    const readOriginal = async () => (await listInstitutionalEmitted(settings, sender, transport)).documents.find(node => node.id === documentId)
+    assert.equal((await readOriginal()).closedInterventions, undefined)
     const store = createAlfrescoClosureStore(settings, { withDocument: repository.withDocument, fetchImpl: transport })
     const engine = createAlfrescoOrdinaryClosureEngine(settings, { store, fetchImpl: transport,
       institutionalProvider: createClosureAuthority(settings, transport), placement: createClosurePlacement(settings, transport) })
     const envelope = JSON.parse(f.nodes.get(documentId).properties['gd:asignaciones'])
     const decision = { documentId, scope: { type: 'dependency', dependency: scope }, expectedEnvelopeRevision: envelope.revision,
       requestKey: 'close', reason: 'Fixture de cierre' }
-    assert.equal((await engine.decide(decision, receiver)).process.state, 'CERRADA')
+    const { process } = await engine.decide(decision, receiver)
+    assert.equal(process.state, 'CERRADA')
     assert.equal((await engine.reconcile(decision, receiver)).repeated, true)
     assert.equal(await repository.readInstitutionalReceipt(documentId, receiver), null)
     assert.deepEqual(f.children.get(office.cerrados), [documentId])
     assert.deepEqual(f.children.get(parentId), [documentId])
+    const closedOriginal = await readOriginal()
+    assert.equal(closedOriginal.id, documentId)
+    assert.equal(closedOriginal.parentId, parentId)
+    assert.deepEqual(closedOriginal.closedInterventions, [{ dependency: scope, at: process.at }])
+    const closedEnvelope = JSON.parse(f.nodes.get(documentId).properties['gd:asignaciones'])
+    for (const key of ['dispatches', 'history', 'responses']) assert.deepEqual(closedEnvelope[key], envelope[key])
     assert.deepEqual(f.nodes.get(documentId).permissions, permissions)
     assert.equal(f.nodes.get(documentId).properties['gd:estado'], undefined)
     assert.equal(changes.filter(change => change === 'unlink-reception').length, 1)

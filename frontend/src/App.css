@@ -70,6 +70,12 @@
 .document-assignment-markers { display: inline-flex; width: 11px; min-height: 42px; flex: 0 0 11px; flex-direction: column; gap: 2px; margin-right: 2px; overflow: hidden; border-radius: 3px; }
 .document-assignment-markers i { display: block; min-height: 8px; flex: 1; background: var(--assignment-color); }
 .document-table tbody tr.document-table__row--assigned { background-image: var(--assignment-background); }
+.document-table tbody tr.document-table__row--attended,
+.document-preview.assignment-preview--attended { background-color: #e2efe6; }
+.document-table tbody tr.document-table__row--attended:hover { background-color: #d8eadf; }
+.document-attention-history { display: grid; gap: 5px; margin: 8px 0 0; padding: 0; list-style: none; }
+.document-attention-history li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.responsibility-dot { display: inline-block; width: 9px; height: 9px; margin-inline-end: 6px; border-radius: 50%; background: var(--assignment-color); }
 
 .admin-general-page__notice { align-items: flex-start; }
 .admin-general-page__offices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }

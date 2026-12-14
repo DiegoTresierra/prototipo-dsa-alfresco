@@ -37,6 +37,11 @@ test('actual HTTP mapping and React workspace render institutional historical or
     assert.ok(!html.includes('Fecha de envío'))
     assert.ok(html.includes('PDF registrado sin contenido'))
     assert.ok(!html.includes('fixture_director_a'), 'dispatcher is not substituted for creator')
+    snapshot = { ...snapshot, documents: snapshot.documents.map(node => node.id === 'dti-original'
+      ? { ...node, closedInterventions: [{ dependency: 'dsa', at: '2026-12-13T15:00:00.000Z' }] } : node) }
+    const afterClosure = render(await getEmittedDocuments())
+    assert.match(afterClosure, /Cierre de intervención registrado en DSA <time dateTime="2026-12-13T15:00:00.000Z"/)
+    assert.doesNotMatch(afterClosure, /Cierre global/)
     const mine = render(inbox, { activePanel: 'mis-documentos' })
     assert.ok(mine.includes('dti-original'))
     assert.ok(!mine.includes('dti-legacy'))

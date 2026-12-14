@@ -47,7 +47,7 @@ export function installClosureRoutes(app, settings, { repository, requireSession
       const eligible = enabled && closureOperationState === 'NO_RECORD_OBSERVED' && evaluation.preliminaryCompliance === 'MET' && !evaluation.blockingReasons.length && !evaluation.knowledgeSummary.exclusivelyKnowledge
       let placementBlockReason = null
       if (eligible) {
-        try { await placement.prepare(documentId, scope.dependency, current.envelope, session.authorization) }
+        try { await placement.prepare(documentId, scope.dependency, current.envelope, session) }
         catch (error) { placementBlockReason = /^CLOSURE_[A-Z_]+$/.test(error.message) ? error.message : 'CLOSURE_PLACEMENT_UNAVAILABLE' }
       }
       return { evaluation, closureOperationState, placementBlockReason, sourcePropertiesHash: evidenceHash(current.node.properties || {}),

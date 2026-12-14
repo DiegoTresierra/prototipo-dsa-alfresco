@@ -17,6 +17,8 @@ test('actual attention controls, emission permissions, original DTI identity and
     const { AttentionActions } = await server.ssrLoadModule('/src/components/AttentionActions.jsx')
     const { DocumentIdentitySummary } = await server.ssrLoadModule('/src/components/DocumentIdentitySummary.jsx')
     const { DeliveryDeadlineCells } = await server.ssrLoadModule('/src/components/DeliveryDeadlineCells.jsx')
+    const { AssignmentsPage } = await server.ssrLoadModule('/src/pages/AssignmentsPage.jsx')
+    const { DirectorPage } = await server.ssrLoadModule('/src/pages/DirectorPage.jsx')
     const render = (component, props) => renderToStaticMarkup(createElement(component, props))
     const active = { id: 'own', userId: 'head', functionalRole: 'jefe-unidad', status: 'ASIGNADO' }
     const head = render(AttentionActions, { documentId: 'original', assignment: active, canAttend: true, canIssue: false })
@@ -78,5 +80,35 @@ test('actual attention controls, emission permissions, original DTI identity and
     assert.match(renderDeadline(store, '2026-12-01T06:00:00Z'), /Plazo vencido/)
     assert.match(renderDeadline({ status: 'ASIGNADO' }, '2026-12-01T06:00:00Z'), /Sin plazo verificable/)
     assert.match(renderDeadline({ ...store, status: 'ATENDIDO' }, '2026-12-01T06:00:00Z'), /Atendido/)
+
+    const specialist = { ...attended, id: 'staff-encargo', userId: 'staff', functionalRole: 'especialista',
+      displayName: 'Especialista de prueba', attendedByUserId: 'staff', attendedAt: '2026-11-18T12:00:00.000Z' }
+    const headAssignment = { ...attended, displayName: 'Jefatura de prueba', attendedAt: '2026-11-17T12:00:00.000Z' }
+    const dispatch = { documentId: 'original', persistence: 'alfresco', recipients: [headAssignment, specialist],
+      instruction: 'Encargo atendido', senderUserId: 'director' }
+    const documents = [{ id: 'original', subject: 'PDF original', attachmentName: 'original.pdf', status: 'POR_ATENDER' }]
+    const renderDirector = (dispatchRecords) => render(DirectorPage, { title: 'Recibidos', allowAlfresco: true,
+      inbox: { documents }, dispatchRecords })
+    const pendingDirector = renderDirector([{ ...dispatch, recipients: [{ ...headAssignment, status: 'ASIGNADO' }, specialist] }])
+    const refreshedDirector = renderDirector([dispatch])
+    const marker = (html, user) => html.match(new RegExp(`data-user-id="${user}"[^>]+style="([^"]+)"`))?.[1]
+    for (const user of ['head', 'staff']) {
+      assert.ok(marker(refreshedDirector, user))
+      assert.equal(marker(refreshedDirector, user), marker(pendingDirector, user))
+    }
+    assert.match(refreshedDirector, /Atendido<\/span> <strong>Jefatura de prueba<\/strong> <time dateTime="2026-11-17T12:00:00.000Z"/)
+    assert.match(refreshedDirector, /Atendido<\/span> <strong>Especialista de prueba<\/strong> <time dateTime="2026-11-18T12:00:00.000Z"/)
+    assert.match(refreshedDirector, /Estado del documento: Por atender/)
+    assert.doesNotMatch(refreshedDirector, /Cierre de intervención registrado/)
+
+    for (const assignment of [headAssignment, specialist]) {
+      const records = [dispatch, { ...dispatch, instruction: 'Encargo pendiente',
+        recipients: [{ ...assignment, id: 'pending-' + assignment.userId, status: 'ASIGNADO', attendedAt: undefined }] }]
+      const html = render(AssignmentsPage, { title: 'Encargos', allowAlfresco: true, userId: assignment.userId,
+        inbox: { documents, dispatchRecords: JSON.parse(JSON.stringify(records)) } })
+      assert.match(html, /Encargo pendiente[\s\S]+document-table__row--attended[\s\S]+Encargo atendido/)
+      assert.match(html, /class="assignment-state--attended">Atendido/)
+      assert.match(html, /delivery-deadline--atendido[\s\S]+✓/)
+    }
   } finally { await server.close() }
 })

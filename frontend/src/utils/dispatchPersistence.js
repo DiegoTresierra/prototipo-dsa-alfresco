@@ -36,10 +36,10 @@ export function requireDispatchPersistence(persistence) {
   if (persistence !== 'alfresco') throw new Error('El backend no informa el origen de las asignaciones. Reinicia el backend actualizado y vuelve a consultar la bandeja.')
 }
 
-export function documentResponsibilities(records, documentId, requireAlfresco = false) {
+export function documentResponsibilities(records, documentId, requireAlfresco = false, { includeAttended = false } = {}) {
   return [...new Map(records.filter((record) => record.documentId === documentId && (!requireAlfresco || record.persistence === 'alfresco'))
     .flatMap((record) => record.recipients || [])
-    .filter((recipient) => ['ASIGNADO', 'DESPACHADO'].includes(recipient.status))
+    .filter((recipient) => ['ASIGNADO', 'DESPACHADO'].includes(recipient.status) || includeAttended && recipient.status === 'ATENDIDO')
     .map((recipient) => [recipient.userId, recipient])).values()]
 }
 
