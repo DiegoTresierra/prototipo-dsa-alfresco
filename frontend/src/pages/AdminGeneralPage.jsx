@@ -159,7 +159,7 @@ export function AdminGeneralPage({ session, onLogout }) {
         const messages = {
           ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW: 'La auditoría contiene operaciones sin cierre verificable. Revisa el detalle antes de recuperar el lease.',
           ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE: 'El lease no se pudo adquirir; puede existir otro escritor activo o no ser verificable.',
-          ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE: 'La configuración del piloto no cumple sus controles actuales.',
+          ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE: 'La configuración administrativa no cumple los controles de escritura.',
         }
         throw new Error(messages[body.error] || 'No se pudo verificar o recuperar el lease administrativo.')
       }
@@ -213,7 +213,7 @@ export function AdminGeneralPage({ session, onLogout }) {
           ADMIN_GENERAL_ALFRESCO_UNAVAILABLE: 'Se interrumpió la comunicación con Alfresco. Para recuperar el alta, vuelve a guardar desde este formulario con los mismos datos.',
           ADMIN_GENERAL_GROUP_NOT_EMPTY: 'El grupo creado contiene miembros. Revisa la auditoría antes de continuar.',
           ADMIN_GENERAL_GROUP_NOT_APPROVED_FOR_LINKING: 'El grupo institucional existe, pero su vinculación con esta oficina requiere autorización.',
-          ADMIN_GENERAL_OFFICE_ACRONYM_INVALID: 'Ingresa una sigla de hasta 16 caracteres con letras, números, guiones o guiones bajos.',
+          ADMIN_GENERAL_OFFICE_ACRONYM_INVALID: 'Usa hasta 16 letras y números, empezando por una letra.',
           ADMIN_GENERAL_OFFICE_DIRECTOR_REQUIRED: 'Selecciona un Director responsable antes de guardar.',
           ADMIN_GENERAL_DIRECTOR_INVALID: 'La cuenta seleccionada no está activa o no es elegible para Dirección.',
           ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED: 'La cuenta ya tiene una designación o pertenencia incompatible en otra oficina.',
@@ -385,7 +385,7 @@ export function AdminGeneralPage({ session, onLogout }) {
                   <input required maxLength={160} value={officeDraft.nombreOficina} onChange={event => setOfficeDraft(value => ({ ...value, nombreOficina: event.target.value }))} />
                 </label>
                 <label className="form-field"><span>Sigla</span>
-                  <input required readOnly={Boolean(editingOffice)} maxLength={16} pattern={'[A-Za-z0-9_\\-]+'} value={officeDraft.siglaOficina} onChange={event => setOfficeDraft(value => ({ ...value, siglaOficina: event.target.value.toUpperCase() }))} />
+                  <input required readOnly={Boolean(editingOffice)} maxLength={16} pattern="[A-Za-z][A-Za-z0-9]{0,15}" value={officeDraft.siglaOficina} onChange={event => setOfficeDraft(value => ({ ...value, siglaOficina: event.target.value.toUpperCase() }))} />
                 </label>
                 {!editingOffice && <div className="form-field form-field--full"><span>Director responsable *</span>
                   <div className="admin-general-page__office-toolbar">
@@ -415,11 +415,11 @@ export function AdminGeneralPage({ session, onLogout }) {
                   <input readOnly value={editingOffice ? officeDraft.grupoOficina : generatedCode && 'GROUP_GD_' + generatedCode} />
                 </label>
               </div>
-              {!editingOffice && <p className="admin-general-page__detail">La oficina permanecerá inactiva hasta completar su configuración</p>}
+              {!editingOffice && <p className="admin-general-page__detail">La oficina se activará al verificar el grupo, las carpetas y sus permisos.</p>}
               <div className="admin-general-page__office-actions"><button className="button-secondary" onClick={() => { setOfficeDraft(null); setEditingOffice(''); setDirectorCandidates([]) }} type="button">Cancelar</button><button className="button-primary" disabled={!(editingOffice ? capabilities?.capabilities?.officeEdit : capabilities?.capabilities?.officeCreate) || savingOffice || !editingOffice && !officeDraft.directorOficina} type="submit">{savingOffice ? 'Guardando…' : 'Guardar oficina'}</button></div>
             </form>}
             <AdminOfficeManagement offices={offices} directory={directory?.offices || []} csrfToken={session.csrfToken}
-              canEdit={capabilities?.capabilities?.officeEdit} canDirectorAssign={capabilities?.capabilities?.directorAssign} onEdit={office => {
+              canActivate={capabilities?.capabilities?.officeActivate} canEdit={capabilities?.capabilities?.officeEdit} canDirectorAssign={capabilities?.capabilities?.directorAssign} onEdit={office => {
                 setEditingOffice(office.id)
                 setOfficeDraft({ ...Object.fromEntries(['codigoOficina', 'siglaOficina', 'nombreOficina', 'descripcionOficina', 'grupoOficina', 'oficinaActiva'].map(key => [key, office[key] ?? ''])), operationId: crypto.randomUUID() })
               }} onMembershipSaved={async () => { await Promise.all([loadOfficeCatalog(), loadDirectory()]) }}
@@ -427,7 +427,7 @@ export function AdminGeneralPage({ session, onLogout }) {
               onCancelOfficeEdit={() => { setOfficeDraft(null); setEditingOffice(''); setError('') }} savingOffice={savingOffice}
               officeSaveError={editingOffice ? error : ''} />
           </div>}
-          {activePanel === 'usuarios' && capabilities && <AdminUsersPage csrfToken={session.csrfToken}
+          {activePanel === 'usuarios' && capabilities && <AdminUsersPage institutionalAccounts={capabilities.capabilities?.institutionalAccounts} csrfToken={session.csrfToken}
             canCreate={capabilities.capabilities?.pilotLeaseReady && capabilities.capabilities?.auditAppendAllowed}
             onAuditRefresh={loadOfficeCatalog} openCreateOnMount={openUserCreateOnMount}
             onOpenCreateHandled={() => setOpenUserCreateOnMount(false)} />}

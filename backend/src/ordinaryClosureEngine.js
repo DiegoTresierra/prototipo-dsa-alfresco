@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 import { isClosureSimulationStore } from './closureSimulationStore.js'
 import { createClosurePreflight } from './closurePreflight.js'
 import { revalidateInstitutionalIdentity } from './institutionalIdentity.js'
@@ -30,7 +31,7 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, placem
         !text(input.documentId) || !/^[A-Za-z0-9-]+$/.test(input.documentId) || !text(input.requestKey) ||
         typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 2000 ||
         !Number.isSafeInteger(input.expectedEnvelopeRevision) || input.expectedEnvelopeRevision < 0) fail('CLOSURE_INVALID_DECISION', 400)
-    if (input.scope?.type !== 'dependency' || Object.keys(input.scope).sort().join(',') !== 'dependency,type' || !['dsa', 'dti'].includes(input.scope.dependency)) fail('CLOSURE_INTEGRAL_DISABLED', 403)
+    if (input.scope?.type !== 'dependency' || Object.keys(input.scope).sort().join(',') !== 'dependency,type' || !officeKey(input.scope.dependency)) fail('CLOSURE_INTEGRAL_DISABLED', 403)
     const dependency = input.scope.dependency
     return store.withDocument(input.documentId, async () => {
       const readCurrent = reconcile && typeof store.readForReconciliation === 'function'

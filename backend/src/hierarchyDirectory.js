@@ -15,11 +15,10 @@ function groupIds(mapping = {}) {
 export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetch } = {}) {
   const service = createHierarchyServiceClient(settings, fetchImpl)
   const mappings = settings?.groupMappings || { dependencies: {}, functions: {} }
-  const dependencies = mappings.dependencies || {}
   const functions = mappings.functions || {}
 
   function assertMapping(dependency, role) {
-    if (!Object.hasOwn(dependencies, dependency) || !groupIds({ [dependency]: dependencies[dependency] }).length) {
+    if (!Object.hasOwn(mappings.dependencies, dependency) || !groupIds({ [dependency]: mappings.dependencies[dependency] }).length) {
       throw failure('HIERARCHY_DEPENDENCY_GROUP_NOT_CONFIGURED', 503)
     }
     if (!assignableRoles.has(role)) throw failure('HIERARCHY_ASSIGNMENT_ROLE_INVALID', 400)
@@ -30,7 +29,7 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
 
   async function loadMemberships() {
     const membership = new Map()
-    const allGroupIds = [...new Set([...groupIds(dependencies), ...groupIds(functions)])]
+    const allGroupIds = [...new Set([...groupIds(mappings.dependencies), ...groupIds(functions)])]
     if (!allGroupIds.length) throw failure('HIERARCHY_GROUP_MAPPINGS_REQUIRED', 503)
     for (const groupId of allGroupIds) {
       const members = await service.getInstitutionalGroupMembers(groupId)
@@ -65,7 +64,7 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
     if (person.id !== userId) throw failure('HIERARCHY_PERSON_ID_MISMATCH', 502)
     if (person.enabled !== true) throw failure('HIERARCHY_USER_DISABLED', 403)
     // Alfresco administrative capability is technical, not a functional role.
-    // Exact DSA + Especialista memberships and an enabled account remain required.
+    // Exact office + function memberships and an enabled account remain required.
     if (isServiceIdentity(settings, person.id)) throw failure('HIERARCHY_TECHNICAL_ACCOUNT_NOT_ASSIGNABLE', 403)
     const resolved = resolveRole([...userGroups], mappings, userId)
     if (resolved.authorizationStatus === 'ambiguous') throw failure('HIERARCHY_USER_MEMBERSHIP_AMBIGUOUS', 409)
@@ -113,7 +112,7 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
   }
 
   async function listDependencyCatalog() {
-    return Promise.all(Object.entries(dependencies).map(async ([code, configured]) => {
+    return Promise.all(Object.entries(mappings.dependencies).map(async ([code, configured]) => {
       const ids = Array.isArray(configured) ? configured : [configured]
       const groups = await Promise.all(ids.map((id) => service.getGroupDetails(id)))
       return { id: code, acronym: code, name: groups.map((group) => group.displayName || group.id).join(' / ') }
@@ -122,7 +121,7 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
 
   async function listDependencyMembers(dependency) {
     const code = String(dependency || '').toUpperCase()
-    const mapped = dependencies[code]
+    const mapped = mappings.dependencies[code]
     if (!mapped) throw failure('HIERARCHY_DEPENDENCY_GROUP_NOT_CONFIGURED', 503)
     const groupIdsForOffice = new Set(Array.isArray(mapped) ? mapped : [mapped])
     const memberships = await loadMemberships()
@@ -133,7 +132,7 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
       if (person.id !== id || person.enabled !== true || isServiceIdentity(settings, id)) continue
       const role = resolveRole([...(memberships.get(id) || [])], mappings, id)
       result.push({ id, displayName: person.displayName || id,
-        functionalRole: role.authorizationStatus === 'active' && role.dependency === code.toLowerCase() ? role.functionalRole : null })
+        functionalRole: role.authorizationStatus === 'active' && role.dependency === code ? role.functionalRole : null })
     }
     return result
   }

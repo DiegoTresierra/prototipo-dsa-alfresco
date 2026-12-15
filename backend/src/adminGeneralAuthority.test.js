@@ -51,7 +51,7 @@ test('administrator session is revalidated against Alfresco identity and group m
     { code: 'ADMIN_GENERAL_FORBIDDEN' })
 })
 
-test('persisted office Director is recognized dynamically across office memberships and the former Director is revoked', async () => {
+test('ambiguous office memberships cannot be overridden by a persisted Director and former directors are revoked', async () => {
   const officeContainer = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   const officeSettings = { ...settings, adminGeneral: { ...settings.adminGeneral, officesContainerNodeId: officeContainer },
     groupMappings: { dependencies: { DSA: 'GROUP_GD_DSA', DTI: 'GROUP_GD_DTI' }, functions: { direccion: 'GROUP_GD_DIRECCION' } } }
@@ -63,17 +63,17 @@ test('persisted office Director is recognized dynamically across office membersh
     if (path.endsWith(`/nodes/${officeContainer}`)) return Response.json({ entry: { id: officeContainer, name: 'Oficinas_Institucionales', nodeType: 'cm:folder', isFolder: true } })
     if (path.endsWith(`/nodes/${officeContainer}/children`)) return Response.json({ list: { entries: [
       { entry: { id: 'dsa-office', parentId: officeContainer, nodeType: 'gdo:oficina', properties: {
-        'gdo:codigoOficina': 'DSA', 'gdo:grupoOficina': 'GROUP_GD_DSA', 'gdo:directorOficina': 'legacy-dsa-director',
+        'gdo:oficinaActiva': true, 'gdo:codigoOficina': 'DSA', 'gdo:grupoOficina': 'GROUP_GD_DSA', 'gdo:directorOficina': 'legacy-dsa-director',
       } } },
       { entry: { id: 'office-node', parentId: officeContainer, nodeType: 'gdo:oficina', properties: {
-        'gdo:codigoOficina': 'TST', 'gdo:grupoOficina': 'GROUP_GD_TST', 'gdo:directorOficina': 'new-director',
+        'gdo:oficinaActiva': true, 'gdo:codigoOficina': 'TST', 'gdo:grupoOficina': 'GROUP_GD_TST', 'gdo:directorOficina': 'new-director',
       } } },
     ], pagination: { skipCount: 0, hasMoreItems: false } } })
     return Response.json({}, { status: 404 })
   }
   const role = await resolveAuthenticatedApplicationRole(officeSettings, person, groups, fetchImpl)
-  assert.equal(role.roleId, 'director-tst')
-  assert.equal(role.authorizationStatus, 'active')
+  assert.equal(role.roleId, null)
+  assert.equal(role.authorizationStatus, 'incomplete')
   const old = await resolveAuthenticatedApplicationRole(officeSettings, { ...person, id: 'old-director' }, groups, fetchImpl)
   assert.equal(old.authorizationStatus, 'incomplete')
   assert.equal(old.roleId, null)
@@ -81,5 +81,5 @@ test('persisted office Director is recognized dynamically across office membersh
     roleId: 'director-dsa', dependency: 'DSA', functionalRole: 'direccion', authorizationStatus: 'active',
   }, fetchImpl)
   assert.equal(authority.overrides, true)
-  assert.equal(authority.identity.userId, 'new-director')
+  assert.equal(authority.identity, null)
 })

@@ -43,6 +43,11 @@ test('office management renders the searchable table, detail tabs and persisted 
     const detail = renderToStaticMarkup(createElement(OfficeDetail, { office, canEdit: true }))
     for (const title of ['Información general', 'Estructura organizacional', 'Integrantes', 'Admisiones', 'Editar información', 'admin-office-detail-modal']) assert.ok(detail.includes(title))
     assert.doesNotMatch(detail, /GROUP_GD_DA|UUID|lease/i)
+    const pending = renderToStaticMarkup(createElement(OfficeDetail, {
+      office: { ...office, directorOficina: 'fixture-director', oficinaActiva: false }, canActivate: true,
+    }))
+    assert.match(pending, /Completar aprovisionamiento/)
+    assert.doesNotMatch(detail, /Completar aprovisionamiento/)
     const chart = renderToStaticMarkup(createElement(OfficeStructure, { office: { directorOficina: 'fixture-director', directorDisplayName: 'Directora de prueba' },
       members: [{ id: 'fixture-head', name: 'Jefatura de prueba' }, { id: 'unassigned', name: 'Sin asignación' }], structure: {
         directors: [{ id: 'fixture-director', displayName: 'Directora de prueba' }], units: [{ id: 'unit', name: 'Unidad de prueba', code: 'U-01' }],

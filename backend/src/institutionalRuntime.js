@@ -143,7 +143,7 @@ function hasInstitutionalInboxScope(environment) {
       environment.ALFRESCO_OFFICE_INBOX_NODE_IDS_JSON || '{}'
     )
 
-    return ['DTI', 'DSA'].some(dependency =>
+    return Object.keys(offices).some(dependency =>
       Object.entries(offices[dependency] || {}).some(
         ([name, id]) =>
           name !== 'cerrados' &&
@@ -178,7 +178,7 @@ export function institutionalWriterReady(environment) {
     : null
 
   return (
-    environment.DOCUMENT_WRITE_PROFILE === 'institutional' &&
+    ['institutional', continuousEmissionProfile].includes(environment.DOCUMENT_WRITE_PROFILE) &&
     environment.DISPATCH_PILOT_ENVIRONMENT === 'institutional' &&
     environment.DOCUMENT_INSTITUTIONAL_WRITES_ENABLED === 'true' &&
     environment.DOCUMENT_INSTITUTIONAL_WRITER_ACK ===
@@ -190,7 +190,7 @@ export function institutionalWriterReady(environment) {
     !environment.DOCUMENT_WRITE_TRIAL_SCOPE_JSON &&
     hasInstitutionalInboxScope(environment) &&
     target !== null &&
-    dev !== null &&
+    (dev !== null || (environment.DOCUMENT_WRITE_PROFILE === continuousEmissionProfile && !environment.DISPATCH_PILOT_ALFRESCO_TARGET)) &&
     target === expected &&
     target !== dev &&
     target !== preprod
@@ -273,7 +273,8 @@ export function buildInstitutionalRuntimeEnvironment(
   const normalized = normalizeRuntimeLeasePaths(source)
   if (normalized.DOCUMENT_WRITE_PROFILE === continuousEmissionProfile) {
     const environment = { ...normalized, PORT: String(port), BIND_ADDRESS: bindAddress, ISOLATED_BACKEND_RUNTIME: 'true' }
-    return { environment, writerReady: featureWriteFlags.some(flag => environment[flag] === 'true') }
+    const approved = environment.DISPATCH_PILOT_ENVIRONMENT !== 'institutional' || institutionalWriterReady(environment)
+    return { environment, writerReady: approved && featureWriteFlags.some(flag => environment[flag] === 'true') }
   }
 
   const institutionalReady =
@@ -362,6 +363,7 @@ export function buildInstitutionalRuntimeEnvironment(
       }
     }
 
+    environment.ALFRESCO_HIERARCHY_PILOT_ENABLED = 'false'
     environment.ALFRESCO_HIERARCHY_DSA_PILOT_ENABLED =
       'false'
 
@@ -386,6 +388,7 @@ export function buildInstitutionalRuntimeEnvironment(
 
     environment.ALFRESCO_USER_INBOX_NODE_IDS_JSON = '{}'
 
+    environment.ALFRESCO_HIERARCHY_PILOT_ENABLED = 'false'
     environment.ALFRESCO_HIERARCHY_DSA_PILOT_ENABLED =
       'false'
 

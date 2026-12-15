@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
 import { assignmentIsActive } from './attentionPolicy.js'
 import { evaluateClosure } from './closureEvaluation.js'
@@ -27,7 +28,7 @@ export function hasPendingResponsibilities(input = {}) {
   const { scope = {}, hierarchy, finalHierarchy, coverage, evaluatedAt } = input
   const pending = [], missing = [], used = [], documents = [], specialists = []
   const add = (list, code, context = {}) => list.push({ code, ...context })
-  const scopeValid = text(scope.unitId) && text(scope.headUserId) && ['dsa', 'dti'].includes(scope.dependency)
+  const scopeValid = text(scope.unitId) && text(scope.headUserId) && officeKey(scope.dependency)
   if (!scopeValid) add(missing, 'RESPONSIBILITY_SCOPE_INVALID')
   if (!text(evaluatedAt) || !Number.isFinite(Date.parse(evaluatedAt))) add(missing, 'EVALUATION_TIME_INVALID')
   const sameScope = v => scopeValid && v?.unitId === scope.unitId && v.headUserId === scope.headUserId && v.dependency === scope.dependency

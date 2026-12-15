@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 import { createHash } from 'node:crypto'
 
 const fail = () => { throw Object.assign(new Error('CLOSURE_EVIDENCE_INVALID'), { status: 422 }) }
@@ -30,7 +31,7 @@ export function validateClosureEvidence(envelope) {
   }
   for (const section of Object.keys(actionFor)) for (const r of extension[section]) {
     if (!exact(r, [...common, ...fields[section]]) || ![r.id, r.documentId, r.actorUserId, r.requestKey, r.eventId].every(text) ||
-        ids.has(r.id) || r.documentId !== envelope.documentId || !['dsa', 'dti'].includes(r.dependency) ||
+        ids.has(r.id) || r.documentId !== envelope.documentId || !officeKey(r.dependency) ||
         !serverTime(r.at) || !Number.isSafeInteger(r.documentRevision) ||
         r.documentRevision < 1 || r.documentRevision > envelope.revision) fail()
     const key = JSON.stringify([r.actorUserId, r.requestKey])

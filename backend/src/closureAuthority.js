@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 import { revalidateInstitutionalIdentity } from './institutionalIdentity.js'
 import { belongsToFolder } from './dispatchPilotScope.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
@@ -8,7 +9,7 @@ const fail = (code, status = 403) => { throw Object.assign(new Error(code), { st
 export function createClosureAuthority(settings, fetchImpl = (...args) => globalThis.fetch(...args)) {
   return { async authorizeOrdinaryClosure(input) {
     const { documentId, dependency, actorUserId, authorization, envelopeRevision, action } = input
-    if (action !== 'CLOSE_INTERVENTION' || !['dsa', 'dti'].includes(dependency) || !authorization) fail('CLOSURE_AUTHORITY_NOT_VERIFIED')
+    if (action !== 'CLOSE_INTERVENTION' || !officeKey(dependency) || !authorization) fail('CLOSURE_AUTHORITY_NOT_VERIFIED')
     const session = { authorization, authorizationStatus: 'active', capabilities: ['documents:read'],
       alfresco: { id: actorUserId }, functionalRole: 'direccion', dependency }
     const identity = await revalidateInstitutionalIdentity(settings, session, fetchImpl)

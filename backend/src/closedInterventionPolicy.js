@@ -1,3 +1,4 @@
+import { officeCodes } from './officeScope.js'
 import { verifyInstitutionalWriteIntent } from './institutionalDocumentWrite.js'
 import { validateOrdinaryClosures } from './ordinaryClosureContract.js'
 import { independentClosureRepository } from './independentClosureRepository.js'
@@ -22,10 +23,9 @@ export async function assertObligationWriteAllowed(settings, documentId, envelop
   if (envelope.closureOperations?.some(o => o.executionMode === 'ALFRESCO' && o.phase !== 'COMMITTED')) {
     throw Object.assign(new Error('DOCUMENT_INTERVENTION_CLOSURE_PENDING'), { status: 409 })
   }
-  const states = await Promise.all([
-    readIndependentClosureState(settings, documentId, dependency, fetchImpl),
-    readIndependentClosureState(settings, documentId, dependency === 'dsa' ? 'dti' : 'dsa', fetchImpl),
-  ])
+  const others = officeCodes().map(code => code.toLowerCase()).filter(key => key !== dependency)
+  const states = await Promise.all([dependency, ...others].map(key =>
+    readIndependentClosureState(settings, documentId, key, fetchImpl)))
   if (states.includes('PREPARED') || states.includes('UNCERTAIN')) {
     throw Object.assign(new Error('DOCUMENT_INTERVENTION_CLOSURE_PENDING'), { status: 409 })
   }

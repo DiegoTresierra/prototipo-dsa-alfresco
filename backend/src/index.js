@@ -1,4 +1,5 @@
 import { createHierarchyResponsibilityGuard } from './hierarchyResponsibilityGuard.js'
+import { assertClosureWritesEnabled } from './alfrescoClosureStore.js'
 import { acquireHierarchyPilotLease, hierarchyPilotConfigurationReady, hierarchyOperationReady, hierarchyPilotLeaseIsHeld, hierarchyPilotPendingOperation } from './hierarchyPilot.js'
 import { createInstitutionalHierarchyProvider, readPendingHierarchyOperations } from './institutionalHierarchyProvider.js'
 import express from 'express'
@@ -63,6 +64,10 @@ import { acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adm
 import { createLeaseLifecycle } from './leaseLifecycle.js'
 import { acquireOptionalPilotLease } from './optionalPilotLease.js'
 
+import { responsibilityReaders } from './hierarchyResponsibilities.js'
+import { officeMiddleware } from './officeCatalog.js'
+import { officeContext } from './officeScope.js'
+
 const app = express()
 const trial = config.documentWriteTrial
 const leaseLifecycle = createLeaseLifecycle(error => console.error('[pilot-leases] release failed', { code: error?.code || 'LEASE_RELEASE_FAILED' }))
@@ -112,8 +117,9 @@ try { releaseHierarchyPilotLease = acquireHierarchyPilotLease(config) } catch (e
   console.warn('[hierarchy-pilot] read-only: writer lease unavailable', { code: error.causeCode || error.code || 'HIERARCHY_PILOT_LEASE_UNAVAILABLE' })
 }
 leaseLifecycle.register(releaseHierarchyPilotLease)
-const institutionalWriteReadiness = (operation, dependency = 'DSA') =>
-  hierarchyServiceConfigurationReady && hierarchyOperationReady(config, operation, dependency)
+const institutionalWriteReadiness = (operation, dependency) => hierarchyServiceConfigurationReady &&
+  (dependency ? hierarchyOperationReady(config, operation, dependency) :
+    Object.keys(config.officeInboxNodeIds).some(code => hierarchyOperationReady(config, operation, code)))
 const hierarchyUnitWritesAvailable = institutionalWriteReadiness('createUnits') && config.hierarchyService.unitWritesEnabled === true
 const hierarchyUnitEditsAvailable = institutionalWriteReadiness('editUnits') && config.hierarchyService.unitEditsEnabled === true
 const hierarchyHeadWritesAvailable = institutionalWriteReadiness('assignHeads') && config.hierarchyService.headWritesEnabled === true
@@ -121,7 +127,9 @@ const hierarchySpecialistWritesAvailable = institutionalWriteReadiness('assignSp
 const hierarchyHeadChangesAvailable = institutionalWriteReadiness('changeHeads') && config.hierarchyService.headChangesEnabled === true
 const hierarchySpecialistReassignmentsAvailable = institutionalWriteReadiness('reassignSpecialists') && config.hierarchyService.specialistReassignmentsEnabled === true
 const hierarchyAnyWritesAvailable = hierarchyUnitWritesAvailable || hierarchyUnitEditsAvailable || hierarchyHeadWritesAvailable || hierarchySpecialistWritesAvailable || hierarchyHeadChangesAvailable || hierarchySpecialistReassignmentsAvailable
+app.use(officeMiddleware(config, sessionFromRequest))
 const hierarchyDirectory = createHierarchyDirectory(config)
+config.institutionalGroupReader = hierarchyDirectory.getConfiguredGroupsForPerson
 const hierarchyReadService = createHierarchyReadService({
   repository: createHierarchyRepository(config),
   directory: hierarchyDirectory,
@@ -153,7 +161,7 @@ const hierarchySpecialistAssignmentService = createHierarchySpecialistAssignment
   auditRepository: hierarchyAuditRepository,
   writesEnabled: hierarchySpecialistWritesAvailable,
 })
-const responsibilityGuard = createHierarchyResponsibilityGuard()
+const responsibilityGuard = createHierarchyResponsibilityGuard(responsibilityReaders(config, hierarchyRepository))
 const hierarchyHeadChangeService = createHierarchyHeadChangeService({
   responsibilityCheck: responsibilityGuard.checkHead,
   repository: hierarchyRepository,
@@ -174,6 +182,20 @@ const institutionalHierarchyProvider = createInstitutionalHierarchyProvider({
 })
 // Provisional JSON can render an organigram, but can never resolve authority.
 if (config.hierarchyReadStorage === 'alfresco' && config.hierarchyService.storage === 'alfresco') config.organizationalHierarchyProvider = institutionalHierarchyProvider
+
+if (config.hierarchyReadStorage === 'alfresco' && config.hierarchyService.storage === 'alfresco') {
+  config.resolveActiveUnit = async identity => {
+    const { assignments } = await hierarchyRepository.listAssignments({ includeInactive: false })
+    const own = assignments.filter(a => a.userId === identity.userId)
+    if (own.length !== 1 || own[0].role !== identity.functionalRole ||
+        own[0].dependency.toUpperCase() !== identity.dependency ||
+        (await readPendingHierarchyOperations(hierarchyAuditRepository, identity.dependency)).length) return null
+    const unit = await hierarchyRepository.getUnit(own[0].unitId)
+    if (unit.status !== 'ACTIVA' || unit.dependency.toUpperCase() !== identity.dependency ||
+        assignments.filter(a => a.unitId === unit.id && a.role === 'jefe-unidad').length !== 1) return null
+    return unit
+  }
+}
 
 const responseTimesAlfrescoReady = responseTimesAlfrescoConfigurationReady(config)
 const responseTimesPersistenceConfigured = config.responseTimes.writesEnabled === true || Boolean(config.responseTimes.storage || config.responseTimes.username ||
@@ -345,7 +367,7 @@ function publicSession(session, issuer) {
     officialFormalizationEnabled: isolatedDraftWriteAvailable('formalize', session) && Boolean(issuer?.code),
     distributionDependencies: session.authorizationStatus === 'active' && session.functionalRole === 'direccion' &&
       session.capabilities?.includes('documents:read') && session.capabilities.includes('documents:write')
-      ? ['DTI', 'DSA'].filter(code => officeReceiptTarget(config, session.dependency, code))
+      ? Object.keys(config.officeInboxNodeIds).filter(code => officeReceiptTarget(config, session.dependency, code))
       : [],
     institutionalDocumentCode: issuer?.code || '',
     documentIssuerError: issuer?.error || '',
@@ -392,6 +414,8 @@ async function createAlfrescoSession(provider, authentication, user) {
     roleId: role.roleId,
     dependency: role.dependency,
     functionalRole: role.functionalRole,
+    unitDispatchRequired: config.groupMappings.dynamicGroups?.includes(role.dependency) ||
+      hierarchyOperationReady(config, 'createUnits', role.dependency),
     functionalIdentity: role,
     authorizationStatus: role.authorizationStatus,
     unit: null,
@@ -424,6 +448,7 @@ async function requireAdminGeneral(request, response, next) {
 }
 
 function requireAdminGeneralWrite(_request, response, next) {
+  if (listAdminGeneralInFlight().length) return response.status(409).json({ error: 'ADMIN_GENERAL_OPERATION_PENDING' })
   if (!adminGeneralWriteReady(config)) return response.status(503).json({ error: 'ADMIN_GENERAL_WRITES_NOT_READY' })
   return next()
 }
@@ -454,8 +479,20 @@ function trackAdminGeneralOperation(action) {
 }
 
 function adminGeneralServiceFor(request) {
+  let closureReady = false
+  try {
+    assertClosureWritesEnabled(config)
+    closureReady = true
+  } catch { /* Keep administration available for inspection and recovery. */ }
   return createAdminGeneralService({ settings: config, authorization: request.session.authorization,
     writesReady: adminGeneralWriteReady(config),
+    provisioningReady: Boolean(config.adminGeneral.documentRootId && continuous && pilotLeaseIsHeld(config) &&
+      config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' && hierarchyPilotLeaseIsHeld(config) &&
+      hierarchyUnitWritesAvailable && hierarchyHeadWritesAvailable && hierarchySpecialistWritesAvailable &&
+      officialEmissionService.status().enabled && config.dispatchPilot.writesEnabled && config.officialEmission.directWritesEnabled &&
+      config.dispatchPilot.attentionWritesEnabled && closureReady && config.officialEmission.draftWritesEnabled &&
+      config.dispatchPilot.proposalWritesEnabled && config.dispatchPilot.responseLinkWritesEnabled &&
+      responseTimesWritesAvailable && responseTimesPilotLeaseIsHeld(config)),
     readAssignments: async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments,
     readDispatches: async () => dispatchRepository.allRecords(request.session) })
 }
@@ -464,7 +501,8 @@ async function loadRecipientDependencyCatalog() {
   const configured = await hierarchyDirectory.listDependencyCatalog()
   if (!config.adminGeneral?.officesContainerNodeId || !config.hierarchyService?.username || !config.hierarchyService?.password) return configured
   const authorization = `Basic ${Buffer.from(`${config.hierarchyService.username}:${config.hierarchyService.password}`).toString('base64')}`
-  const persisted = await createAdminGeneralService({ settings: config, authorization }).listOffices()
+  const persisted = officeContext()?.registry ? [...officeContext().registry.values()] :
+    await createAdminGeneralService({ settings: config, authorization }).listOffices()
   const byCode = new Map(configured.map(office => [String(office.id).toUpperCase(), office]))
   for (const office of persisted) {
     const code = office.codigoOficina.toUpperCase()
@@ -500,6 +538,10 @@ async function requireSession(request, response, next) {
   if (!session) return response.status(401).json({ error: 'SESSION_REQUIRED' })
   try {
     await refreshSessionIfNeeded(session)
+    if (config.groupMappings.dynamicGroups?.includes(session.dependency) || officeContext()?.registry?.has(session.dependency)) {
+      try { request.institutionalIdentity = await revalidateInstitutionalIdentity(config, session) }
+      catch (error) { return response.status(error.status || 503).json({ error: 'INSTITUTIONAL_IDENTITY_REJECTED' }) }
+    }
     request.session = session
     return next()
   } catch {
@@ -519,7 +561,7 @@ function requireCsrf(request, response, next) {
 
 async function requireInstitutionalIdentity(request, response, next) {
   try {
-    request.institutionalIdentity = await revalidateInstitutionalIdentity(config, request.session)
+    request.institutionalIdentity ??= await revalidateInstitutionalIdentity(config, request.session)
     return next()
   } catch (error) {
     return response.status(error.status || 503).json({ error: error.message })
@@ -566,7 +608,7 @@ app.get('/api/auth/callback', async (request, response) => {
     })
     const user = await client.userinfo(tokens.access_token)
     const authentication = config.ssoAuthMode === 'bearer'
-      ? await authenticateBearer(config.alfrescoTarget, tokens.access_token)
+      ? await authenticateBearer(config.alfrescoTarget, tokens.access_token, config.institutionalGroupReader)
       : null
     if (!authentication) return response.status(503).send('Alfresco SSO integration is not configured.')
     const session = await createAlfrescoSession('keycloak-oidc', {
@@ -590,7 +632,7 @@ app.post(['/api/auth/basic', '/api/auth/login'], async (request, response) => {
   if (!username || !password) return response.status(400).json({ error: 'CREDENTIALS_REQUIRED' })
   try {
     logAuthDiagnostic('basic-authentication', 'started')
-    const authentication = await authenticateBasic(config.alfrescoTarget, username, password)
+    const authentication = await authenticateBasic(config.alfrescoTarget, username, password, config.institutionalGroupReader)
     logAuthDiagnostic('basic-authentication', 'alfresco-identity-verified')
     const session = await createAlfrescoSession('alfresco-basic', authentication, {
       id: authentication.identity.id,
@@ -762,6 +804,10 @@ function officeManagementResponse(handler) {
     finally { releaseAdminGeneralInFlight(request) }
   }
 }
+
+app.post(officeManagementPath + '/provision', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  trackAdminGeneralOperation('PROVISION_OFFICE'),
+  officeManagementResponse((service, request) => service.provisionOffice(request.params.code, request.body, request.session.alfresco.id)))
 
 app.post(officeManagementPath + '/director', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
   trackAdminGeneralOperation('ASSIGN_OFFICE_DIRECTOR'),
@@ -1024,6 +1070,12 @@ function requireDeliveryLock(request, response, next) {
     }
   })
 
+  function validUnitCode(value, dependency) {
+    if (typeof value !== 'string') return false
+    const code = value.trim().toUpperCase()
+    return /^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*$/.test(code) && !code.startsWith(dependency.toUpperCase() + '-')
+  }
+
   function requireOfficeHierarchy(request, response) {
     if (request.session.authorizationStatus !== 'active' || request.session.functionalRole !== 'direccion' ||
         !request.session.capabilities?.includes('documents:write') || !request.session.dependency) {
@@ -1061,7 +1113,7 @@ function requireDeliveryLock(request, response, next) {
           !auditContainer.allowableOperations?.includes('create')) {
         return response.status(403).json({ error: 'HIERARCHY_PILOT_CREATE_PERMISSION_REQUIRED' })
       }
-      const pending = await readPendingHierarchyOperations(hierarchyAuditRepository, 'DSA')
+      const pending = await readPendingHierarchyOperations(hierarchyAuditRepository, request.session.dependency)
       const leasePending = hierarchyPilotPendingOperation(config)
       if (leasePending && leasePending.operationId !== request.body?.operationId ||
           pending.some(item => item.operationId !== request.body?.operationId)) {
@@ -1140,7 +1192,7 @@ function requireDeliveryLock(request, response, next) {
           try {
             const [container, auditContainer, pending, unitPermissions] = await Promise.all([
               hierarchyRepository.getContainer(), hierarchyAuditRepository.getContainer(),
-              readPendingHierarchyOperations(hierarchyAuditRepository, 'DSA'),
+              readPendingHierarchyOperations(hierarchyAuditRepository, dependency),
               Promise.all(hierarchy.units.map(unit => hierarchyRepository.getUnitAllowableOperations(unit.id, dependency))),
             ])
             writeReady = container.allowableOperations?.includes('create') &&
@@ -1224,6 +1276,8 @@ function requireDeliveryLock(request, response, next) {
     }
     const actorId = request.session.alfresco?.id || request.session.user?.id || ''
     try {
+      if (config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' &&
+          !validUnitCode(request.body.code, dependency)) return response.status(400).json({ error: 'HIERARCHY_UNIT_CODE_INVALID' })
       const result = await hierarchyUnitEditService.editUnit({
         unitId: request.params.unitId,
         name: request.body.name,
@@ -1265,10 +1319,14 @@ function requireDeliveryLock(request, response, next) {
     if (!dependencyKey) return response.status(403).json({ error: 'HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE' })
     const actorId = request.session.alfresco?.id || request.session.user?.id || ''
     try {
+      if (config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' && request.body?.code &&
+          !validUnitCode(request.body.code, dependencyKey)) return response.status(400).json({ error: 'HIERARCHY_UNIT_CODE_INVALID' })
       const result = await hierarchyUnitCreationService.createUnit({
         operationId: request.body?.operationId,
         name: request.body?.name,
-        code: request.body?.code,
+        code: config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' && !request.body?.code
+          ? 'U' + crypto.createHash('sha256').update(String(request.body?.operationId)).digest('hex').slice(0, 12).toUpperCase()
+          : request.body?.code,
         description: request.body?.description,
         dependency: dependencyKey,
         actorId,
@@ -2110,7 +2168,10 @@ function isAllowedAlfrescoRequest(request) {
     }
     return true
   }
-  if (request.method === 'GET' && isGroupMembersRequest) return true
+  if (request.method === 'GET' && isGroupMembersRequest) {
+    const group = decodeURIComponent(path.split('/').at(-2))
+    return group === config.officeGroupIds?.[request.session.dependency]
+  }
   if (request.method === 'POST' && isSearchRequest) return true
   if (request.method === 'POST' && /\/nodes\/[^/]+\/children$/.test(path)) {
     const nodeId = path.match(/\/nodes\/([^/]+)\/children$/)?.[1]

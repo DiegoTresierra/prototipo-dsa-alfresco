@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 import { evidenceHash } from './closureEvidenceContract.js'
 import { closureIntentHash, closureOperationId, closureProcessId, closureSourceHash } from './ordinaryClosureContract.js'
 import { assertClosureWritesEnabled } from './alfrescoClosureStore.js'
@@ -25,7 +26,7 @@ export function createIndependentClosureEngine(settings, { records, store, prefl
     const dependency = scope?.dependency
     const actorUserId = session.alfresco?.id
     if (session.functionalRole !== 'direccion' || session.authorizationStatus !== 'active' || !actorUserId || !session.capabilities?.includes('documents:read') ||
-        scope?.type !== 'dependency' || !['dsa', 'dti'].includes(dependency) || session.dependency?.toLowerCase() !== dependency) {
+        scope?.type !== 'dependency' || !officeKey(dependency) || session.dependency?.toLowerCase() !== dependency) {
       fail('CLOSURE_DIRECTION_REQUIRED', 403)
     }
     if (typeof documentId !== 'string' || !/^[a-zA-Z0-9-]{1,250}$/.test(documentId) ||

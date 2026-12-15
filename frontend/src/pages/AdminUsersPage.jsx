@@ -13,7 +13,7 @@ const messages = {
   ADMIN_GENERAL_EMAIL_INVALID: 'Ingresa un correo electrónico válido.',
   ADMIN_GENERAL_USER_DUPLICATE: 'Existe una cuenta que coincide con el identificador o el correo verificado. Revisa el directorio.',
   ADMIN_GENERAL_USER_CREATION_PENDING: 'Ya hay un alta en curso para este identificador.',
-  ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED: 'La oficina seleccionada ya no admite incorporaciones desde el piloto.',
+  ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED: 'La oficina seleccionada ya no admite incorporaciones desde Administración.',
   ADMIN_GENERAL_ALFRESCO_ACCOUNT_REJECTED: 'Alfresco rechazó el alta. Revisa los datos y la política de contraseña del repositorio.',
   ADMIN_GENERAL_ALFRESCO_FORBIDDEN: 'La sesión no tiene permiso efectivo para crear la cuenta en Alfresco.',
   ADMIN_GENERAL_USER_OUTCOME_UNKNOWN: 'Alfresco no confirmó el resultado. Revisa el directorio o reintenta desde este formulario con los mismos datos.',
@@ -42,7 +42,7 @@ export function AdminUsersTable({ users }) {
   </table></div>
 }
 
-export function AdminUsersPage({ csrfToken, canCreate, onAuditRefresh, openCreateOnMount = false, onOpenCreateHandled }) {
+export function AdminUsersPage({ institutionalAccounts, csrfToken, canCreate, onAuditRefresh, openCreateOnMount = false, onOpenCreateHandled }) {
   const [search, setSearch] = useState('')
   const [filters, setFilters] = useState(initialFilters)
   const [pages, setPages] = useState([0])
@@ -104,7 +104,7 @@ export function AdminUsersPage({ csrfToken, canCreate, onAuditRefresh, openCreat
       <button type="button" className="button-primary" disabled={!canCreate || creating}
         onClick={() => { setNotice(''); setCreating(true) }}>Crear usuario</button>
     </div>
-    {creating && <LocalUserForm csrfToken={csrfToken} onSaved={refreshAfterCreate} onClose={() => setCreating(false)} />}
+    {creating && <LocalUserForm institutionalAccounts={institutionalAccounts} csrfToken={csrfToken} onSaved={refreshAfterCreate} onClose={() => setCreating(false)} />}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="form-message form-message--error">{error}</p>}
     <div className="admin-general-page__office-toolbar admin-general-page__search">
@@ -149,7 +149,7 @@ function PasswordField({ name, label, onChange, disabled, value }) {
   </label>
 }
 
-export function LocalUserForm({ csrfToken, onSaved, onClose }) {
+export function LocalUserForm({ institutionalAccounts, csrfToken, onSaved, onClose }) {
   const [officeList, setOfficeList] = useState([])
   const [officeWarning, setOfficeWarning] = useState('')
   const [draft, setDraft] = useState(() => ({
@@ -160,7 +160,8 @@ export function LocalUserForm({ csrfToken, onSaved, onClose }) {
   const [saving, setSaving] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
   const [error, setError] = useState('')
-  const username = draft.username.trim().toLowerCase().replace(/^piloto_/, '')
+  const username = draft.username.trim().toLowerCase()
+  const accountId = institutionalAccounts ? username : 'PILOTO_' + username.replace(/^piloto_/, '')
 
   useEffect(() => {
     const abort = new AbortController()
@@ -200,7 +201,7 @@ export function LocalUserForm({ csrfToken, onSaved, onClose }) {
         value={draft.lastName} onChange={event => update('lastName', event.target.value)} /></label>
       <label className="form-field"><span>Nombre de usuario</span><input required maxLength={56} disabled={saving || confirmed}
         autoComplete="off" value={draft.username} onChange={event => update('username', event.target.value)} />
-        <small>{username ? 'Identificador en Alfresco: PILOTO_' + username : 'Se añade el prefijo PILOTO_ al identificador.'}</small>
+        <small>{username ? 'Identificador en Alfresco: ' + accountId : 'Escribe el identificador de la cuenta local.'}</small>
       </label>
       <label className="form-field"><span>Correo electrónico</span><input type="email" required maxLength={254}
         disabled={saving || confirmed} value={draft.email} onChange={event => update('email', event.target.value)} /></label>

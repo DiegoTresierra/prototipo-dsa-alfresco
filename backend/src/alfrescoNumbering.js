@@ -1,3 +1,4 @@
+import { officeCode } from './officeScope.js'
 import { createDocumentQueue } from './documentQueue.js'
 import { numberingScope } from './numberingStore.js'
 import { assertEmissionModel, decodeEmissionMetadata } from './officialEmissionContract.js'
@@ -17,7 +18,7 @@ export function createInstitutionalEmissionReader({ folderId, get, modelProperti
       // Explicitly classified other sequences cannot consume this sequence's
       // numbers. Unknown code/cycle still needs reconciliation, never guessing.
       const knownCode = typeof code === 'string' && code.trim() && code === code.trim()
-      const directionAlias = /^(DTI|DSA)$/.test(scope.documentCode) && code === 'gd_' + scope.documentCode.toLowerCase()
+      const directionAlias = officeCode(scope.documentCode) && code === 'gd_' + scope.documentCode.toLowerCase()
       if (!scope.sequence && knownCode && code !== scope.documentCode && !directionAlias) return null
       if (knownCode && Number.isSafeInteger(cycle) && cycle > 0 && cycle !== scope.cycle) return null
       return decode(node)
@@ -26,7 +27,7 @@ export function createInstitutionalEmissionReader({ folderId, get, modelProperti
   return {
     async list(scope) {
       const records = await all(scope)
-      if (scope.sequence && records.some(record => !record.sequence && !/^(DSA|DTI)(?:-[A-Z0-9_-]+)?$/.test(record.documentCode))) {
+      if (scope.sequence && records.some(record => !record.sequence && (!officeCode(record.documentCode.split('-')[0]) || !/^[A-Z][A-Z0-9]*(?:-[A-Z0-9_-]+)?$/.test(record.documentCode)))) {
         throw failure('NUMBERING_LEGACY_CLASSIFICATION_REQUIRED')
       }
       return records.filter(record => matchesSequence(record, scope) || legacyFloorRecord(record, scope))

@@ -1,10 +1,11 @@
+import { officeCode } from './officeScope.js'
 const failure = (code, status = 403) => Object.assign(new Error(code), { code, status })
 const normalized = value => String(value || '').trim().toUpperCase()
 
 export function officeReceiptTarget(settings, sourceDependency, recipientDependency) {
   const from = normalized(sourceDependency)
   const dependency = normalized(recipientDependency)
-  if (!['DTI', 'DSA'].includes(from) || !['DTI', 'DSA'].includes(dependency) || from === dependency ||
+  if (!officeCode(from) || !officeCode(dependency) || from === dependency ||
       !settings.groupMappings?.dependencies?.[from] || !settings.groupMappings.dependencies[dependency] ||
       !settings.officeGroupIds?.[dependency]) return null
   const sourceOffice = settings.officeInboxNodeIds?.[from]

@@ -202,7 +202,9 @@ export const config = {
   hierarchyReadStorage: process.env.HIERARCHY_READ_STORAGE || 'alfresco',
     hierarchyPilot: {
       expectedContainers: [process.env.ALFRESCO_HIERARCHY_PILOT_EXPECTED_CONTAINER, process.env.ALFRESCO_HIERARCHY_PILOT_EXPECTED_AUDIT, process.env.ALFRESCO_HIERARCHY_PILOT_EXPECTED_LAB],
-      enabled: process.env.ALFRESCO_HIERARCHY_DSA_PILOT_ENABLED === 'true',
+      enabled: process.env.ALFRESCO_HIERARCHY_PILOT_DEPENDENCY?.toUpperCase() === 'REGISTERED'
+        ? process.env.ALFRESCO_HIERARCHY_PILOT_ENABLED === 'true'
+        : process.env.ALFRESCO_HIERARCHY_DSA_PILOT_ENABLED === 'true',
       dependency: process.env.ALFRESCO_HIERARCHY_PILOT_DEPENDENCY || '',
       expectedTarget: process.env.ALFRESCO_HIERARCHY_PILOT_EXPECTED_TARGET || '',
       acknowledgement: process.env.ALFRESCO_HIERARCHY_PILOT_ACKNOWLEDGEMENT || '',
@@ -228,6 +230,7 @@ export const config = {
       : process.env.ALFRESCO_DISTRIBUTION_PASSWORD || '',
   },
   adminGeneral: {
+    documentRootId: process.env.ALFRESCO_DOCUMENT_ROOT_NODE_ID || '',
     officesContainerNodeId: process.env.ALFRESCO_OFFICES_PARENT_ID || '',
     auditContainerNodeId: process.env.ALFRESCO_ADMIN_AUDIT_PARENT_ID || '',
     pilotUserId: process.env.ADMIN_GENERAL_PILOT_USER_ID || '',

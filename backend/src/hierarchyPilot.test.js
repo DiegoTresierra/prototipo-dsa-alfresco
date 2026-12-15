@@ -45,6 +45,21 @@ test('hierarchy pilot requires explicit exact target, DSA and production contain
   }
 })
 
+test('registered hierarchy scope requires both verified office and lease', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'registered-offices-'))
+  const settings = fixture(path.join(directory, 'pilot.lock'))
+  settings.hierarchyPilot.dependency = 'REGISTERED'
+  settings.officeInboxNodeIds = { DSA: {}, DTI: {}, TST: {} }
+  assert.equal(hierarchyOperationReady(settings, 'createUnits', 'TST'), false)
+  const release = acquireHierarchyPilotLease(settings)
+  t.after(() => { release(); fs.rmSync(directory, { recursive: true, force: true }) })
+  for (const code of ['dsa', 'DTI', 'TST']) {
+    assert.equal(hierarchyOperationReady(settings, 'assignHeads', code), true)
+    assert.equal(hierarchyOperationReady(settings, 'assignSpecialists', code), true)
+  }
+  assert.equal(hierarchyOperationReady(settings, 'createUnits', 'OUTSIDE'), false)
+})
+
 test('hierarchy pilot lease allows one local writer and fails closed when ownership changes', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hierarchy-pilot-test-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))

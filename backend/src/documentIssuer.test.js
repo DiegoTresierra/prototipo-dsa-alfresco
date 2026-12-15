@@ -1,3 +1,4 @@
+import { withOfficeScope } from './officeScope.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { resolveDocumentIssuer } from './documentIssuer.js'
@@ -111,4 +112,27 @@ test('authorized head and specialist resolve the same organizational issuer', as
     assert.equal(issuer.unitId, unitId)
     await assert.rejects(resolveDocumentIssuer(settings, { ...identity, functionalRole: role, person: { id: 'unapproved' } }, get, { organizational: true }), /CONFIGURATION_REQUIRED/)
   }
+})
+
+test('a registered office derives the shared unit series without a configured user or unit', async () => {
+  await withOfficeScope({ officeInboxNodeIds: { TST: {} } }, async () => {
+    const roles = ['jefe-unidad', 'especialista']
+    const entries = roles.map(role => ({ entry: { nodeType: 'gdo:asignacion', properties: {
+      'gdo:estadoAsignacion': 'ACTIVA', 'gdo:idUsuario': role, 'gdo:idUnidad': unitId,
+      'gdo:rolAsignacion': role, 'gdo:dependenciaAsignacion': 'TST',
+    } } }))
+    const get = async path => path.includes('/children') ? { list: { entries,
+      pagination: { count: 2, totalItems: 2, skipCount: 0, hasMoreItems: false } } } :
+      { entry: { id: unitId, nodeType: 'gdo:unidad', properties: { 'gdo:estadoUnidad': 'ACTIVA',
+        'gdo:codigoUnidad': 'AREA', 'gdo:codigoDependencia': 'TST' } } }
+    for (const role of roles) {
+      const actor = { dependency: 'TST', functionalRole: role, person: { id: role } }
+      const settings = { resolveActiveUnit: async () => ({ id: unitId }) }
+      const issuer = await resolveDocumentIssuer(settings, actor, get)
+      assert.equal(issuer.code, 'gd_tst_u_AREA')
+      assert.equal(issuer.legacyCode, 'TST-AREA')
+      assert.equal(issuer.unitId, unitId)
+      await assert.rejects(resolveDocumentIssuer(settings, { ...actor, person: { id: 'outside' } }, get), /MEMBERSHIP/)
+    }
+  })
 })

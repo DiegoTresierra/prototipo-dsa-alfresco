@@ -1,3 +1,4 @@
+import { officeContext } from './officeScope.js'
 import { Buffer } from 'node:buffer'
 import { readClassicInstitutionalGroup } from './dispatchDirectory.js'
 import { resolveRole } from './roleResolver.js'
@@ -68,6 +69,24 @@ export async function resolveAuthenticatedApplicationRole(settings, person, grou
  * group-based roles remain the fallback while those records have no director field.
  */
 export async function resolvePersistedOfficeDirector(settings, person, groups, mappedRole, fetchImpl = globalThis.fetch) {
+  const catalog = officeContext()
+  if (catalog && settings.adminGeneral?.documentRootId) {
+    const memberships = [...catalog.registry.values()].filter(o => groups.includes(o.grupoOficina))
+    const code = mappedRole?.dependency
+    const record = catalog.registry.get(code)
+    const denied = { overrides: true, identity: null }
+    if (person?.enabled !== true || memberships.length > 1 ||
+        memberships.some(o => o !== record || !o.oficinaActiva) ||
+        code && !catalog.officeInboxNodeIds[code]) return denied
+    if (mappedRole.authorizationStatus !== 'active') return { overrides: false, identity: null }
+    if (mappedRole.functionalRole === 'direccion' && record?.directorOficina && record.directorOficina !== person.id) return denied
+    if (mappedRole.functionalRole !== 'direccion' && catalog.dynamicGroups.includes(code)) {
+      const unit = await settings.resolveActiveUnit?.(mappedRole)
+      if (!unit) return denied
+      return { overrides: true, identity: { ...mappedRole, unit } }
+    }
+    return { overrides: false, identity: null }
+  }
   const groupSet = new Set(Array.isArray(groups) ? groups : [])
   const directionGroups = [settings.groupMappings?.functions?.direccion].flat().filter(Boolean)
   const hasDirectionGroup = directionGroups.some(group => groupSet.has(group))
@@ -109,8 +128,11 @@ export async function resolvePersistedOfficeDirector(settings, person, groups, m
     code: String(entry.properties?.['gdo:codigoOficina'] || '').toUpperCase(),
     groupId: entry.properties?.['gdo:grupoOficina'],
     directorId: entry.properties?.['gdo:directorOficina'] || '',
+    active: entry.properties?.['gdo:oficinaActiva'] === true,
   })).filter(office => office.code && typeof office.groupId === 'string')
   const currentOffices = records.filter(office => groupSet.has(office.groupId))
+  if (currentOffices.length > 1 || currentOffices.some(office => !office.active) ||
+      mappedRole?.authorizationStatus === 'ambiguous') return { overrides: true, identity: null }
   const authoritative = currentOffices.filter(office => office.directorId === person?.id)
   if (authoritative.length > 1) return { overrides: true, identity: null }
   if (!authoritative.length) {
@@ -118,7 +140,7 @@ export async function resolvePersistedOfficeDirector(settings, person, groups, m
     if (mappedRole?.functionalRole === 'direccion' && mappedOffice?.directorId) return { overrides: true, identity: null }
     return { overrides: false, identity: null }
   }
-  if (!hasDirectionGroup) return { overrides: true, identity: null }
+  if (!hasDirectionGroup || mappedRole?.dependency !== authoritative[0].code || person?.enabled !== true) return { overrides: true, identity: null }
   const office = authoritative[0]
   const identity = { userId: person.id, dependency: office.code, functionalRole: 'direccion',
     authorizationStatus: 'active', status: 'active', roleId: `director-${office.code.toLowerCase()}`, groups }

@@ -1,3 +1,4 @@
+import { officeCode } from './officeScope.js'
 const fail = code => { throw Object.assign(new Error(code), { status: 503 }) }
 const code = value => typeof value === 'string' && /^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*$/.test(value)
 
@@ -59,12 +60,12 @@ async function personInitials(get, personId, actor) {
 }
 
 export async function resolveDocumentIssuer(settings, identity, get, options = {}) {
-  const hasOrganizationalAssignments = settings.documentIssuerAssignments != null
+  const hasOrganizationalAssignments = settings.documentIssuerAssignments != null || Boolean(settings.resolveActiveUnit)
   if (options.organizational === true || options.organizational !== false && hasOrganizationalAssignments && identity?.functionalRole !== 'direccion') {
     return resolveOrganizationalIssuer(settings, identity, get)
   }
   const dependency = String(identity?.dependency || '').toUpperCase()
-  if (!['DTI', 'DSA'].includes(dependency)) fail('DOCUMENT_ISSUER_ROLE_NOT_ALLOWED')
+  if (!officeCode(dependency)) fail('DOCUMENT_ISSUER_ROLE_NOT_ALLOWED')
   if (identity.functionalRole === 'direccion') return { code: dependency, dependency, unitId: null }
   if (!['jefe-unidad', 'especialista'].includes(identity.functionalRole)) fail('DOCUMENT_ISSUER_ROLE_NOT_ALLOWED')
   if (typeof get !== 'function' || typeof identity.person?.id !== 'string' || !Array.isArray(identity.groups)) {
@@ -114,15 +115,20 @@ export async function resolveDocumentIssuer(settings, identity, get, options = {
 async function resolveOrganizationalIssuer(settings, identity, get) {
   const dependency = String(identity?.dependency || '').toUpperCase()
   const personId = identity?.person?.id
-  if (!['DTI', 'DSA'].includes(dependency) || !['jefe-unidad', 'especialista'].includes(identity?.functionalRole) ||
+  if (!officeCode(dependency) || !['jefe-unidad', 'especialista'].includes(identity?.functionalRole) ||
       typeof personId !== 'string' || typeof get !== 'function') fail('DOCUMENT_ISSUER_DIRECTORY_REQUIRED')
-  const configured = settings.documentIssuerAssignments?.[personId]
+  const explicit = settings.documentIssuerAssignments?.[personId]
+  const unitAssignment = identity.unit || await settings.resolveActiveUnit?.(identity)
+  if (settings.resolveActiveUnit && (!unitAssignment || explicit && explicit.unitId !== unitAssignment.id)) {
+    fail('DOCUMENT_ISSUER_MEMBERSHIP_NOT_VERIFIED')
+  }
+  const configured = explicit || (unitAssignment && { unitId: unitAssignment.id })
   if (!configured?.unitId || !/^[a-f0-9-]{36}$/i.test(configured.unitId)) fail('DOCUMENT_ISSUER_CONFIGURATION_REQUIRED')
-  if (identity.functionalRole === 'especialista' && !code(configured.signatoryCode)) fail('DOCUMENT_ISSUER_CODE_CONFLICT')
+  if (explicit && identity.functionalRole === 'especialista' && !code(configured.signatoryCode)) fail('DOCUMENT_ISSUER_CODE_CONFLICT')
   const duplicateSignatory = Object.entries(settings.documentIssuerAssignments || {}).some(([otherId, other]) =>
     otherId !== personId && other?.unitId === configured.unitId &&
     String(other.signatoryCode || '').toUpperCase() === String(configured.signatoryCode || '').toUpperCase())
-  if (duplicateSignatory) fail('DOCUMENT_ISSUER_CODE_CONFLICT')
+  if (explicit && duplicateSignatory) fail('DOCUMENT_ISSUER_CODE_CONFLICT')
   const unit = (await get(`/nodes/${encodeURIComponent(configured.unitId)}?include=properties`))?.entry
   const properties = unit?.properties || {}
   const unitCode = String(properties['gdo:codigoUnidad'] || '').trim().toUpperCase()
@@ -158,6 +164,8 @@ async function resolveOrganizationalIssuer(settings, identity, get) {
   const suffix = unitCode.startsWith(`${dependency}-`) ? unitCode.slice(dependency.length + 1) : unitCode
   if (!code(suffix)) fail('DOCUMENT_ISSUER_CODE_CONFLICT')
   const baseCode = `${dependency}-${suffix}`
+  if (!explicit) return { code: 'gd_' + dependency.toLowerCase() + '_u_' + suffix,
+    legacyCode: baseCode, dependency, unitId: unit.id, unitCode: suffix }
   const expectedLegacyCode = identity.functionalRole === 'especialista'
     ? `${baseCode}-${String(configured.signatoryCode || '').toUpperCase()}` : baseCode
   if (configured.documentCode !== expectedLegacyCode || identity.functionalRole === 'especialista' && !code(configured.signatoryCode)) {
@@ -170,7 +178,7 @@ async function resolveOrganizationalIssuer(settings, identity, get) {
 export async function resolveDocumentIssuerWithService(settings, identity, fetchImpl = globalThis.fetch) {
   if (identity?.functionalRole === 'direccion') return resolveDocumentIssuer(settings, identity, async () => null)
   // Organizational assignments live in GDO, whose reader has independent ACLs.
-  const service = settings.documentIssuerAssignments != null ? settings.hierarchyService : settings.distributionService
+  const service = settings.documentIssuerAssignments != null || settings.resolveActiveUnit ? settings.hierarchyService : settings.distributionService
   if (!service?.username || !service.password) fail('DOCUMENT_ISSUER_DIRECTORY_REQUIRED')
   const authorization = `Basic ${Buffer.from(`${service.username}:${service.password}`).toString('base64')}`
   const get = async path => {

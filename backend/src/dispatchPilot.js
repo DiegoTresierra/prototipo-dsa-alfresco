@@ -1,3 +1,4 @@
+import { institutionalAcknowledgements, institutionalMode, institutionalTargetApproved } from './institutionalPolicy.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { continuousEmissionProfile, isBoundedWriteProfile } from './documentWriteAcceptance.js'
@@ -14,7 +15,7 @@ export function closureSettingsForLease(settings, leaseHeld) {
 export const pilotAcknowledgements = {
   dev: 'single-instance-exclusive-writer-dev-institutional-documents',
   preprod: 'single-instance-exclusive-writer-preprod-institutional-documents',
-  institutional: 'exclusive-writer-institutional-documents',
+  institutional: institutionalAcknowledgements.documents,
 }
 
 export function validatePilotEnvironment(settings, operation = 'dispatch') {
@@ -33,12 +34,16 @@ export function validatePilotEnvironment(settings, operation = 'dispatch') {
     formalize: [settings.officialEmission?.writesEnabled, 'OFFICIAL_EMISSION_WRITES_DISABLED'],
   }[operation] || []
   if (enabled !== true) fail(disabledCode || 'DOCUMENT_WRITE_OPERATION_UNKNOWN')
-  const institutionalFolders = Object.fromEntries(['DTI', 'DSA'].map(dependency => [dependency,
+  const institutionalFolders = Object.fromEntries(Object.keys(settings.officeInboxNodeIds || {}).map(dependency => [dependency,
     Object.entries(settings.officeInboxNodeIds?.[dependency] || {}).filter(([name, id]) => name !== 'cerrados' && typeof id === 'string' && id.trim()).map(([, id]) => id),
   ]).filter(([, folders]) => folders.length))
   if (pilot.writeProfile === continuousEmissionProfile) {
+    if (institutionalMode(settings) && !institutionalTargetApproved(settings)) fail('DOCUMENT_INSTITUTIONAL_WRITER_NOT_READY')
     const emissionOperation = ['emit', 'formalize'].includes(operation)
     const emission = settings.officialEmission || {}
+    if (institutionalMode(settings) && emissionOperation && emission.acknowledgement !== institutionalAcknowledgements.emission) {
+      fail('OFFICIAL_ENVIRONMENT_CONFIRMATION_REQUIRED')
+    }
     const expected = pilot.environments?.[pilot.environment]?.expectedTarget
     const scope = settings.documentWriteAcceptance
     if (!['dev', 'preprod', 'institutional'].includes(pilot.environment) ||
@@ -53,7 +58,7 @@ export function validatePilotEnvironment(settings, operation = 'dispatch') {
     try {
       target = new URL(expected)
       if (target.protocol !== 'https:' || target.origin !== expected ||
-          (pilot.environment !== 'dev' && !pilot.environments.dev?.expectedTarget) ||
+          (pilot.environment === 'preprod' && !pilot.environments.dev?.expectedTarget) ||
           Object.entries(pilot.environments).some(([name, profile]) => name !== pilot.environment &&
             profile.expectedTarget && new URL(profile.expectedTarget).origin === target.origin)) fail('OFFICIAL_CONTINUOUS_TARGET_INVALID')
     } catch { fail('OFFICIAL_CONTINUOUS_TARGET_INVALID') }

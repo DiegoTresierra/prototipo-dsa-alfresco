@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 import { createHash } from 'node:crypto'
 
 export const reviewStates = ['BORRADOR', 'EN_REVISION_JEFATURA', 'OBSERVADA', 'EN_REVISION_DIRECCION', 'APROBADA', 'EMITIDA']
@@ -41,7 +42,7 @@ export function assertReviewResponseLink(envelope, responseDocumentId) {
 export function applyReviewEvent(process, event, authority = {}) {
   if (!exact(event, ['id', 'requestKey', 'action', 'actorUserId', 'actorRole', 'dependency', 'at', 'expectedRevision', 'snapshot', 'reason', 'emissionDocumentId', ...(event?.review === undefined ? [] : ['review']), ...(event?.emission === undefined ? [] : ['emission'])]) ||
       ![event.id, event.requestKey, event.actorUserId].every(text) || !roles.includes(event.actorRole) ||
-      !['dti', 'dsa'].includes(event.dependency) || !time(event.at) || !Number.isSafeInteger(event.expectedRevision) ||
+      !officeKey(event.dependency) || !time(event.at) || !Number.isSafeInteger(event.expectedRevision) ||
       typeof event.reason !== 'string' || event.reason.length > 4000) fail('REVIEW_INVALID_EVENT', 422)
   const previous = process.events.find((e) => e.actorUserId === event.actorUserId && e.requestKey === event.requestKey)
   if (previous) {
@@ -115,7 +116,7 @@ export function validateReviewProcesses(processes, documentId, assignments) {
   for (const p of processes) {
     if (!exact(p, ['schemaVersion', 'id', 'originalDocumentId', 'proposalDocumentId', 'authorUserId', 'authorRole', 'dependency', 'assignmentId', 'revision', 'state', 'snapshot', 'events', 'approval', 'emissionDocumentId']) ||
         p.schemaVersion !== 1 || ![p.id, p.proposalDocumentId, p.authorUserId].every(text) || p.proposalDocumentId === documentId ||
-        p.originalDocumentId !== documentId || !roles.includes(p.authorRole) || !['dti', 'dsa'].includes(p.dependency) ||
+        p.originalDocumentId !== documentId || !roles.includes(p.authorRole) || !officeKey(p.dependency) ||
         !Number.isSafeInteger(p.revision) || p.revision < 1 || !reviewStates.includes(p.state) || !Array.isArray(p.events) || !p.events.length ||
         ids.has(p.id) || nodes.has(p.proposalDocumentId)) fail('REVIEW_INVALID_PROCESS', 422)
     if (p.assignmentId !== null) {

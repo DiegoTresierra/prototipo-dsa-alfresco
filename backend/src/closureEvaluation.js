@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 const fail = () => { throw Object.assign(new Error('CLOSURE_INVALID_INPUT'), { status: 400 }) }
 // Functional design only. These flags are not configurable through an HTTP payload.
 export const closurePolicy = Object.freeze({ version: 1, institutionalApproval: 'PENDING',
@@ -12,7 +13,7 @@ const bound = (v, envelope, dependency) => v?.schemaVersion === 1 && v.documentI
   v.envelopeRevision === envelope.revision && v.dependency === dependency
 export function validateClosureScope(scope) {
   if (!scope || !['dependency', 'document'].includes(scope.type) ||
-      (scope.type === 'dependency' ? Object.keys(scope).sort().join(',') !== 'dependency,type' || !['dsa', 'dti'].includes(scope.dependency)
+      (scope.type === 'dependency' ? Object.keys(scope).sort().join(',') !== 'dependency,type' || !officeKey(scope.dependency)
         : Object.keys(scope).join(',') !== 'type')) fail()
   return { ...scope }
 }
@@ -28,7 +29,7 @@ export function evaluateClosure({ envelope, scope, evidence = {}, evaluatedAt })
   const policies = new Set(['INSTITUTIONAL_APPROVAL_PENDING', 'CLOSURE_COMPETENCE_PENDING', 'ARCHIVE_POLICY_PENDING', 'EXCEPTIONAL_REOPENING_POLICY_PENDING'])
   if (scope.type === 'document') reasons.add('INTEGRAL_CLOSURE_DISABLED')
   const all = envelope.dispatches.flatMap(d => d.recipients)
-  if (all.some(a => !['dsa', 'dti'].includes(a.dependency))) reasons.add('ASSIGNMENT_DEPENDENCY_UNKNOWN')
+  if (all.some(a => !officeKey(a.dependency))) reasons.add('ASSIGNMENT_DEPENDENCY_UNKNOWN')
   const assignments = all.filter(a => scope.type === 'document' || a.dependency === scope.dependency)
   const summary = { total: assignments.length, exigible: 0, attended: 0, pending: 0, cancelled: 0, validCancelled: 0, unverifiedCancelled: 0 }
   for (const a of assignments) {

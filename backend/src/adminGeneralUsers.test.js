@@ -1,3 +1,4 @@
+import { institutionalAcknowledgements as ack } from './institutionalPolicy.js'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
@@ -21,7 +22,7 @@ const models = {
   gdo_eventoAdministrativo: ['accionAdministrativa', 'usuarioResponsable', 'oficinaAfectada', 'usuarioAfectado', 'fechaOperacion',
     'valorAnterior', 'valorNuevo', 'resultadoOperacion', 'detalleOperacion'],
 }
-function fixture({ writesReady = true, loseCreateResponse = false, failMembership = false } = {}) {
+function fixture({ institutional = false, writesReady = true, loseCreateResponse = false, failMembership = false } = {}) {
   const audit = [{ id: 'group-audit-fixture', parentId: auditId, nodeType: 'gdo:eventoAdministrativo', properties: {
     'gdo:accionAdministrativa': 'CREAR_OFICINA:GRUPO_CREADO', 'gdo:oficinaAfectada': 'FIX', 'gdo:usuarioResponsable': actor,
     'gdo:resultadoOperacion': 'GRUPO_CREADO', 'gdo:valorNuevo': JSON.stringify({ codigoOficina: 'FIX', grupoOficina: groupId }),
@@ -76,8 +77,12 @@ function fixture({ writesReady = true, loseCreateResponse = false, failMembershi
     }
     throw new Error('Unexpected mock request ' + options.method + ' ' + path)
   }
+  const expectedTarget = institutional ? 'https://institution.invalid' : 'https://alfresco-dev.uandina.edu.pe'
   const service = createAdminGeneralService({ writesReady, fetchImpl, authorization: 'Basic mock-session',
-    settings: { alfrescoTarget: 'https://alfresco-dev.uandina.edu.pe', adminGeneral: { pilotUserId: actor,
+    settings: { alfrescoTarget: expectedTarget, dispatchPersistence: 'alfresco',
+      dispatchPilot: institutional ? { environment: 'institutional', writeProfile: 'continuous-emission',
+        externalWritersFenced: true, environments: { institutional: { enabled: true, expectedTarget, acknowledgement: ack.documents } } } : {},
+      adminGeneral: { expectedTarget, pilotUserId: actor,
       officesContainerNodeId: officesId, auditContainerNodeId: auditId } } })
   return { service, audit, people, members, posts: () => posts }
 }
@@ -127,4 +132,11 @@ test('recovers a lost Alfresco response and reuses the account when optional mem
   assert.equal(posts(), 1)
   assert.ok(audit.some(entry => entry.properties['gdo:accionAdministrativa'] === 'INCORPORAR_PARTICIPANTE:COMPLETADA'))
   assert.equal((await service.listUsers({ office: 'FIX' })).users[0].id, 'PILOTO_example')
+})
+
+test('institutional account creation preserves the login and is idempotent', async () => {
+  const { service, posts } = fixture({ institutional: true })
+  for (let i = 0; i < 2; i++) assert.equal((await service.createLocalUser(input, actor)).user.id, input.username)
+  assert.equal(posts(), 1)
+  assert.equal((await service.listUsers({ origin: 'local' })).users[0].id, input.username)
 })

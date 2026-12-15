@@ -1,3 +1,6 @@
+import { institutionalMode, institutionalTargetApproved } from './institutionalPolicy.js'
+import { distributionReader, resolveOfficeFolders, verifyOfficeDirector } from './officeResources.js'
+import { validAcronym } from './officeScope.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import { mapConcurrent } from './mapConcurrent.js'
@@ -37,7 +40,7 @@ function mapOffice(entry, parentId) {
 }
 
 export function createAdminGeneralService({ settings, authorization, fetchImpl = globalThis.fetch, writesReady = false,
-  readAssignments, readDispatches }) {
+  readAssignments, readDispatches, provisioningReady = false }) {
   const cfg = settings.adminGeneral || {}
   const officesParentId = cfg.officesContainerNodeId
   const auditParentId = cfg.auditContainerNodeId
@@ -103,11 +106,12 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
       officeContainerCreateAllowed: offices.allowableOperations?.includes('create') === true,
       auditAppendAllowed: audit.allowableOperations?.includes('create') === true,
       pilotLeaseReady: ready,
-      officeCreate: ready && offices.allowableOperations?.includes('create') === true && audit.allowableOperations?.includes('create') === true && directorRegistryReady,
+      institutionalAccounts: institutionalMode(settings),
+      officeCreate: ready && (!cfg.documentRootId || provisioningReady) && offices.allowableOperations?.includes('create') === true && audit.allowableOperations?.includes('create') === true && directorRegistryReady,
       linkExistingOffices: ready && offices.allowableOperations?.includes('create') === true && audit.allowableOperations?.includes('create') === true,
       officeEdit: ready && audit.allowableOperations?.includes('create') === true,
-      officeActivate: false,
-      membershipManage: false,
+      officeActivate: ready && provisioningReady,
+      membershipManage: ready && Boolean(cfg.documentRootId),
       directorAssign: ready && offices.allowableOperations?.includes('create') === true &&
         audit.allowableOperations?.includes('create') === true && directorRegistryReady,
       auditAppend: ready && audit.allowableOperations?.includes('create') === true,
@@ -201,7 +205,62 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     if (!response?.entry?.id || response.entry.nodeType !== AUDIT_TYPE || response.entry.parentId !== auditParentId) fail('ADMIN_GENERAL_AUDIT_OUTCOME_UNKNOWN', 502)
     return response.entry
   }
-  async function createOffice(input, actorId, { existingOfficeLink = false } = {}) {
+  async function provisionOffice(code, input, actorId) {
+    assertWritable()
+    if (!provisioningReady || !cfg.documentRootId || settings.dispatchPilot?.writeProfile !== 'continuous-emission') {
+      fail('ADMIN_GENERAL_PROVISIONING_NOT_READY', 503)
+    }
+    const office = await resolveOffice(code)
+    if (!office.id || !office.directorOficina || !validAcronym(code) || office.codigoOficina !== code ||
+        settings.legacyOfficeCodes?.includes(code) || !office.allowableOperations.includes('update') ||
+        !await managedGroup(office, await memberEntries(office))) fail('ADMIN_GENERAL_OFFICE_NOT_OPERATIONAL', 409)
+    const get = distributionReader(settings, fetchImpl)
+    get.registryGroups = (await listOffices()).map(o => o.grupoOficina)
+    await verifyOfficeDirector(settings, office, get)
+    const audit = { operationId: operationKey(input.operationId), actorId, officeCode: code,
+      action: 'ACTIVAR_OFICINA', after: JSON.stringify({ codigoOficina: code, oficinaActiva: true, id: office.id }) }
+    await appendAudit({ ...audit, phase: 'INICIADA', result: 'INICIADA' })
+    try {
+      const admin = (path, options) => request(CORE + path, options)
+      if (!office.oficinaActiva) await resolveOfficeFolders(settings, office, admin, admin)
+      const folders = await resolveOfficeFolders(settings, office, get)
+      if (Object.values(folders).some(id => settings.documentWriteAcceptance?.readOnlyDocumentIds.has(id) ||
+          Object.entries(settings.officeInboxNodeIds).some(([key, dirs]) => key !== code && Object.values(dirs).includes(id)))) {
+        fail('ADMIN_GENERAL_OFFICE_FOLDER_INVALID', 409)
+      }
+      await appendAudit({ ...audit, phase: 'RECURSOS_VERIFICADOS', result: 'RECURSOS_VERIFICADOS', detail: JSON.stringify(Object.entries(folders).sort()) })
+      const current = mapOffice(await getNode(office.id), officesParentId)
+      if (officeFields.some(key => current[key] !== office[key])) fail('ADMIN_GENERAL_OFFICE_CHANGED', 409)
+      if (!current.oficinaActiva) await request(CORE + '/nodes/' + office.id, { method: 'PUT', body: { properties: { 'gdo:oficinaActiva': true } } })
+      const verified = mapOffice((await get('/nodes/' + office.id + '?include=properties')).entry, officesParentId)
+      if (!verified.oficinaActiva || verified.directorOficina !== office.directorOficina ||
+          verified.grupoOficina !== office.grupoOficina) fail('ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN')
+      await appendAudit({ ...audit, phase: 'COMPLETADA', result: 'COMPLETADA' })
+      return verified
+    } catch (error) {
+      try { await appendAudit({ ...audit, phase: 'PARCIAL', result: 'REVISION_REQUERIDA' }) } catch { /* preserve uncertainty */ }
+      throw error
+    }
+  }
+
+  async function createOffice(input, actorId, options = {}) {
+    if (options.existingOfficeLink || !cfg.documentRootId) return registerOffice(input, actorId, options)
+    assertWritable()
+    if (!provisioningReady) fail('ADMIN_GENERAL_PROVISIONING_NOT_READY', 503)
+    const operationId = operationKey(input?.operationId)
+    const validated = validateNewOffice(input)
+    if (!validated.directorOficina) fail('ADMIN_GENERAL_OFFICE_DIRECTOR_REQUIRED', 400)
+    const existing = await listOffices()
+    if (existing.some(other => other.codigoOficina !== validated.codigoOficina &&
+        other.nombreOficina.trim().toUpperCase() === validated.nombreOficina.toUpperCase())) fail('ADMIN_GENERAL_OFFICE_DUPLICATE', 409)
+    if (!existing.some(other => other.codigoOficina === validated.codigoOficina)) {
+      await validateDirectorCandidate(validated.directorOficina, validated.codigoOficina, { creating: true, offices: existing })
+    }
+    const office = await registerOffice(input, actorId)
+    return provisionOffice(office.codigoOficina, { operationId: 'ACT_' + directorOperationKey(operationId) }, actorId)
+  }
+
+  async function registerOffice(input, actorId, { existingOfficeLink = false } = {}) {
     assertWritable()
     const office = existingOfficeLink ? validateOffice(input) : validateNewOffice(input)
     if (!existingOfficeLink && !office.directorOficina) fail('ADMIN_GENERAL_OFFICE_DIRECTOR_REQUIRED', 400)
@@ -211,7 +270,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
       await verifyConfiguredOfficeReadiness(code)
     } else {
       if (office.oficinaActiva) fail('ADMIN_GENERAL_OPERATIONAL_READINESS_REQUIRED', 409)
-      if (['DSA', 'DTI'].includes(code) || settings.officeInboxNodeIds?.[code]) fail('ADMIN_GENERAL_EXISTING_OFFICE_LINK_REQUIRED', 409)
+      if (['DSA', 'DTI'].includes(code) || (settings.legacyOfficeCodes || Object.keys(settings.officeInboxNodeIds || {})).includes(code)) fail('ADMIN_GENERAL_EXISTING_OFFICE_LINK_REQUIRED', 409)
     }
     const operationId = operationKey(input.operationId || randomUUID())
     const action = existingOfficeLink ? 'VINCULAR_OFICINA_EXISTENTE' : 'CREAR_OFICINA'
@@ -219,6 +278,14 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     const intent = { ...audit, phase: 'INICIADA', result: 'INICIADA' }
     const offices = await listOffices()
     const sameCode = offices.find(item => item.codigoOficina.toUpperCase() === code)
+    if (cfg.documentRootId && !existingOfficeLink && sameCode &&
+        officeFields.every(key => key === 'oficinaActiva' || sameCode[key] === office[key]) &&
+        await appendAudit({ ...intent, existingOnly: true })) {
+      await appendAudit({ ...audit, phase: 'COMPLETADA', result: 'COMPLETADA' })
+      await appendAudit({ operationId: directorOperationKey(operationId), phase: 'COMPLETADA', action: 'DESIGNAR_DIRECTOR',
+        officeCode: code, actorId, affectedUser: office.directorOficina, after: JSON.stringify({ officeCode: code, directorId: office.directorOficina }), result: 'COMPLETADA' })
+      return sameCode
+    }
     const sameRecord = sameCode && officeFields.every(key => sameCode[key] === office[key])
     if (existingOfficeLink && sameRecord) return sameCode
     if ((sameCode && !sameRecord) || offices.some(item => item !== sameCode &&
@@ -449,7 +516,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     const directionGroupIds = [settings.groupMappings?.functions?.direccion].flat().filter(Boolean)
     const belongsToOtherOffice = groups.some(group => officeGroupIds.has(group.id) && group.id !== targetOffice?.grupoOficina)
     const hasDirectionFunction = groups.some(group => directionGroupIds.includes(group.id))
-    if (belongsToOtherOffice && hasDirectionFunction) {
+    if (belongsToOtherOffice && (cfg.documentRootId || hasDirectionFunction)) {
       fail('ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED', 409)
     }
     const functionGroups = Object.entries(settings.groupMappings?.functions || {}).flatMap(([role, values]) =>
@@ -587,7 +654,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
         operationId, action, officeCode: String(properties['gdo:oficinaAfectada'] || ''), phases: new Set(),
         affectedUser: String(properties['gdo:usuarioAfectado'] || ''), invalid: false, expectedAfter: null,
       }
-      if (!phase || !['INICIADA', 'GRUPO_CREADO', 'MEMBRESIAS_VERIFICADAS', 'CUENTA_CREADA', 'COMPLETADA', 'RECHAZADA', 'PARCIAL', 'ALTA_NO_CONFIRMADA'].includes(phase)) operation.invalid = true
+      if (!phase || !['INICIADA', 'GRUPO_CREADO', 'RECURSOS_VERIFICADOS', 'MEMBRESIAS_VERIFICADAS', 'CUENTA_CREADA', 'COMPLETADA', 'RECHAZADA', 'PARCIAL', 'ALTA_NO_CONFIRMADA'].includes(phase)) operation.invalid = true
       operation.phases.add(phase)
       if (properties['gdo:valorNuevo']) {
         try { operation.expectedAfter = JSON.parse(properties['gdo:valorNuevo']) } catch { operation.invalid = true }
@@ -706,6 +773,11 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
   }
 
   async function managedGroup(office, entries) {
+    if (cfg.documentRootId && office.id && office.oficinaActiva &&
+        settings.legacyOfficeCodes?.includes(office.codigoOficina) && settings.officeGroupIds[office.codigoOficina] === office.grupoOficina) {
+      await verifyConfiguredOfficeReadiness(office.codigoOficina)
+      return true
+    }
     if (!office.id || ['DSA', 'DTI'].includes(office.codigoOficina.toUpperCase()) ||
         entries.some(entry => entry.memberType === 'GROUP') ||
         Object.values(settings.groupMappings?.functions || {}).flat().includes(office.grupoOficina)) return false
@@ -788,21 +860,39 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
       ...Object.values(settings.groupMappings?.dependencies || {}).flat(), ...Object.values(settings.officeGroupIds || {})])
     otherGroups.delete(office.grupoOficina)
     const groups = await personGroups(id)
+    if (cfg.documentRootId && groups.some(group => [settings.groupMappings.functions?.direccion].flat().includes(group.id)) &&
+        office.directorOficina !== id) fail('ADMIN_GENERAL_PARTICIPANT_RESPONSIBILITIES', 409)
     if (groups.some(group => otherGroups.has(group.id))) fail('ADMIN_GENERAL_PARTICIPANT_OTHER_OFFICE', 409)
+    const role = input.functionalRole
+    const target = role && settings.groupMappings?.functions?.[role]
+    if (role !== undefined && (!['jefe-unidad', 'especialista'].includes(role) ||
+        target !== (role === 'jefe-unidad' ? 'GROUP_GD_JEFE_UNIDAD' : 'GROUP_GD_ESPECIALISTA') ||
+        office.directorOficina === id || groups.some(group => group.id !== target &&
+          Object.values(settings.groupMappings.functions).flat().includes(group.id)))) fail('ADMIN_GENERAL_PARTICIPANT_RESPONSIBILITIES', 409)
+    if (role && !groups.some(group => group.id === target)) {
+      const assignments = await readAssignments?.()
+      const records = await readDispatches?.()
+      if (!Array.isArray(assignments) || !Array.isArray(records) ||
+          assignments.some(a => a.userId === id && a.status !== 'INACTIVA') ||
+          records.some(r => r.recipients?.some(a => a.userId === id && ['ASIGNADO', 'DESPACHADO'].includes(a.status)))) {
+        fail('ADMIN_GENERAL_PARTICIPANT_RESPONSIBILITIES', 409)
+      }
+    }
     const operationId = operationKey(input?.operationId)
     const audit = { operationId, action: 'INCORPORAR_PARTICIPANTE', officeCode: office.codigoOficina, actorId,
       affectedUser: id, before: JSON.stringify({ group: office.grupoOficina, member: false }),
-      after: JSON.stringify({ group: office.grupoOficina, member: true }) }
+      after: JSON.stringify({ group: office.grupoOficina, member: true, functionalRole: role }) }
     const intent = { ...audit, phase: 'INICIADA', result: 'INICIADA' }
     const alreadyMember = entries.some(entry => entry.memberType === 'PERSON' && entry.id === id)
-    if (alreadyMember && !await appendAudit({ ...intent, existingOnly: true })) fail('ADMIN_GENERAL_PARTICIPANT_DUPLICATE', 409)
+    if (alreadyMember && !role && !await appendAudit({ ...intent, existingOnly: true })) fail('ADMIN_GENERAL_PARTICIPANT_DUPLICATE', 409)
     if (!alreadyMember && groups.some(group => group.id === office.grupoOficina)) fail('ADMIN_GENERAL_PARTICIPANT_DUPLICATE', 409)
-    if (!alreadyMember) await appendAudit(intent)
+    if (!alreadyMember || role) await appendAudit(intent)
     try {
       if (!alreadyMember) await request(membershipPath(office), { method: 'POST', body: { id, memberType: 'PERSON' } })
       if (!(await memberEntries(office)).some(entry => entry.memberType === 'PERSON' && entry.id === id)) {
         fail('ADMIN_GENERAL_MEMBERSHIP_OUTCOME_UNKNOWN')
       }
+      if (role) await ensureGroupMember(target, id)
       await appendAudit({ ...audit, phase: 'COMPLETADA', result: 'COMPLETADA' })
       return personSummary(person)
     } catch (error) {
@@ -874,13 +964,14 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
           properties['gdo:resultadoOperacion'] !== 'CUENTA_CREADA') continue
       try {
         const { detail } = JSON.parse(properties['gdo:detalleOperacion'])
-        if (typeof detail === 'string' && detail.startsWith('UAC-PILOTO:')) localMarkers.set(properties['gdo:usuarioAfectado'], detail)
+        if (typeof detail === 'string' && /^UAC-(PILOTO|LOCAL):/.test(detail)) localMarkers.set(properties['gdo:usuarioAfectado'], detail)
       } catch { /* An incomplete event cannot establish origin. */ }
     }
     const params = new URLSearchParams({ skipCount: String(skip), maxItems: String(limit), orderBy: 'id ASC' })
     if (search) params.set('term', search)
     // Read a complete pilot identifier directly, including accounts not yet visible to the search index.
-    const exact = skip === 0 && /^PILOTO_[a-z0-9][a-z0-9._-]*$/.test(search) ? await getPerson(search) : null
+    const login = institutionalMode(settings) ? /^(?:PILOTO_)?[a-z0-9][a-z0-9._-]*$/ : /^PILOTO_[a-z0-9][a-z0-9._-]*$/
+    const exact = skip === 0 && login.test(search) ? await getPerson(search) : null
     const result = exact ? { entries: [{ entry: exact }], pagination: { hasMoreItems: false } }
       : (await request(CORE + (search ? '/queries/people?' : '/people?') + params))?.list
     if (!Array.isArray(result?.entries) || typeof result.pagination?.hasMoreItems !== 'boolean' ||
@@ -922,12 +1013,19 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
 
   async function createLocalUser(input, actorId) {
     assertWritable()
-    if (actorId !== cfg.pilotUserId || settings.alfrescoTarget !== 'https://alfresco-dev.uandina.edu.pe') {
+    if (actorId !== cfg.pilotUserId || (institutionalMode(settings)
+      ? !institutionalTargetApproved(settings) || cfg.expectedTarget !== settings.alfrescoTarget
+      : settings.alfrescoTarget !== 'https://alfresco-dev.uandina.edu.pe')) {
       fail('ADMIN_GENERAL_FORBIDDEN', 403)
     }
-    const alias = text(input?.username, 56, 'ADMIN_GENERAL_USERNAME_INVALID').toLowerCase().replace(/^piloto_/, '')
+    const username = text(input?.username, 56, 'ADMIN_GENERAL_USERNAME_INVALID').toLowerCase()
+    const alias = institutionalMode(settings) ? username : username.replace(/^piloto_/, '')
     if (!/^[a-z0-9][a-z0-9._-]*$/.test(alias)) fail('ADMIN_GENERAL_USERNAME_INVALID', 400)
-    const id = 'PILOTO_' + alias
+    const id = institutionalMode(settings) ? alias : 'PILOTO_' + alias
+    if (institutionalMode(settings) && (id.startsWith('piloto_') ||
+        ['admin', 'administrator', 'guest', 'system', actorId, settings.distributionService?.username,
+          settings.hierarchyService?.username, settings.responseTimes?.username, ...(settings.technicalUserIds || [])]
+          .some(value => value?.toLowerCase() === id))) fail('ADMIN_GENERAL_USERNAME_INVALID', 400)
     const email = text(input?.email, 254, 'ADMIN_GENERAL_EMAIL_INVALID').toLowerCase()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('ADMIN_GENERAL_EMAIL_INVALID', 400)
     if (pendingLocalUsers.has(id) || pendingLocalUsers.has(email)) fail('ADMIN_GENERAL_USER_CREATION_PENDING', 409)
@@ -944,7 +1042,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     const operationId = operationKey(input?.operationId)
     const officeCode = input.officeCode ? text(input.officeCode, 32, 'ADMIN_GENERAL_OFFICE_CODE_INVALID').toUpperCase() : unassignedOffice
     const identity = { id, firstName, lastName, email }
-    const marker = 'UAC-PILOTO:' + createHash('sha256').update(JSON.stringify([operationId, actorId, identity])).digest('hex')
+    const marker = (institutionalMode(settings) ? 'UAC-LOCAL:' : 'UAC-PILOTO:') + createHash('sha256').update(JSON.stringify([operationId, actorId, identity])).digest('hex')
     const audit = { operationId, action: localUserAction, officeCode, actorId, affectedUser: id, after: JSON.stringify(identity) }
     const intent = { ...audit, phase: 'INICIADA', result: 'INICIADA', detail: marker }
     let person = await getPerson(id)
@@ -1009,14 +1107,14 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     return { user: personSummary(person), result: 'COMPLETADA', office: officeCode === unassignedOffice ? null : officeCode }
   }
 
-  return { capabilities, listOffices, planExistingOfficeLinks, linkExistingOffices, createOffice, updateOffice, assignDirector,
+  return { capabilities, listOffices, planExistingOfficeLinks, linkExistingOffices, createOffice, provisionOffice, updateOffice, assignDirector,
     directorCandidates, listAudit, assessLegacyLeaseRecovery, getNode, officeMembers, participantCandidates, addParticipant,
     officeRemovalStatus, createLocalUser, listUsers, localUserOffices }
 }
 
 function validateNewOffice(input) {
   const acronym = text(input?.siglaOficina, 16, 'ADMIN_GENERAL_OFFICE_ACRONYM_INVALID')
-  if (!/^[A-Za-z0-9_-]+$/.test(acronym)) fail('ADMIN_GENERAL_OFFICE_ACRONYM_INVALID', 400)
+  if (!validAcronym(acronym.toUpperCase())) fail('ADMIN_GENERAL_OFFICE_ACRONYM_INVALID', 400)
   const siglaOficina = acronym.toUpperCase()
   return validateOffice({ ...input, siglaOficina, codigoOficina: siglaOficina, grupoOficina: 'GROUP_GD_' + siglaOficina })
 }

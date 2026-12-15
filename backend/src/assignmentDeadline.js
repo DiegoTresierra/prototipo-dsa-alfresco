@@ -1,4 +1,4 @@
-import { RESPONSE_TIME_LIMITS } from './responseTimesService.js'
+import { RESPONSE_TIME_LIMITS } from './responseTimeLimits.js'
 
 export const DEADLINE_PRIORITIES = Object.freeze({ Normal: 'NORMAL', Alta: 'ALTA', Urgente: 'URGENTE' })
 const HOUR = 60 * 60 * 1000

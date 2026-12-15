@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 const allowedPriorities = new Set(['Normal', 'Alta', 'Urgente'])
 const unitIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const hierarchyRevisionPattern = /^[0-9a-f]{64}$/
@@ -14,13 +15,13 @@ export const dispatchRecipientRoles = {
 
 export function allowedRecipientRoles(session) {
   if (session?.authorizationStatus !== 'active' || !session.capabilities?.includes('documents:write') ||
-      !['dsa', 'dti'].includes(String(session.dependency || '').toLowerCase())) return []
+      !officeKey(String(session.dependency || '').toLowerCase())) return []
   return dispatchRecipientRoles[session.functionalRole] || []
 }
 
 export function dispatchDirectoryRoles(session) {
   if (session?.authorizationStatus !== 'active' || !session.capabilities?.includes('documents:read') ||
-      !['dsa', 'dti'].includes(String(session.dependency || '').toLowerCase())) return []
+      !officeKey(String(session.dependency || '').toLowerCase())) return []
   return dispatchRecipientRoles[session.functionalRole] || []
 }
 
@@ -36,7 +37,7 @@ export function canDispatch(session) {
 
 export function requiresDispatchUnit(session, persistence, hierarchyStorage) {
   return persistence === 'alfresco' && hierarchyStorage === 'alfresco' && session?.functionalRole === 'direccion' &&
-    String(session.dependency).toLowerCase() === 'dsa'
+    (session.unitDispatchRequired === true || String(session.dependency).toLowerCase() === 'dsa')
 }
 
 export function parseDispatchRequest(input = {}, session, { requireUnit = false } = {}) {

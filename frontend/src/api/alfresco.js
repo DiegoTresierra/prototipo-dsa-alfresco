@@ -223,7 +223,7 @@ async function hierarchyRequest(url, options = {}) {
       RESPONSE_TIMES_OPERATION_PENDING: 'Hay un guardado anterior sin confirmar. Reintenta esa misma operación antes de iniciar otra.',
       RESPONSE_TIMES_OPERATION_UNCERTAIN: 'No se pudo confirmar el resultado. Reintenta el guardado con los mismos valores para verificarlo.',
       RESPONSE_TIMES_VERIFICATION_FAILED: 'Alfresco no confirmó el guardado. Reintenta la misma operación para verificar su estado.',
-      RESPONSE_TIMES_DEPENDENCY_NOT_WRITABLE: 'La edición de plazos solo está disponible para DTI y DSA.',
+      RESPONSE_TIMES_DEPENDENCY_NOT_WRITABLE: 'La edición de plazos no está autorizada para esta oficina.',
       RESPONSE_TIMES_WRITER_RECONCILIATION_REQUIRED: 'Hay una actualización de plazos pendiente de conciliación.',
       RESPONSE_TIMES_WRITE_PERMISSION_UNAVAILABLE: 'La cuenta técnica no tiene los permisos efectivos necesarios para guardar.',
       RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE: 'El bloqueo exclusivo del piloto no está disponible. No se guardaron cambios.',

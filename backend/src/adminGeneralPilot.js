@@ -1,3 +1,4 @@
+import { institutionalAcknowledgements, institutionalMode, institutionalTargetApproved } from './institutionalPolicy.js'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -14,9 +15,17 @@ export function adminGeneralPilotConfigurationReady(settings, environment = proc
     const target = new URL(settings.alfrescoTarget)
     const lease = path.resolve(pilot.leasePath || '')
     const commonRoot = path.resolve(environment.ADMIN_GENERAL_SHARED_LOCK_ROOT || '')
+    const institutional = institutionalMode(settings)
+    const allowed = institutional
+      ? institutionalTargetApproved(settings) && pilot.acknowledgement === institutionalAcknowledgements.administration &&
+        Boolean(pilot.pilotUserId && /^GROUP_[A-Za-z0-9_-]+$/.test(pilot.administratorsGroupId)) &&
+        path.isAbsolute(environment.ADMIN_GENERAL_SHARED_LOCK_ROOT || '') &&
+        ![settings.hierarchyPilot?.leasePath, settings.responseTimes?.pilotLeasePath, settings.dispatchPilot.leasePath,
+          settings.officialEmission?.leasePath].some(other => other && path.resolve(other) === lease)
+      : target.hostname === 'alfresco-dev.uandina.edu.pe' && pilot.acknowledgement === ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT
     return pilot.writesEnabled === true && pilot.expectedTarget === settings.alfrescoTarget &&
-      pilot.acknowledgement === ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT && pilot.noExternalWritersConfirmed === true &&
-      target.protocol === 'https:' && target.hostname === 'alfresco-dev.uandina.edu.pe' &&
+      allowed && pilot.noExternalWritersConfirmed === true &&
+      target.protocol === 'https:' &&
       !target.username && !target.password && !target.search && !target.hash && target.pathname === '/' &&
       uuid.test(pilot.officesContainerNodeId || '') && uuid.test(pilot.auditContainerNodeId || '') &&
       pilot.officesContainerNodeId.toLowerCase() !== pilot.auditContainerNodeId.toLowerCase() &&

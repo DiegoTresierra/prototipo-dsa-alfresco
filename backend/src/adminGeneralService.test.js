@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { installOfficeCatalog } from './officeCatalog.js'
+import { withOfficeScope } from './officeScope.js'
+import { resolveAuthenticatedApplicationRole } from './adminGeneralAuthority.js'
+import { officeReceiptTarget } from './recipientDirectory.js'
 import test from 'node:test'
 import { createAdminGeneralService, validateOffice } from './adminGeneralService.js'
 
@@ -236,7 +240,7 @@ test('office creation writes only through the injected Alfresco mock and appends
     if (childMatch && options.method === 'POST') {
       const parent = decodeURIComponent(childMatch[1])
       const body = JSON.parse(options.body)
-      const entry = { id: parent === officeContainer ? (body.name.endsWith('_NEW') ? '33333333-3333-4333-8333-333333333333' : '11111111-1111-4111-8111-111111111111') : `22222222-2222-4222-8222-${String((byParent.get(parent) || []).length + 1).padStart(12, '0')}`,
+      const entry = { id: parent === officeContainer ? (body.name.endsWith('_ALT') ? '44444444-4444-4444-8444-444444444444' : body.name.endsWith('_NEW') ? '33333333-3333-4333-8333-333333333333' : '11111111-1111-4111-8111-111111111111') : `22222222-2222-4222-8222-${String((byParent.get(parent) || []).length + 1).padStart(12, '0')}`,
         parentId: parent, name: body.name, nodeType: body.nodeType, createdAt: '2026-12-14T12:00:00.000Z', isFolder: body.nodeType === 'gdo:oficina',
         properties: body.properties, allowableOperations: ['update'] }
       nodes.set(entry.id, entry)
@@ -321,6 +325,99 @@ test('office creation writes only through the injected Alfresco mock and appends
   const membershipAudit = byParent.get(auditContainer).filter(entry => entry.properties['gdo:usuarioAfectado'] === 'fixture-person')
   assert.deepEqual(membershipAudit.map(entry => entry.properties['gdo:accionAdministrativa']),
     ['INCORPORAR_PARTICIPANTE:INICIADA', 'INCORPORAR_PARTICIPANTE:PARCIAL', 'INCORPORAR_PARTICIPANTE:COMPLETADA'])
+  // Complete a previous inactive registration, including a lost folder POST response.
+  const root = 'aaaaaaaa-1111-4111-8111-111111111111'
+  const folders = []
+  let lose = true
+  let altGroup
+  const api = async (url, options) => {
+    const { pathname, searchParams } = new URL(url)
+    if (pathname.endsWith('/groups/GROUP_GD_ALT')) return altGroup ? json({ entry: altGroup }) : json({}, 404)
+    if (pathname.endsWith('/groups') && options.method === 'POST') {
+      const group = JSON.parse(options.body)
+      assert.equal(group.id, 'GD_ALT')
+      assert.equal(altGroup, undefined)
+      altGroup = { id: 'GROUP_GD_ALT', displayName: group.displayName, zones: ['APP.DEFAULT', 'AUTH.ALF'], parentIds: [] }
+      return json({ entry: altGroup }, 201)
+    }
+    if (pathname.endsWith('/people/-me-')) return json({ entry: { id: 'reader', enabled: true, capabilities: { isAdmin: false } } })
+    const group = pathname.match(/service\/api\/groups\/(.+)\/children$/)
+    if (group) {
+      const data = (membersByGroup.get('GROUP_' + group[1]) || []).map(m => ({ authorityType: 'USER', shortName: m.id }))
+      return json({ data, paging: { totalItems: data.length, skipCount: 0 } })
+    }
+    if (pathname.endsWith('/groups/GROUP_GD_ESPECIALISTA')) return json({ entry: { id: 'GROUP_GD_ESPECIALISTA' } })
+    const match = pathname.match(/nodes\/([^/]+)(?:\/children)?$/)
+    const key = match?.[1]
+    if (key === root || folders.some(f => f.id === key)) {
+      if (options.method === 'POST') {
+        const entry = { ...JSON.parse(options.body), id: crypto.randomUUID(), parentId: key, isFolder: true,
+          permissions: { isInheritanceEnabled: true }, allowableOperations: ['update', 'create', 'updatePermissions'] }
+        folders.push(entry)
+        if (lose && entry.name === 'Emitidos') { lose = false; throw new Error('lost') }
+        return json({ entry }, 201)
+      }
+      if (options.method === 'PUT') {
+        const entry = folders.find(f => f.id === key)
+        entry.permissions = JSON.parse(options.body).permissions
+        return json({ entry })
+      }
+      const entry = folders.find(f => f.parentId === key && f.name === searchParams.get('relativePath'))
+      return entry ? json({ entry }) : json({}, 404)
+    }
+    return fetchImpl(url, options)
+  }
+  const runtime = () => ({ ...settings, adminGeneral: { ...settings.adminGeneral, documentRootId: root },
+    distributionService: { username: 'reader', password: 'fixture' },
+    groupMappings: { dependencies: { DSA: 'GROUP_GD_DSA' }, functions: { direccion: 'GROUP_GD_DIRECCION',
+      'jefe-unidad': 'GROUP_GD_JEFE_UNIDAD', especialista: 'GROUP_GD_ESPECIALISTA' } },
+    officeInboxNodeIds: { DSA: { emitidos: 'source' } }, officeGroupIds: { DSA: 'GROUP_GD_DSA' },
+    officialEmission: { draftFolders: {}, directTypes: { DSA: ['OFICIO'] } }, proposalFolderNodeIds: {},
+    dispatchPilot: { writeProfile: 'continuous-emission' },
+    documentWriteAcceptance: { folderIds: new Set(['source']), readOnlyDocumentIds: new Set(), allowedEmissionCodes: new Set(['DSA-*']) } })
+  const options = { settings: runtime(), authorization: 'Basic test', fetchImpl: api, writesReady: true, provisioningReady: true,
+    readAssignments: async () => [], readDispatches: async () => [] }
+  const admin = createAdminGeneralService(options)
+  await admin.addParticipant('NEW', { ...participant, operationId: 'op-role-specialist', functionalRole: 'especialista' }, actor)
+  assert.equal(membersByGroup.get('GROUP_GD_ESPECIALISTA')[0].id, 'fixture-person')
+  await assert.rejects(admin.addParticipant('NEW', { ...participant, functionalRole: 'jefe-unidad' }, actor), /RESPONSIBILITIES/)
+  const activate = () => admin.provisionOffice('NEW', { operationId: 'op-activate' }, actor)
+  await assert.rejects(activate(), /OFFICE_DIRECTOR_MEMBERSHIP_INVALID/)
+  membersByGroup.delete('GROUP_GD_DSA')
+  await assert.rejects(activate(), /ALFRESCO_UNAVAILABLE/)
+  assert.equal((await installOfficeCatalog(runtime(), api)()).officeInboxNodeIds.NEW, undefined)
+  assert.equal((await activate()).oficinaActiva, true)
+  assert.equal((await activate()).oficinaActiva, true)
+  assert.equal(folders.length, 7)
+  assert.equal(groupPosts, 1)
+  const restored = runtime()
+  const snapshot = installOfficeCatalog(restored, api)
+  await withOfficeScope(await snapshot(), async () => {
+    const dirs = restored.officeInboxNodeIds.NEW
+    assert.equal(officeReceiptTarget(restored, 'DSA', 'NEW').destination, dirs.porAtender)
+    assert.equal(restored.officialEmission.draftFolders.NEW, dirs.borradores)
+    assert.equal(restored.documentWriteAcceptance.allowedEmissionCodes.has('NEW-*'), true)
+    const user = { id: 'fixture-director-second', enabled: true }
+    const groups = ['GROUP_GD_NEW', 'GROUP_GD_DIRECCION']
+    assert.equal((await resolveAuthenticatedApplicationRole(restored, user, groups, api)).roleId, 'director-new')
+    assert.equal((await resolveAuthenticatedApplicationRole(restored, user, [...groups, 'GROUP_GD_DSA'], api)).roleId, null)
+    const employee = { id: 'fixture-person', enabled: true }
+    const specialist = ['GROUP_GD_NEW', 'GROUP_GD_ESPECIALISTA']
+    assert.equal((await resolveAuthenticatedApplicationRole(restored, employee, specialist, api)).roleId, null)
+    restored.resolveActiveUnit = async () => ({ id: 'unit' })
+    assert.equal((await resolveAuthenticatedApplicationRole(restored, employee, specialist, api)).roleId, 'especialista-new')
+  })
+  assert.equal(restored.officeInboxNodeIds.NEW, undefined)
+  const fresh = { operationId: 'new-auto-provision', nombreOficina: 'Otra oficina', siglaOficina: 'ALT',
+    directorOficina: 'fixture-director-alt' }
+  const active = await admin.createOffice(fresh, actor)
+  assert.equal(active.oficinaActiva, true)
+  assert.equal((await admin.createOffice(fresh, actor)).id, active.id)
+  assert.equal(folders.length, 14)
+  assert.deepEqual((await snapshot()).dynamicGroups.sort(), ['ALT', 'NEW'])
+  folders[0].permissions.locallySet.push({ authorityId: 'GROUP_EVERYONE', name: 'Consumer' })
+  assert.equal((await snapshot()).officeInboxNodeIds.NEW, undefined)
+
   membersByGroup.set('GROUP_GD_NEW', [...membersByGroup.get('GROUP_GD_NEW'), { id: 'GROUP_GD_NESTED', memberType: 'GROUP' }])
   membersByGroup.set('GROUP_GD_NESTED', [
     { id: 'fixture-person', memberType: 'PERSON' },

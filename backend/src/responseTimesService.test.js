@@ -1,3 +1,4 @@
+import { withOfficeScope } from './officeScope.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createResponseTimesService, responseTimesDefaults, responseTimesDependency, responseTimesReadAllowed, responseTimesWriteAllowed, validateResponseTimesInput } from './responseTimesService.js'
@@ -144,4 +145,24 @@ test('does not persist a no-op or a not-yet-configured default', async () => {
   const result = await service.update('dsa', 'DSA_T', { operationId: 'default-noop-01', values: validValues })
   assert.equal(result.status, 'UNCHANGED')
   assert.equal(writes, 0)
+})
+
+test('the registered office stores its own deadlines and cannot expand the catalog', async () => {
+  const records = new Map()
+  const service = createResponseTimesService({ writesEnabled: true, repository: {
+    getByDependency: async key => records.get(key), canWrite: async () => true,
+    save: async input => {
+      const record = { ...input, revision: 'revision-new' }
+      records.set(input.dependency, record)
+      return record
+    },
+  } })
+  const input = { operationId: 'office-times-001', values: changedValues }
+  await withOfficeScope({ officeInboxNodeIds: { TST: {}, DTI: {} } }, async () => {
+    await service.update('tst', 'director', input)
+    assert.deepEqual((await service.read('tst')).values, changedValues)
+    assert.equal((await service.read('dti')).isDefault, true)
+    await assert.rejects(service.update('other', 'director', input), { code: 'RESPONSE_TIMES_DEPENDENCY_NOT_WRITABLE' })
+  })
+  assert.equal(records.size, 1)
 })

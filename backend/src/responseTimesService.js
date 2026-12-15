@@ -1,7 +1,9 @@
+import { RESPONSE_TIME_LIMITS } from './responseTimeLimits.js'
+import { officeKey } from './officeScope.js'
 export const RESPONSE_TIME_PRIORITIES = Object.freeze(['NORMAL', 'ALTA', 'URGENTE'])
 export const RESPONSE_TIME_UNITS = Object.freeze(['DIAS', 'HORAS'])
-export const RESPONSE_TIME_LIMITS = Object.freeze({ DIAS: 365, HORAS: 8760 })
-export const responseTimesWritableDependency = dependency => ['dsa', 'dti'].includes(String(dependency).toLowerCase())
+export { RESPONSE_TIME_LIMITS }
+export const responseTimesWritableDependency = dependency => officeKey(String(dependency).toLowerCase())
 
 const DEFAULT_VALUES = Object.freeze([
   Object.freeze({ priority: 'NORMAL', value: 5, unit: 'DIAS' }),

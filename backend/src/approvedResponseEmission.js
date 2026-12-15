@@ -1,3 +1,4 @@
+import { officeCode } from './officeScope.js'
 import { applyReviewEvent, reviewHash, validateReviewEmission } from './responseReview.js'
 import { verifyCurrentApproval } from './responseReviewDecisions.js'
 import { officialEmissionPayloadHash, reviewedEmissionKey, officialEmissionMetadataWarnings } from './officialEmissionService.js'
@@ -40,7 +41,7 @@ export function createApprovedResponseEmission({ alfrescoAdapter, officialEmitte
       }
       if (!options || Object.keys(options).sort().join(',') !== 'documentPeriod,priority,receiptCategory,recipientDependency' ||
           typeof options.documentPeriod !== 'string' || !options.documentPeriod.trim() || options.documentPeriod.length > 40 ||
-          !['Normal', 'Alta', 'Urgente'].includes(options.priority) || !['DTI', 'DSA'].includes(options.recipientDependency) || options.recipientDependency === context.identity.dependency ||
+          !['Normal', 'Alta', 'Urgente'].includes(options.priority) || !officeCode(options.recipientDependency) || options.recipientDependency === context.identity.dependency ||
           !['por-atender', 'por-conocimiento'].includes(options.receiptCategory)) fail('REVIEW_EMISSION_POLICY_REQUIRED', 503)
       const officialKey = reviewedEmissionKey(input.documentId, p.id, p.approval.eventId)
       const payload = { requestKey: officialKey, title, description, documentType, ...options, file: source.bytes }
