@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => {
         .map(name => fileURLToPath(new URL('../backend/src/' + name, import.meta.url)))] },
       proxy: {
         '/api': {
-          target: env.VITE_BACKEND_TARGET || 'http://localhost:3000',
+          target: env.VITE_BACKEND_TARGET || 'http://127.0.0.3:3096',
           changeOrigin: true,
         },
       },

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { apiFetch } from '../api/client'
 import { fetchAllAdminGeneralUsers } from '../api/adminGeneralUsers'
@@ -23,7 +23,9 @@ const errors = {
 }
 
 const matches = (values, query) => values.some(value => String(value || '').toLocaleLowerCase('es').includes(query.trim().toLocaleLowerCase('es')))
-const directorName = office => office.directors?.length === 1 ? office.directors[0].displayName || office.directors[0].id : office.directors?.length > 1 ? 'Por determinar' : office.directorDisplayName || office.directorOficina || 'Sin Director asignado'
+const directorName = office => office.directorOficina
+  ? office.directorDisplayName || office.directors?.find(person => person.id === office.directorOficina)?.displayName || office.directorOficina
+  : 'Sin Director asignado'
 const directorBlockReason = (person, office, offices, currentId = '') => {
   if (person.id === currentId) return 'Es el Director actual'
   const assigned = offices.find(item => item.directorOficina === person.id && item.codigoOficina.toUpperCase() !== office.codigoOficina.toUpperCase())
@@ -56,7 +58,7 @@ export function OfficeTable({ rows, counts, search, onView, onDelete }) {
       <td>{office.nombreOficina}</td><td>{office.siglaOficina}</td><td>{directorName(office)}</td>
       <td>{counts[office.codigoOficina] ?? '—'}</td><td>{officeStatus(office)}</td>
       <td><div className="admin-office-actions">
-        <button type="button" className="admin-office-icon" aria-label="Ver y administrar oficina" title="Ver y administrar oficina" onClick={() => onView(office)}><Icon name="eye" /></button>
+        <button type="button" className="admin-office-icon" aria-label={'Ver y administrar ' + office.nombreOficina} title="Ver y administrar oficina" onClick={event => onView(office, event)}><Icon name="eye" /></button>
         <button type="button" className="admin-office-icon admin-office-icon--danger" aria-label="Eliminar oficina y grupo" title="Eliminar oficina y grupo" onClick={() => onDelete(office)}><Icon name="trash" /></button>
       </div></td>
     </tr>)}
@@ -64,12 +66,29 @@ export function OfficeTable({ rows, counts, search, onView, onDelete }) {
   </table></div>
 }
 
-export function AdminOfficeManagement({ offices, directory, csrfToken, canEdit, canDirectorAssign, onEdit, onMembershipSaved }) {
+function OfficeEditForm({ officeDraft, onChange, onSubmit, onCancel, saving, canEdit }) {
+  return <form className="admin-office-edit-form" onSubmit={onSubmit}>
+    <h3>Editar información de la oficina</h3>
+    <div className="admin-general-page__office-fields">
+      <label className="form-field"><span>Nombre completo</span><input required maxLength={160} value={officeDraft.nombreOficina}
+        onChange={event => onChange(value => ({ ...value, nombreOficina: event.target.value }))} /></label>
+      <label className="form-field"><span>Sigla</span><input readOnly value={officeDraft.siglaOficina} /></label>
+      <label className="form-field form-field--full"><span>Descripción y funciones</span><textarea maxLength={2000} value={officeDraft.descripcionOficina}
+        onChange={event => onChange(value => ({ ...value, descripcionOficina: event.target.value }))} /></label>
+    </div>
+    <div className="admin-general-page__office-actions"><button className="button-secondary" disabled={saving} onClick={onCancel} type="button">Cancelar</button>
+      <button className="button-primary" disabled={!canEdit || saving || !officeDraft.nombreOficina.trim()} type="submit">{saving ? 'Guardando…' : 'Guardar cambios'}</button></div>
+  </form>
+}
+
+export function AdminOfficeManagement({ offices, directory, csrfToken, canEdit, canDirectorAssign, onEdit, onMembershipSaved,
+  officeDraft, editingOffice, onOfficeDraftChange, onSaveOffice, onCancelOfficeEdit, savingOffice, officeSaveError }) {
   const [search, setSearch] = useState('')
   const [code, setCode] = useState('')
   const [counts, setCounts] = useState({})
   const [revision, setRevision] = useState(0)
   const [review, setReview] = useState(null)
+  const opener = useRef(null)
   const rows = [...offices.map(office => ({ ...office, directors: directory.find(item => item.id.toUpperCase() === office.codigoOficina.toUpperCase())?.directors })),
     ...directory.filter(item => !offices.some(office => office.codigoOficina.toUpperCase() === item.id.toUpperCase())).map(item => ({
       codigoOficina: item.id, siglaOficina: item.acronym, nombreOficina: item.name, descripcionOficina: item.description, grupoOficina: item.groupId, directors: item.directors,
@@ -88,28 +107,56 @@ export function AdminOfficeManagement({ offices, directory, csrfToken, canEdit, 
   }, [codes, revision])
 
   return <div>
-    <label className="form-field admin-general-page__search"><span>Buscar oficina por nombre o sigla</span><input type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
-    <OfficeTable rows={rows} counts={counts} search={search} onView={office => setCode(office.codigoOficina)} onDelete={office => setReview({ office })} />
-    {selected && <OfficeDetail key={code} office={selected} offices={offices} csrfToken={csrfToken} canEdit={canEdit} canDirectorAssign={canDirectorAssign} onEdit={onEdit}
-      onClose={() => setCode('')} onRemove={member => setReview({ office: selected, member })}
+    <label className="form-field admin-general-page__search admin-general-offices__search"><span className="admin-general-offices__visually-hidden">Buscar oficina por nombre o sigla</span><input aria-label="Buscar oficina por nombre o sigla" placeholder="Buscar oficina por nombre o sigla" type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
+    <OfficeTable rows={rows} counts={counts} search={search} onView={(office, event) => { opener.current = event.currentTarget; setCode(office.codigoOficina) }} onDelete={office => setReview({ office })} />
+    {selected && <OfficeDetail key={code} office={selected} offices={offices} csrfToken={csrfToken} canEdit={canEdit} canDirectorAssign={canDirectorAssign}
+      officeDraft={editingOffice === code ? officeDraft : null} editingOffice={editingOffice} onOfficeDraftChange={onOfficeDraftChange}
+      onSaveOffice={onSaveOffice} onCancelOfficeEdit={onCancelOfficeEdit} savingOffice={savingOffice} officeSaveError={officeSaveError} onEdit={onEdit}
+      onClose={() => { setCode(''); requestAnimationFrame(() => opener.current?.focus()) }} onRemove={member => setReview({ office: selected, member })}
       onSaved={async () => { setRevision(value => value + 1); await onMembershipSaved() }} />}
     {review && <RemovalReview key={review.office.codigoOficina + ':' + (review.member?.id || '')} {...review} close={() => setReview(null)} />}
   </div>
 }
 
-export function OfficeStructure({ structure }) {
-  return <section aria-label="Organigrama de la oficina">
-    <p>Dirección: {structure.directors.length ? structure.directors.map(person => person.displayName || person.id).join(', ') : 'Sin titular identificado'}</p>
-    {!structure.units.length && <p>No hay unidades configuradas para esta oficina.</p>}
-    <ul>{structure.units.map(unit => <li key={unit.id}><strong>{unit.name}</strong>
-      <ul>{structure.assignments.filter(item => item.unitId === unit.id).map(item => <li key={item.id || item.userId + ':' + assignmentRole(item)}>{roleLabel(assignmentRole(item))}: {item.displayName || item.userId}</li>)}</ul>
-    </li>)}</ul>
+export function OfficeStructure({ structure, office, members = [], membersAvailable = true }) {
+  const recipients = new Map([...(structure.recipients || []), ...(structure.directors || [])].map(person => [person.id, person.displayName || person.name || person.id]))
+  const memberNames = new Map(members.map(person => [person.id, person.name || person.id]))
+  const personName = id => memberNames.get(id) || recipients.get(id) || id
+  const directorId = office?.directorOficina || ''
+  const assigned = new Set([directorId, ...structure.assignments.map(item => item.userId)].filter(Boolean))
+  const unassigned = members.filter(person => !assigned.has(person.id))
+  const director = directorId ? office.directorDisplayName || personName(directorId) : 'Sin Director asignado'
+  return <section className="admin-office-structure" aria-label="Organigrama de la oficina">
+    <div className="admin-office-structure__direction"><span>Dirección</span><strong>{director}</strong></div>
+    {!structure.units.length && <p>No hay unidades organizacionales registradas.</p>}
+    <div className="admin-office-structure__units">{structure.units.map(unit => {
+      const assignments = structure.assignments.filter(item => item.unitId === unit.id)
+      const heads = assignments.filter(item => assignmentRole(item) === 'jefe-unidad')
+      const specialists = assignments.filter(item => assignmentRole(item) === 'especialista')
+      return <article className="admin-office-structure__unit" key={unit.id}>
+        <header><strong>{unit.name}</strong>{unit.code && <span>{unit.code}</span>}</header>
+        <div><span>Jefe de unidad</span><p>{heads.length ? heads.map(item => personName(item.userId)).join(', ') : 'Sin asignar'}</p></div>
+        <div><span>Especialistas · {specialists.length}</span>{specialists.length
+          ? <ul>{specialists.map(item => <li key={item.id || item.userId}>{personName(item.userId)}</li>)}</ul>
+          : <p>Sin asignar</p>}</div>
+      </article>
+    })}</div>
+    {membersAvailable && unassigned.length > 0 && <section className="admin-office-structure__unassigned" aria-label="Usuarios sin asignación organizacional">
+      <h3>Sin asignación organizacional</h3><ul>{unassigned.map(person => <li key={person.id}>{person.name} <span>{person.id}</span></li>)}</ul>
+    </section>}
+    {!membersAvailable && <p>La lista de integrantes no está disponible para determinar asignaciones sin unidad.</p>}
   </section>
 }
 
-export function OfficeDetail({ office, offices = [], csrfToken, canEdit, canDirectorAssign, onEdit, onClose, onRemove, onSaved }) {
+export function OfficeDetail({ office, offices = [], csrfToken, canEdit, canDirectorAssign, onEdit, onClose, onRemove, onSaved,
+  officeDraft, editingOffice, onOfficeDraftChange, onSaveOffice, onCancelOfficeEdit, savingOffice, officeSaveError }) {
   const [tab, setTab] = useState(tabs[0])
-  const [data, setData] = useState(null)
+  const [memberData, setMemberData] = useState(null)
+  const [structure, setStructure] = useState(null)
+  const [membersLoading, setMembersLoading] = useState(true)
+  const [structureLoading, setStructureLoading] = useState(true)
+  const [membersError, setMembersError] = useState('')
+  const [structureError, setStructureError] = useState('')
   const [error, setError] = useState('')
   const [memberSearch, setMemberSearch] = useState('')
   const [candidateSearch, setCandidateSearch] = useState('')
@@ -122,42 +169,58 @@ export function OfficeDetail({ office, offices = [], csrfToken, canEdit, canDire
   const [directorCandidates, setDirectorCandidates] = useState([])
   const [directorChoice, setDirectorChoice] = useState('')
   const [directorLoading, setDirectorLoading] = useState(false)
+  const dialogRef = useRef(null)
+  const closeButtonRef = useRef(null)
   const code = office.codigoOficina
 
+  const loadDetailData = useCallback(async signal => {
+    setMembersLoading(true); setStructureLoading(true); setMembersError(''); setStructureError('')
+    const [membersResult, structureResult] = await Promise.allSettled([
+      officeRequest(code, 'members', { signal }), officeRequest(code, 'structure', { signal }),
+    ])
+    if (signal?.aborted) return
+    if (membersResult.status === 'fulfilled' && Array.isArray(membersResult.value.members)) {
+      const unique = [...new Map(membersResult.value.members.map(person => [person.id, person])).values()]
+      setMemberData({ ...membersResult.value, members: unique })
+    } else {
+      setMemberData(null); setMembersError(membersResult.status === 'rejected' ? membersResult.reason.message : 'La respuesta de integrantes no está disponible.')
+    }
+    if (structureResult.status === 'fulfilled' && Array.isArray(structureResult.value.units) && Array.isArray(structureResult.value.assignments)) {
+      setStructure(structureResult.value)
+    } else {
+      setStructure(null); setStructureError(structureResult.status === 'rejected' ? structureResult.reason.message : 'La respuesta de estructura no está disponible.')
+    }
+    setMembersLoading(false); setStructureLoading(false)
+  }, [code])
+
   useEffect(() => {
-    if (tab === tabs[0]) return
+    const element = dialogRef.current
+    const previousOverflow = document.body.style.overflow
+    if (element && !element.open) element.showModal()
+    document.body.style.overflow = 'hidden'
+    closeButtonRef.current?.focus()
     const controller = new AbortController()
-    const resource = tab === tabs[1] ? 'structure' : 'members'
-    const request = resource === 'members'
-      ? Promise.all([officeRequest(code, resource, { signal: controller.signal }),
-        officeRequest(code, 'structure', { signal: controller.signal }).catch(() => null)])
-          .then(([members, structure]) => ({ ...members, structure }))
-      : officeRequest(code, resource, { signal: controller.signal })
-    request.then(result => { if (!controller.signal.aborted) setData(result) })
-      .catch(reason => { if (!controller.signal.aborted) setError(reason.message) })
-    return () => controller.abort()
-  }, [code, tab])
+    void loadDetailData(controller.signal)
+    return () => {
+      controller.abort()
+      document.body.style.overflow = previousOverflow
+      if (element?.open) element.close()
+    }
+  }, [loadDetailData])
 
   async function findCandidates(event) {
-    event.preventDefault()
-    setError('')
-    try {
-      const result = await officeRequest(code, 'candidates?' + new URLSearchParams({ search: candidateSearch.trim() }))
-      setCandidates(result.candidates)
-    } catch (reason) { setError(reason.message) }
+    event.preventDefault(); setError('')
+    try { const result = await officeRequest(code, 'candidates?' + new URLSearchParams({ search: candidateSearch.trim() })); setCandidates(result.candidates) }
+    catch (reason) { setError(reason.message) }
   }
 
   async function findDirectorCandidates(event, searchValue = directorSearch) {
     event?.preventDefault()
     const search = searchValue.trim()
     if ((search && search.length < 2) || saving || directorLoading) return
-    setError('')
-    setDirectorCandidates([])
-    setDirectorLoading(true)
-    try {
-      setDirectorCandidates(await fetchAllAdminGeneralUsers(search))
-      setDirectorChoice('')
-    } catch (reason) { setError(reason.message) }
+    setError(''); setDirectorCandidates([]); setDirectorLoading(true)
+    try { setDirectorCandidates(await fetchAllAdminGeneralUsers(search)); setDirectorChoice('') }
+    catch (reason) { setError(reason.message) }
     finally { setDirectorLoading(false) }
   }
   async function saveDirector(event) {
@@ -168,7 +231,7 @@ export function OfficeDetail({ office, offices = [], csrfToken, canEdit, canDire
       await officeRequest(code, 'director', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' },
         body: JSON.stringify({ directorOficina: directorChoice, operationId: crypto.randomUUID() }) })
       setDirectorDialog(false); setDirectorCandidates([]); setDirectorChoice('')
-      await onSaved()
+      await onSaved(); await loadDetailData()
     } catch (reason) { setError(reason.message) }
     finally { setSaving(false) }
   }
@@ -178,66 +241,108 @@ export function OfficeDetail({ office, offices = [], csrfToken, canEdit, canDire
     const intent = pending || { userId: candidate.id, operationId: crypto.randomUUID() }
     setPending(intent); setSaving(true); setError('')
     try {
-      await officeRequest(code, 'members', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' }, body: JSON.stringify(intent),
-      })
-      const members = await officeRequest(code, 'members')
-      setData(previous => ({ ...previous, ...members }))
+      await officeRequest(code, 'members', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' }, body: JSON.stringify(intent) })
       setCandidates(null); setAdding(false); setPending(null)
-      await onSaved()
+      await onSaved(); await loadDetailData()
     } catch (reason) {
-      if (['ADMIN_GENERAL_PARTICIPANT_INVALID', 'ADMIN_GENERAL_PARTICIPANT_DUPLICATE',
-        'ADMIN_GENERAL_PARTICIPANT_OTHER_OFFICE', 'ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED'].includes(reason.code)) setPending(null)
+      if (['ADMIN_GENERAL_PARTICIPANT_INVALID', 'ADMIN_GENERAL_PARTICIPANT_DUPLICATE', 'ADMIN_GENERAL_PARTICIPANT_OTHER_OFFICE', 'ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED'].includes(reason.code)) setPending(null)
       setError(reason.message)
     } finally { setSaving(false) }
   }
 
-  const fields = [
-    ['Nombre', office.nombreOficina], ['Sigla', office.siglaOficina], ['Código institucional', code],
-    ['Grupo institucional', office.grupoOficina], ['Descripción y funciones', office.descripcionOficina],
-    ['Estado', officeStatus(office)], ['Director responsable', directorName(office)],
-  ]
-  function memberRole(id) {
-    if (data.structure?.directors.some(person => person.id === id) || office.directorOficina === id) return 'Dirección'
-    const roles = data.structure?.assignments.filter(item => item.userId === id).map(item => roleLabel(assignmentRole(item))) || []
-    return [...new Set(roles)].join(', ') || '—'
+  const memberRows = memberData?.members || []
+  const directorId = office.directorOficina || ''
+  const directorCandidate = structure?.directors?.find(person => person.id === directorId)
+  const directorDisplay = office.directorDisplayName || directorCandidate?.displayName || (directorId || 'Sin Director asignado')
+  const assignmentsFor = id => structure?.assignments.filter(item => item.userId === id) || []
+  const memberRole = id => {
+    if (directorId === id) return 'Dirección'
+    if (!structure) return structureLoading ? 'Consultando…' : 'No disponible'
+    return [...new Set(assignmentsFor(id).map(item => roleLabel(assignmentRole(item))))].join(', ') || 'Sin asignar'
   }
+  const memberUnits = id => {
+    if (!structure) return structureLoading ? 'Consultando…' : 'No disponible'
+    return [...new Set(assignmentsFor(id).map(item => structure.units.find(unit => unit.id === item.unitId)?.name).filter(Boolean))].join(', ') || 'Sin unidad asignada'
+  }
+  const filteredMembers = memberRows.filter(member => matches([member.id, member.name, memberRole(member.id), memberUnits(member.id)], memberSearch))
+  const isEditing = Boolean(officeDraft && editingOffice === code)
+  const hasEditChanges = isEditing && ['nombreOficina', 'descripcionOficina'].some(key => (officeDraft[key] || '') !== (office[key] || ''))
+  function requestClose() {
+    if (saving || savingOffice) return
+    if (hasEditChanges && !window.confirm('Hay cambios sin guardar. ¿Deseas cerrar y descartarlos?')) return
+    onClose()
+  }
+  const registeredAt = office.registeredAt ? new Date(office.registeredAt) : null
+  const registeredDate = registeredAt && !Number.isNaN(registeredAt.valueOf())
+    ? new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium', timeZone: 'America/Lima' }).format(registeredAt) : null
+  const countValue = (value, loading, loadError) => loading ? 'Consultando…' : loadError ? 'No disponible' : String(value)
 
-  return <section className="admin-office-detail" aria-label={'Detalle de ' + office.nombreOficina}>
-    <div className="admin-general-page__office-toolbar"><h2>{office.nombreOficina}</h2><button type="button" className="button-secondary" onClick={onClose}>Cerrar detalle</button></div>
-    <div className="admin-office-tabs" aria-label="Secciones de la oficina">{tabs.map(item => <button type="button" className="button-secondary" key={item}
-      aria-pressed={tab === item} onClick={() => { if (tab !== item) { setData(null); setError(''); setTab(item) } }}>{item}</button>)}</div>
-    {error && <p role="alert" className="form-message form-message--error">{error}</p>}
-    {tab === tabs[0] && <><dl className="admin-office-fields">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
-      {office.id && <div className="admin-general-page__office-toolbar"><span><strong>Director responsable:</strong> {directorName(office)}</span><button type="button" className="button-secondary" disabled={!canDirectorAssign || saving} onClick={() => { setDirectorSearch(''); setDirectorCandidates([]); setDirectorChoice(''); setDirectorDialog(true); void findDirectorCandidates(null, '') }}>{office.directorOficina ? 'Cambiar Director' : 'Asignar Director'}</button></div>}
-      {office.id && <div><button type="button" className="button-secondary" disabled={!canEdit || !office.allowableOperations?.includes('update')} onClick={() => onEdit(office)}>Editar información</button></div>}</>}
-    {tab !== tabs[0] && !data && !error && <p role="status">Consultando Alfresco…</p>}
-    {tab === tabs[1] && data && <OfficeStructure structure={data} />}
-    {tab === tabs[2] && data && <>
-      <div className="admin-general-page__office-toolbar">
-        <label className="form-field"><span>Buscar integrante</span><input type="search" value={memberSearch} onChange={event => setMemberSearch(event.target.value)} /></label>
-        <button type="button" className="button-primary" disabled={!data.canAdd} onClick={() => setAdding(value => !value)}>Incorporar participante</button>
+  return <dialog ref={dialogRef} className="admin-office-detail-modal" aria-label={'Detalle de ' + office.nombreOficina}
+    onCancel={event => { event.preventDefault(); requestClose() }}>
+    <div className="admin-office-detail-modal__layout">
+      <header className="admin-office-detail-modal__header">
+        <span className="admin-office-detail-modal__icon"><Icon name="archive" size={23} /></span>
+        <div className="admin-office-detail-modal__title"><h2>{office.nombreOficina}</h2><span>{office.siglaOficina}</span></div>
+        <span className={'admin-office-detail-modal__status ' + (office.oficinaActiva ? 'is-active' : 'is-inactive')}>{officeStatus(office)}</span>
+        <button ref={closeButtonRef} className="admin-office-detail-modal__close" type="button" aria-label="Cerrar detalle de oficina" onClick={requestClose}><Icon name="close" /></button>
+      </header>
+      <section className="admin-office-summary" aria-label="Resumen de oficina">
+        <div><span>Integrantes</span><strong>{countValue(memberRows.length, membersLoading, membersError)}</strong></div>
+        <div><span>Unidades organizacionales</span><strong>{countValue(structure?.units.length ?? 0, structureLoading, structureError)}</strong></div>
+        <div><span>Estado de la oficina</span><strong>{officeStatus(office)}</strong></div>
+      </section>
+      <div className="admin-office-detail-modal__body">
+        <nav className="admin-office-tabs" aria-label="Secciones de la oficina">{tabs.map(item => <button type="button" key={item}
+          aria-current={tab === item ? 'page' : undefined} onClick={() => { if (tab !== item) { setError(''); setTab(item) } }}>{item}</button>)}</nav>
+        {error && <p role="alert" className="form-message form-message--error">{error}</p>}
+        {tab === tabs[0] && (isEditing
+          ? <><OfficeEditForm officeDraft={officeDraft} onChange={onOfficeDraftChange} onSubmit={onSaveOffice} onCancel={onCancelOfficeEdit} saving={savingOffice} canEdit={canEdit} />
+            {officeSaveError && <p role="alert" className="form-message form-message--error">{officeSaveError}</p>}</>
+          : <div className="admin-office-general">
+            <dl className="admin-office-fields">
+              <div><dt>Fecha de registro</dt><dd>{registeredDate || 'No disponible'}</dd></div>
+              <div className="admin-office-fields__description"><dt>Descripción y funciones</dt><dd>{office.descripcionOficina || 'No registrada'}</dd></div>
+            </dl>
+            <section className="admin-office-director" aria-label="Director responsable">
+              <div><span>Director responsable</span><strong>{directorDisplay}</strong>{directorId && <small>Usuario: {directorId}</small>}<span>Función: Dirección</span></div>
+              {office.id && <button type="button" className="button-secondary" disabled={!canDirectorAssign || saving}
+                onClick={() => { setDirectorSearch(''); setDirectorCandidates([]); setDirectorChoice(''); setDirectorDialog(true); void findDirectorCandidates(null, '') }}>
+                {directorId ? 'Cambiar Director' : 'Asignar Director'}</button>}
+            </section>
+            {office.id && <div className="admin-office-general__edit"><button type="button" className="button-secondary"
+              disabled={!canEdit || !office.allowableOperations?.includes('update')} onClick={() => onEdit(office)}>Editar información</button></div>}
+          </div>)}
+        {tab === tabs[1] && (structureLoading ? <p role="status">Consultando estructura organizacional…</p>
+          : structureError ? <p role="alert" className="form-message form-message--error">{structureError}</p>
+            : <OfficeStructure structure={structure} office={office} members={memberRows} membersAvailable={!membersLoading && !membersError} />)}
+        {tab === tabs[2] && (membersLoading ? <p role="status">Consultando integrantes…</p>
+          : membersError ? <p role="alert" className="form-message form-message--error">{membersError}</p>
+            : <section className="admin-office-members" aria-label="Integrantes de la oficina">
+              <div className="admin-office-members__toolbar"><div><h3>Integrantes</h3><span>{memberRows.length} en total</span></div>
+                <button type="button" className="button-primary" disabled={!memberData.canAdd || saving} onClick={() => setAdding(value => !value)}>Incorporar participante</button></div>
+              {!memberData.canAdd && <p className="admin-office-members__notice">La incorporación no está disponible para esta oficina.</p>}
+              {adding && <section className="admin-office-members__add" aria-label="Seleccionar cuenta institucional">
+                <form onSubmit={findCandidates}><label className="form-field"><span>Buscar cuenta institucional</span><input type="search" minLength={2} required value={candidateSearch} onChange={event => setCandidateSearch(event.target.value)} /></label>
+                  <button type="submit" className="button-secondary" disabled={saving || Boolean(pending)}>Buscar</button></form>
+                {candidates?.map(candidate => <div key={candidate.id}>{candidate.name} <button type="button" className="button-secondary"
+                  disabled={saving || Boolean(pending && pending.userId !== candidate.id)} onClick={() => add(candidate)}>{pending?.userId === candidate.id ? 'Reintentar' : 'Incorporar'}</button></div>)}
+                {candidates?.length === 0 && <p>No hay cuentas disponibles que coincidan.</p>}
+              </section>}
+              <label className="admin-office-members__search"><span className="admin-general-offices__visually-hidden">Buscar integrante por nombre, usuario o función</span>
+                <input aria-label="Buscar integrante por nombre, usuario o función" placeholder="Buscar integrante por nombre, usuario o función" type="search" value={memberSearch} onChange={event => setMemberSearch(event.target.value)} /></label>
+              <div className="table-scroll"><table className="document-table admin-office-table"><thead><tr><th>Nombre completo</th><th>Usuario</th><th>Función</th><th>Unidad asignada</th><th>Estado</th><th>Acciones</th></tr></thead>
+                <tbody>{filteredMembers.map(member => <tr key={member.id}><td>{member.name || 'Sin nombre registrado'}</td><td>{member.id}</td><td>{memberRole(member.id)}</td><td>{memberUnits(member.id)}</td>
+                  <td>{member.enabled === null ? 'Sin información' : member.enabled ? 'Activa' : 'Deshabilitada'}</td>
+                  <td><button type="button" className="admin-office-icon admin-office-icon--danger" aria-label={'Retirar participante ' + member.id} title="Retirar participante" onClick={() => onRemove(member)}><Icon name="trash" /></button></td></tr>)}</tbody>
+              </table></div>
+              {!filteredMembers.length && <p>No hay integrantes que coincidan con la búsqueda.</p>}
+            </section>)}
       </div>
-      {!data.canAdd && <p>La incorporación requiere un grupo administrado por el sistema y el piloto de escrituras activo.</p>}
-      {data.nestedGroups && <p>Se muestran integrantes directos. El grupo contiene subgrupos.</p>}
-      {adding && <section aria-label="Seleccionar cuenta institucional">
-        <form onSubmit={findCandidates}><label className="form-field"><span>Buscar cuenta institucional</span><input type="search" minLength={2} required value={candidateSearch} onChange={event => setCandidateSearch(event.target.value)} /></label>
-          <button type="submit" className="button-secondary" disabled={saving || Boolean(pending)}>Buscar</button></form>
-        {candidates?.map(candidate => <div key={candidate.id}>{candidate.name} ({candidate.id}) <button type="button" className="button-secondary"
-          disabled={saving || Boolean(pending && pending.userId !== candidate.id)} onClick={() => add(candidate)}>{pending?.userId === candidate.id ? 'Reintentar' : 'Incorporar'}</button></div>)}
-        {candidates?.length === 0 && <p>No hay cuentas disponibles que coincidan.</p>}
-      </section>}
-      <div className="table-scroll"><table className="document-table admin-office-table"><thead><tr><th>Nombre completo</th><th>Nombre de usuario</th><th>Función organizacional</th><th>Estado de la cuenta</th><th>Acciones</th></tr></thead>
-        <tbody>{data.members.filter(member => matches([member.id, member.name], memberSearch)).map(member => <tr key={member.id}>
-          <td>{member.name}</td><td>{member.id}</td><td>{memberRole(member.id)}</td><td>{member.enabled === null ? 'Sin información' : member.enabled ? 'Activa' : 'Deshabilitada'}</td>
-          <td><button type="button" className="admin-office-icon admin-office-icon--danger" aria-label={'Retirar participante ' + member.id} title="Retirar participante" onClick={() => onRemove(member)}><Icon name="trash" /></button></td>
-        </tr>)}</tbody></table></div>
-      {!data.members.length && <p>La oficina no tiene integrantes directos.</p>}
-    </>}
-    {directorDialog && <DirectorAssignmentDialog office={office} offices={offices} currentId={office.directorOficina || ''} currentName={directorName(office)}
+    </div>
+    {directorDialog && <DirectorAssignmentDialog office={office} offices={offices} currentId={directorId} currentName={directorDisplay}
       search={directorSearch} setSearch={setDirectorSearch} candidates={directorCandidates} choice={directorChoice}
       setChoice={setDirectorChoice} saving={saving} loading={directorLoading} onSearch={findDirectorCandidates} onSubmit={saveDirector} onCancel={() => setDirectorDialog(false)} />}
-  </section>
+  </dialog>
 }
 
 function DirectorAssignmentDialog({ office, offices, currentId, currentName, search, setSearch, candidates, choice, setChoice, saving, loading, onSearch, onSubmit, onCancel }) {
@@ -247,7 +352,7 @@ function DirectorAssignmentDialog({ office, offices, currentId, currentName, sea
     element.showModal()
     return () => element.close()
   }, [])
-  return <dialog ref={dialog} onCancel={onCancel} className="panel-card admin-general-page__office-form admin-office-dialog" aria-label="Asignar o cambiar Director">
+  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); onCancel() }} className="panel-card admin-general-page__office-form admin-office-dialog" aria-label="Asignar o cambiar Director">
     <h2>{currentId ? 'Cambiar Director' : 'Asignar Director'}</h2>
     <p><strong>Oficina:</strong> {office.nombreOficina} ({office.siglaOficina})</p>
     <p><strong>Director actual:</strong> {currentName}</p>
@@ -288,7 +393,7 @@ function RemovalReview({ office, member, close }) {
     } catch (reason) { setMessage(reason.message) }
     finally { setLoading(false) }
   }
-  return <dialog ref={dialog} onCancel={close} className="panel-card admin-general-page__office-form admin-office-dialog" aria-label={member ? 'Revisar retiro de participante' : 'Revisar eliminación de oficina'}>
+  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); close() }} className="panel-card admin-general-page__office-form admin-office-dialog" aria-label={member ? 'Revisar retiro de participante' : 'Revisar eliminación de oficina'}>
     <h2>{member ? 'Retirar participante' : 'Eliminar oficina y grupo'}</h2>
     <p>{office.nombreOficina} ({office.siglaOficina}){member && ' · ' + member.name + ' (' + member.id + ')'}</p>
     <p>{member ? 'El retiro afecta la membresía de la oficina y conserva la cuenta, sus documentos y su historial.'

@@ -42,7 +42,7 @@ export function AdminUsersTable({ users }) {
   </table></div>
 }
 
-export function AdminUsersPage({ csrfToken, canCreate, onAuditRefresh }) {
+export function AdminUsersPage({ csrfToken, canCreate, onAuditRefresh, openCreateOnMount = false, onOpenCreateHandled }) {
   const [search, setSearch] = useState('')
   const [filters, setFilters] = useState(initialFilters)
   const [pages, setPages] = useState([0])
@@ -64,6 +64,12 @@ export function AdminUsersPage({ csrfToken, canCreate, onAuditRefresh }) {
       .finally(() => { if (!abort.signal.aborted) setLoading(false) })
     return () => abort.abort()
   }, [filters, skip, revision])
+
+  useEffect(() => {
+    if (!openCreateOnMount) return
+    if (canCreate) setCreating(true)
+    onOpenCreateHandled?.()
+  }, [canCreate, onOpenCreateHandled, openCreateOnMount])
 
   function applyFilter(key, value) {
     setLoading(true); setError(''); setPages([0]); setFilters(previous => ({ ...previous, [key]: value }))

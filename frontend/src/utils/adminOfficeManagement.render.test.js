@@ -22,6 +22,11 @@ test('office management renders the searchable table, detail tabs and persisted 
     assert.doesNotMatch(table, /Otra oficina/)
     assert.match(table, /Ver y administrar oficina/)
     assert.match(table, /Eliminar oficina y grupo/)
+    const { AdminOfficeManagement } = await server.ssrLoadModule('/src/pages/AdminOfficeManagement.jsx')
+    const management = renderToStaticMarkup(createElement(AdminOfficeManagement, { offices: [], directory: [], csrfToken: '', canEdit: false, canDirectorAssign: false }))
+    assert.match(management, /placeholder="Buscar oficina por nombre o sigla"/)
+    assert.match(management, /aria-label="Buscar oficina por nombre o sigla"/)
+    assert.match(management, /<th>Nombre de la oficina<\/th><th>Sigla<\/th><th>Director responsable<\/th><th>Integrantes<\/th><th>Estado<\/th><th>Acciones<\/th>/)
     const { AdminUsersTable, LocalUserForm } = await server.ssrLoadModule('/src/pages/AdminUsersPage.jsx')
     const users = renderToStaticMarkup(createElement(AdminUsersTable, { users: [{
       id: 'PILOTO_fixture', name: 'Cuenta local', offices: [], origin: 'local', status: 'enabled',
@@ -36,10 +41,14 @@ test('office management renders the searchable table, detail tabs and persisted 
     assert.match(userForm, /Sin asignar/)
 
     const detail = renderToStaticMarkup(createElement(OfficeDetail, { office, canEdit: true }))
-    for (const title of ['Información general', 'Estructura organizacional', 'Integrantes', 'GROUP_GD_DA', 'Editar información']) assert.ok(detail.includes(title))
-    const chart = renderToStaticMarkup(createElement(OfficeStructure, { structure: { directors: [], units: [{ id: 'unit', name: 'Unidad de prueba' }],
-      assignments: [{ unitId: 'unit', userId: 'fixture-head', laneId: 'jefes' }, { unitId: 'unit', userId: 'fixture-specialist', laneId: 'especialistas' }] } }))
-    for (const name of ['Unidad de prueba', 'Jefatura: fixture-head', 'Especialista: fixture-specialist']) assert.ok(chart.includes(name))
+    for (const title of ['Información general', 'Estructura organizacional', 'Integrantes', 'Admisiones', 'Editar información', 'admin-office-detail-modal']) assert.ok(detail.includes(title))
+    assert.doesNotMatch(detail, /GROUP_GD_DA|UUID|lease/i)
+    const chart = renderToStaticMarkup(createElement(OfficeStructure, { office: { directorOficina: 'fixture-director', directorDisplayName: 'Directora de prueba' },
+      members: [{ id: 'fixture-head', name: 'Jefatura de prueba' }, { id: 'unassigned', name: 'Sin asignación' }], structure: {
+        directors: [{ id: 'fixture-director', displayName: 'Directora de prueba' }], units: [{ id: 'unit', name: 'Unidad de prueba', code: 'U-01' }],
+        assignments: [{ unitId: 'unit', userId: 'fixture-head', laneId: 'jefes' }, { unitId: 'unit', userId: 'fixture-specialist', laneId: 'especialistas' }],
+      } }))
+    for (const name of ['Unidad de prueba', 'U-01', 'Jefatura de prueba', 'Especialistas · 1', 'Sin asignación organizacional', 'Sin asignación']) assert.ok(chart.includes(name))
   } finally {
     await server.close()
   }

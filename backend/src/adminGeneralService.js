@@ -33,7 +33,7 @@ function mapOffice(entry, parentId) {
   const p = entry.properties || {}
   const office = Object.fromEntries(officeFields.map(key => [key, p[`gdo:${key}`]]))
   if (requiredOfficeFields.some(key => office[key] === undefined) || typeof office.oficinaActiva !== 'boolean') fail('ADMIN_GENERAL_OFFICE_PROPERTIES_INVALID', 502)
-  return { id: entry.id, name: entry.name, ...office, allowableOperations: entry.allowableOperations || [] }
+  return { id: entry.id, name: entry.name, registeredAt: entry.createdAt || null, ...office, allowableOperations: entry.allowableOperations || [] }
 }
 
 export function createAdminGeneralService({ settings, authorization, fetchImpl = globalThis.fetch, writesReady = false,
@@ -686,6 +686,25 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     return entries
   }
 
+  async function allOfficePeople(office, entries) {
+    const people = new Map(entries.filter(entry => entry.memberType === 'PERSON').map(person => [person.id, person]))
+    const pendingGroups = entries.filter(entry => entry.memberType === 'GROUP').map(group => group.id)
+    const visitedGroups = new Set([office.grupoOficina])
+    while (pendingGroups.length) {
+      const groupId = pendingGroups.shift()
+      if (visitedGroups.has(groupId)) continue
+      visitedGroups.add(groupId)
+      if (visitedGroups.size > 200) fail('ADMIN_GENERAL_GROUP_NESTING_LIMIT', 502)
+      const members = await pageEntries(CORE + '/groups/' + encodeURIComponent(groupId) + '/members')
+      for (const member of members) {
+        if (member.memberType === 'PERSON') people.set(member.id, member)
+        else if (member.memberType === 'GROUP') pendingGroups.push(member.id)
+        else fail('ADMIN_GENERAL_DIRECTORY_RESPONSE_INVALID', 502)
+      }
+    }
+    return [...people.values()]
+  }
+
   async function managedGroup(office, entries) {
     if (!office.id || ['DSA', 'DTI'].includes(office.codigoOficina.toUpperCase()) ||
         entries.some(entry => entry.memberType === 'GROUP') ||
@@ -713,7 +732,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
   async function officeMembers(code, { summary = false } = {}) {
     const office = await resolveOffice(code)
     const entries = await memberEntries(office)
-    const people = entries.filter(entry => entry.memberType === 'PERSON')
+    const people = await allOfficePeople(office, entries)
     if (summary) return { count: people.length }
     const members = await Promise.all(people.map(async entry => {
       try {

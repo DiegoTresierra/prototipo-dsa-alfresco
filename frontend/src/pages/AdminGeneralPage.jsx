@@ -3,8 +3,12 @@ import { Sidebar } from '../components/Sidebar'
 import { TopBar } from '../components/TopBar'
 import { AdminOfficeManagement } from './AdminOfficeManagement'
 import { AdminUsersPage } from './AdminUsersPage'
+import { AdminGeneralAudit } from './AdminGeneralAudit'
 import { apiFetch } from '../api/client'
 import { fetchAllAdminGeneralUsers } from '../api/adminGeneralUsers'
+import { Icon } from '../components/Icon'
+import { adminGeneralOverviewCounts, formatAdminActivityDate, recentAdminActivity } from '../utils/adminGeneralOverview'
+import './AdminGeneralPage.css'
 
 const menu = [
   { id: 'inicio', label: 'Inicio', icon: 'home' },
@@ -16,7 +20,7 @@ const menu = [
 
 const sections = {
   inicio: { title: 'Administración general', description: 'Gestiona el directorio institucional del sistema documental.' },
-  oficinas: { title: 'Oficinas', description: 'Consulta y administra oficinas institucionales registradas.' },
+  oficinas: { title: 'Oficinas' },
   usuarios: { title: 'Usuarios', description: 'Consulta la pertenencia de las cuentas al sistema documental.' },
   'historial-administrativo': { title: 'Historial administrativo', description: 'Consulta la trazabilidad de las operaciones administrativas.' },
   ajustes: { title: 'Ajustes', description: 'Configuración del ámbito de administración general.' },
@@ -32,8 +36,17 @@ export function AdminGeneralPage({ session, onLogout }) {
   const [offices, setOffices] = useState([])
   const [linkPlan, setLinkPlan] = useState([])
   const [linkSelection, setLinkSelection] = useState([])
+  const [linkPlanLoading, setLinkPlanLoading] = useState(false)
+  const [linkPlanReviewed, setLinkPlanReviewed] = useState(false)
   const [linkingOffices, setLinkingOffices] = useState(false)
   const [auditEvents, setAuditEvents] = useState([])
+  const [auditAvailable, setAuditAvailable] = useState(null)
+  const [auditActiveOperations, setAuditActiveOperations] = useState([])
+  const [auditLoading, setAuditLoading] = useState(false)
+  const [auditError, setAuditError] = useState('')
+  const [officesAvailable, setOfficesAvailable] = useState(null)
+  const [directoryAvailable, setDirectoryAvailable] = useState(null)
+  const [openUserCreateOnMount, setOpenUserCreateOnMount] = useState(false)
   const [leaseRecovery, setLeaseRecovery] = useState(null)
   const [recoveringLease, setRecoveringLease] = useState(false)
   const [officeDraft, setOfficeDraft] = useState(null)
@@ -54,8 +67,10 @@ export function AdminGeneralPage({ session, onLogout }) {
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error('No se pudo consultar el directorio institucional.')
       setDirectory(body)
+      setDirectoryAvailable(body?.source === 'alfresco' && Array.isArray(body.users))
       setError('')
     } catch (reason) {
+      setDirectoryAvailable(false)
       setError(reason.message)
     } finally {
       setLoading(false)
@@ -63,24 +78,48 @@ export function AdminGeneralPage({ session, onLogout }) {
   }, [])
 
   const loadOfficeCatalog = useCallback(async () => {
-    const [officeResponse, auditResponse] = await Promise.all([
+    let officeResponse
+    let auditResponse
+    setAuditLoading(true)
+    try { [officeResponse, auditResponse] = await Promise.all([
       apiFetch('/api/admin/general/offices', { credentials: 'include' }),
-      apiFetch('/api/admin/general/audit', { credentials: 'include' }),
-    ])
-    const [officeBody, auditBody] = await Promise.all([officeResponse.json().catch(() => ({})), auditResponse.json().catch(() => ({}))])
+      apiFetch('/api/admin/general/audit', { credentials: 'include' }).catch(() => null),
+    ]) } catch (reason) {
+      setAuditAvailable(false)
+      setAuditError('No se pudo consultar el historial administrativo.')
+      setAuditLoading(false)
+      setOfficesAvailable(false)
+      throw reason
+    }
+    const [officeBody, auditBody] = await Promise.all([officeResponse.json().catch(() => ({})), auditResponse?.json().catch(() => ({})) || {}])
+    setAuditAvailable(auditResponse?.ok === true && Array.isArray(auditBody.events))
+    if (auditResponse?.ok && Array.isArray(auditBody.events)) {
+      setAuditEvents(auditBody.events)
+      setAuditActiveOperations(Array.isArray(auditBody.activeOperations) ? auditBody.activeOperations : [])
+      setAuditError('')
+    } else {
+      setAuditError('No se pudo consultar el historial administrativo.')
+    }
+    setAuditLoading(false)
+    if (!officeResponse.ok) setOfficesAvailable(false)
     if (!officeResponse.ok) throw new Error('No se pudo consultar el catálogo persistido de oficinas.')
     setOffices(Array.isArray(officeBody.offices) ? officeBody.offices : [])
-    if (auditResponse.ok) setAuditEvents(Array.isArray(auditBody.events) ? auditBody.events : [])
+    setOfficesAvailable(officeResponse.ok && Array.isArray(officeBody.offices))
   }, [])
 
   async function loadExistingOfficeLinkPlan() {
+    if (linkPlanLoading) return
+    setLinkPlanLoading(true)
+    setError('')
     try {
       const response = await apiFetch('/api/admin/general/offices/link-plan', { credentials: 'include' })
       const body = await response.json().catch(() => ({}))
-      if (!response.ok || !Array.isArray(body.plan)) throw new Error(body.error || 'No se pudo verificar la vinculación de DSA y DTI.')
+      if (!response.ok || !Array.isArray(body.plan)) throw new Error(body.error || 'No se pudo consultar la incorporación de oficinas existentes.')
       setLinkPlan(body.plan)
       setLinkSelection(body.plan.filter(item => item.status === 'READY').map(item => item.code))
-    } catch (reason) { setError(reason.message) }
+      setLinkPlanReviewed(true)
+    } catch (reason) { setLinkPlanReviewed(false); setError(reason.message) }
+    finally { setLinkPlanLoading(false) }
   }
 
   async function linkExistingOffices() {
@@ -93,10 +132,15 @@ export function AdminGeneralPage({ session, onLogout }) {
       })
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.error || 'No se pudieron vincular las oficinas existentes.')
-      setError(''); setLinkPlan([]); setLinkSelection([])
+      setError(''); setLinkPlan([]); setLinkSelection([]); setLinkPlanReviewed(false)
       await Promise.all([loadOfficeCatalog(), loadDirectory()])
     } catch (reason) { setError(reason.message) }
     finally { setLinkingOffices(false) }
+  }
+
+  function navigateToPanel(panel) {
+    setActivePanel(panel)
+    if (panel === 'ajustes' && !linkPlanReviewed && !linkPlanLoading) void loadExistingOfficeLinkPlan()
   }
 
   async function recoverAdminLease() {
@@ -134,10 +178,19 @@ export function AdminGeneralPage({ session, onLogout }) {
           setCapabilities(body)
           if (body.capabilities?.officesRead) {
             await Promise.all([loadDirectory(), loadOfficeCatalog()])
+          } else {
+            setDirectoryAvailable(false)
+            setOfficesAvailable(false)
+            setAuditAvailable(false)
           }
         }
       })
-      .catch(reason => { if (active) setError(reason.message) })
+      .catch(reason => { if (active) {
+        setError(reason.message)
+        setDirectoryAvailable(value => value ?? false)
+        setOfficesAvailable(value => value ?? false)
+        setAuditAvailable(value => value ?? false)
+      } })
     return () => { active = false }
   }, [loadDirectory, loadOfficeCatalog])
 
@@ -145,6 +198,7 @@ export function AdminGeneralPage({ session, onLogout }) {
     event.preventDefault()
     if (!officeDraft || savingOffice) return
     setSavingOffice(true)
+    setError('')
     try {
       const isEditing = Boolean(editingOffice)
       const response = await apiFetch(isEditing ? `/api/admin/general/offices/${encodeURIComponent(editingOffice)}` : '/api/admin/general/offices', {
@@ -170,7 +224,7 @@ export function AdminGeneralPage({ session, onLogout }) {
         throw new Error(messages[body.error] || body.error || 'No se pudo guardar la oficina.')
       }
       setOfficeDraft(null); setEditingOffice(''); setError('')
-      await loadOfficeCatalog()
+      await Promise.all([loadOfficeCatalog(), loadDirectory()])
     } catch (reason) { setError(reason.message) }
     finally { setSavingOffice(false) }
   }
@@ -195,6 +249,32 @@ export function AdminGeneralPage({ session, onLogout }) {
     return ''
   }
 
+  function beginOfficeCreation() {
+    if (!capabilities?.capabilities?.officeCreate) return
+    setActivePanel('oficinas')
+    setEditingOffice('')
+    setDirectorSearch('')
+    setDirectorCandidates([])
+    setOfficeDraft({ siglaOficina: '', nombreOficina: '', descripcionOficina: '', directorOficina: '', operationId: crypto.randomUUID() })
+    void searchDirectors('')
+  }
+
+  function beginUserCreation() {
+    if (!(capabilities?.capabilities?.pilotLeaseReady && capabilities?.capabilities?.auditAppendAllowed)) return
+    setOpenUserCreateOnMount(true)
+    setActivePanel('usuarios')
+  }
+
+  const overview = adminGeneralOverviewCounts({ offices, officesAvailable, directory, directoryAvailable })
+  const recentActivity = recentAdminActivity(auditEvents, offices, directory?.users || [])
+  const userName = session.user?.name?.trim() || 'Administrador general'
+  const metrics = [
+    { id: 'offices', label: 'Oficinas registradas', value: overview.registeredOffices, icon: 'archive' },
+    { id: 'users', label: 'Usuarios registrados', value: overview.registeredUsers, icon: 'users' },
+    { id: 'active-offices', label: 'Oficinas activas', value: overview.activeOffices, icon: 'home' },
+    { id: 'unassigned-offices', label: 'Oficinas sin Director', value: overview.officesWithoutDirector, icon: 'user' },
+  ]
+
   const generatedCode = officeDraft?.siglaOficina.trim().toUpperCase() || ''
   const section = sections[activePanel] || sections.inicio
   const user = {
@@ -204,7 +284,7 @@ export function AdminGeneralPage({ session, onLogout }) {
 
   return <div className="app-shell">
     <Sidebar activePanel={activePanel} collapsed={collapsed} isOpen={sidebarOpen} items={menu} office={user}
-      roleLabel="Administrador general" onNavigate={setActivePanel} onClose={() => setSidebarOpen(false)}
+      roleLabel="Administrador general" onNavigate={navigateToPanel} onClose={() => setSidebarOpen(false)}
       onToggleCollapse={() => setCollapsed(value => !value)} onLogout={onLogout} />
     <div className="app-content">
       <TopBar officeName="Administración general" onMenuClick={() => setSidebarOpen(true)} notifications={[]}
@@ -213,46 +293,92 @@ export function AdminGeneralPage({ session, onLogout }) {
       <main className="main-content">
         <section className="panel-page admin-general-page" aria-label={section.title}>
           <p className="breadcrumb">Administrador general</p>
-          <h1>{section.title}</h1>
-          <p className="panel-page__intro">{section.description}</p>
+          {activePanel === 'oficinas'
+            ? <div className="admin-general-offices__heading"><h1>{section.title}</h1><button className="button-primary"
+              disabled={!capabilities?.capabilities?.officeCreate} onClick={beginOfficeCreation} type="button"
+              title={!capabilities?.capabilities?.officeCreate ? 'No disponible' : undefined}>Crear oficina</button></div>
+            : <><h1>{section.title}</h1>{section.description && activePanel !== 'inicio' && <p className="panel-page__intro">{section.description}</p>}</>}
           {error && <p className="form-message form-message--error" role="alert">{error}</p>}
           {!error && !capabilities && <p className="form-message" role="status">Verificando autorización…</p>}
-          {capabilities && <div className="panel-card admin-general-page__notice">
-            <div className="panel-card__text">
-              <h2>{activePanel === 'inicio' ? 'Acceso administrativo verificado' : 'Capacidades actuales'}</h2>
-              <p>Permiso efectivo de Alfresco para crear oficina: {capabilities.capabilities?.officeContainerCreateAllowed ? 'permitido' : 'no permitido'}. Permiso para registrar auditoría: {capabilities.capabilities?.auditAppendAllowed ? 'permitido' : 'no permitido'}.</p>
-              <p>Lease del piloto: {capabilities.capabilities?.pilotLeaseReady ? 'adquirido' : 'no adquirido'}. Lecturas de oficinas, usuarios e historial: {['officesRead', 'usersRead', 'auditRead'].filter(key => capabilities.capabilities?.[key]).length} disponibles.</p>
-              <p>La administración de membresías y la designación de Dirección requieren validar la propiedad de los grupos y alinear la fuente institucional del rol.</p>
-              {!capabilities.capabilities?.pilotLeaseReady && <button className="button-secondary" disabled={recoveringLease}
-                onClick={recoverAdminLease} type="button">{recoveringLease ? 'Revisando auditoría…' : 'Verificar auditoría y recuperar lease'}</button>}
-              {leaseRecovery && <div className="admin-general-page__lease-assessment" role="status">
-                <p>Lease anterior: {leaseRecovery.ownerState === 'STALE' ? 'propietario terminado' : leaseRecovery.ownerState === 'MISSING' ? 'no existía' : 'estado sin verificar'}.</p>
-                <p>Auditoría consultada: {leaseRecovery.auditEventCount} eventos; {leaseRecovery.unlinkedHistoricalEventCount} eventos históricos sin identificador de operación.</p>
-                <p>Operaciones abiertas: {leaseRecovery.pendingOperationCount}; registros ambiguos: {leaseRecovery.ambiguousOperationCount}.</p>
-                {leaseRecovery.pendingOperations?.map(operation => <p key={operation.operationId}>
-                  {operation.action || 'Operación'} · {operation.officeCode || 'sin oficina'} · {operation.status} · {operation.phases.join(', ')} · oficina: {operation.resourceState} · grupo: {operation.groupState} · usuario: {operation.userState} · membresía: {operation.membershipState}
-                </p>)}
-                {leaseRecovery.safeToRecover && capabilities.capabilities?.pilotLeaseReady && <p>Auditoría sin operaciones abiertas; lease administrativo adquirido.</p>}
-              </div>}
-            </div>
+          {activePanel === 'inicio' && <div className="admin-general-home">
+            <p className="admin-general-home__greeting">Hola, {userName}</p>
+            <section aria-label="Resumen institucional" className="admin-general-home__metrics">
+              {metrics.map(metric => <article className="admin-general-home__metric" key={metric.id}>
+                <span className="admin-general-home__metric-icon"><Icon name={metric.icon} size={19} /></span>
+                <span className="admin-general-home__metric-label">{metric.label}</span>
+                <strong>{metric.value === null ? 'No disponible' : metric.value.toLocaleString('es-PE')}</strong>
+              </article>)}
+            </section>
+            <section aria-labelledby="admin-general-quick-title" className="admin-general-home__section">
+              <h2 id="admin-general-quick-title">Accesos rápidos</h2>
+              <div className="admin-general-home__quick-links">
+                <button className="admin-general-home__quick-link" disabled={!capabilities?.capabilities?.officeCreate} onClick={beginOfficeCreation} type="button">
+                  <Icon name="archive" size={19} /><span>Crear oficina</span>
+                </button>
+                <button className="admin-general-home__quick-link" disabled={!(capabilities?.capabilities?.pilotLeaseReady && capabilities?.capabilities?.auditAppendAllowed)} onClick={beginUserCreation} type="button">
+                  <Icon name="users" size={19} /><span>Crear usuario</span>
+                </button>
+                <button className="admin-general-home__quick-link" onClick={() => setActivePanel('historial-administrativo')} type="button">
+                  <Icon name="inbox" size={19} /><span>Ver historial</span>
+                </button>
+              </div>
+            </section>
+            <section aria-labelledby="admin-general-recent-title" className="admin-general-home__section">
+              <h2 id="admin-general-recent-title">Actividad administrativa reciente</h2>
+              {auditAvailable === false ? <p className="admin-general-home__empty">No disponible</p>
+                : auditAvailable === null ? <p className="admin-general-home__empty" role="status">Consultando actividad…</p>
+                  : recentActivity.length === 0 ? <p className="admin-general-home__empty">No hay actividades recientes</p>
+                    : <ul className="admin-general-home__activity">
+                      {recentActivity.map(activity => <li key={activity.id}>
+                        <span><strong>{activity.operation}</strong>{activity.related && <small>{activity.related}</small>}</span>
+                        <span className="admin-general-home__activity-meta">{formatAdminActivityDate(activity.timestamp)}<small>{activity.result}</small></span>
+                      </li>)}
+                    </ul>}
+            </section>
           </div>}
+          {activePanel === 'ajustes' && capabilities && <section aria-labelledby="admin-general-maintenance-title" className="admin-general-settings">
+            <h2 id="admin-general-maintenance-title">Mantenimiento del sistema</h2>
+            <div className="admin-general-settings__status">
+              <p><span>Conexión con Alfresco</span><strong>Verificada</strong></p>
+              <p><span>Permiso para crear oficinas</span><strong>{capabilities.capabilities?.officeContainerCreateAllowed ? 'Permitido' : 'No permitido'}</strong></p>
+              <p><span>Permiso para registrar auditoría</span><strong>{capabilities.capabilities?.auditAppendAllowed ? 'Permitido' : 'No permitido'}</strong></p>
+              <p><span>Exclusividad administrativa</span><strong>{capabilities.capabilities?.pilotLeaseReady ? 'Lease adquirido' : 'Lease no adquirido'}</strong></p>
+              <p><span>Lecturas administrativas</span><strong>{['officesRead', 'usersRead', 'auditRead'].filter(key => capabilities.capabilities?.[key]).length} de 3 disponibles</strong></p>
+            </div>
+            {!capabilities.capabilities?.pilotLeaseReady && <button className="button-secondary" disabled={recoveringLease}
+              onClick={recoverAdminLease} type="button">{recoveringLease ? 'Revisando auditoría…' : 'Verificar auditoría y recuperar lease'}</button>}
+            {leaseRecovery && <div className="admin-general-page__lease-assessment" role="status">
+              <p>Lease anterior: {leaseRecovery.ownerState === 'STALE' ? 'propietario terminado' : leaseRecovery.ownerState === 'MISSING' ? 'no existía' : 'estado sin verificar'}.</p>
+              <p>Auditoría consultada: {leaseRecovery.auditEventCount} eventos; {leaseRecovery.unlinkedHistoricalEventCount} eventos históricos sin identificador de operación.</p>
+              <p>Operaciones abiertas: {leaseRecovery.pendingOperationCount}; registros ambiguos: {leaseRecovery.ambiguousOperationCount}.</p>
+              {leaseRecovery.pendingOperations?.map(operation => <p key={operation.operationId}>
+                {operation.action || 'Operación'} · {operation.officeCode || 'sin oficina'} · {operation.status} · {operation.phases.join(', ')} · oficina: {operation.resourceState} · grupo: {operation.groupState} · usuario: {operation.userState} · membresía: {operation.membershipState}
+              </p>)}
+              {leaseRecovery.safeToRecover && capabilities.capabilities?.pilotLeaseReady && <p>Auditoría sin operaciones abiertas; lease administrativo adquirido.</p>}
+            </div>}
+            <section className="admin-general-settings__office-linking" aria-labelledby="admin-general-office-linking-title">
+              <div><h3 id="admin-general-office-linking-title">Incorporación de oficinas existentes</h3>
+                <p>Consulta qué oficinas existentes pueden incorporarse al catálogo institucional.</p></div>
+              <button className="button-secondary" disabled={linkPlanLoading || linkingOffices} onClick={loadExistingOfficeLinkPlan} type="button">
+                {linkPlanLoading ? 'Consultando…' : linkPlanReviewed ? 'Actualizar consulta' : 'Consultar estado'}
+              </button>
+              {linkPlanReviewed && <div className="admin-general-settings__office-plan" aria-live="polite">
+                {linkPlan.map(item => {
+                  const status = { ALREADY_LINKED: 'Ya incorporada', READY: 'Disponible para incorporar', CONFLICT: 'Requiere revisión', BLOCKED: 'No disponible' }[item.status] || 'Estado no disponible'
+                  return <label className="admin-general-settings__office-option" key={item.code}>
+                    <input checked={linkSelection.includes(item.code)} disabled={item.status !== 'READY' || !capabilities.capabilities?.linkExistingOffices || linkingOffices}
+                      onChange={event => setLinkSelection(current => event.target.checked ? [...current, item.code] : current.filter(code => code !== item.code))} type="checkbox" />
+                    <span><strong>{item.name}</strong><small>{status}</small></span>
+                  </label>
+                })}
+                {linkPlan.length > 0 && <button className="button-primary" disabled={!capabilities.capabilities?.linkExistingOffices || !linkSelection.length || linkingOffices}
+                  onClick={linkExistingOffices} type="button">{linkingOffices ? 'Incorporando…' : 'Incorporar selección'}</button>}
+              </div>}
+            </section>
+          </section>}
           {loading && <p role="status">Consultando el directorio de Alfresco…</p>}
           {activePanel === 'oficinas' && capabilities && <div className="admin-general-page__offices">
-            <div className="admin-general-page__office-toolbar">
-              <button className="button-secondary" onClick={loadExistingOfficeLinkPlan} type="button">Revisar vínculo DSA / DTI</button>
-              <button className="button-primary" disabled={!capabilities?.capabilities?.officeCreate} onClick={() => { setEditingOffice(''); setDirectorSearch(''); setDirectorCandidates([]); setOfficeDraft({ siglaOficina: '', nombreOficina: '', descripcionOficina: '', directorOficina: '', operationId: crypto.randomUUID() }); void searchDirectors('') }} type="button">Crear oficina</button>
-              {!capabilities?.capabilities?.officeCreate && <small>Las escrituras esperan autorización de la sesión, permisos del contenedor y exclusividad del piloto.</small>}
-            </div>
-            {linkPlan.length > 0 && <section className="panel-card admin-general-page__office-form" aria-label="Vinculación de oficinas existentes">
-              <h2>Vincular oficinas existentes</h2>
-              <p className="admin-general-page__detail">La acción registra únicamente metadatos gdo:oficina y auditoría. No cambia grupos, usuarios, carpetas, documentos ni permisos.</p>
-              {linkPlan.map(item => <label className="admin-general-page__link-row" key={item.code}>
-                <input checked={linkSelection.includes(item.code)} disabled={item.status !== 'READY' || !capabilities?.capabilities?.linkExistingOffices} onChange={event => setLinkSelection(current => event.target.checked ? [...current, item.code] : current.filter(code => code !== item.code))} type="checkbox" />
-                <span><strong>{item.name}</strong><small>{item.code} · {item.status}{item.reason ? ` · ${item.reason}` : ''}</small></span>
-              </label>)}
-              <div className="admin-general-page__office-actions"><button className="button-secondary" onClick={() => { setLinkPlan([]); setLinkSelection([]) }} type="button">Cancelar</button><button className="button-primary" disabled={!capabilities?.capabilities?.linkExistingOffices || !linkSelection.length || linkingOffices} onClick={linkExistingOffices} type="button">{linkingOffices ? 'Vinculando…' : 'Confirmar vínculo'}</button></div>
-            </section>}
-            {officeDraft && activePanel === 'oficinas' && <form className="panel-card admin-general-page__office-form" onSubmit={saveOffice}>
+            {officeDraft && !editingOffice && activePanel === 'oficinas' && <form className="panel-card admin-general-page__office-form" onSubmit={saveOffice}>
               <h2>{editingOffice ? 'Editar oficina' : 'Registrar oficina'}</h2>
               <div className="admin-general-page__office-fields">
                 <label className="form-field"><span>Nombre de la oficina</span>
@@ -296,13 +422,18 @@ export function AdminGeneralPage({ session, onLogout }) {
               canEdit={capabilities?.capabilities?.officeEdit} canDirectorAssign={capabilities?.capabilities?.directorAssign} onEdit={office => {
                 setEditingOffice(office.id)
                 setOfficeDraft({ ...Object.fromEntries(['codigoOficina', 'siglaOficina', 'nombreOficina', 'descripcionOficina', 'grupoOficina', 'oficinaActiva'].map(key => [key, office[key] ?? ''])), operationId: crypto.randomUUID() })
-              }} onMembershipSaved={loadOfficeCatalog} />
+              }} onMembershipSaved={async () => { await Promise.all([loadOfficeCatalog(), loadDirectory()]) }}
+              officeDraft={officeDraft} editingOffice={editingOffice} onOfficeDraftChange={setOfficeDraft} onSaveOffice={saveOffice}
+              onCancelOfficeEdit={() => { setOfficeDraft(null); setEditingOffice(''); setError('') }} savingOffice={savingOffice}
+              officeSaveError={editingOffice ? error : ''} />
           </div>}
           {activePanel === 'usuarios' && capabilities && <AdminUsersPage csrfToken={session.csrfToken}
             canCreate={capabilities.capabilities?.pilotLeaseReady && capabilities.capabilities?.auditAppendAllowed}
-            onAuditRefresh={loadOfficeCatalog} />}
-          {activePanel === 'oficinas' && capabilities && <p className="admin-general-page__detail">Las oficinas se consultan desde Alfresco. La creación o edición solo se habilita cuando el backend confirma permisos y las condiciones del piloto; la activación y los cambios de grupo siguen sujetos a sus controles específicos.</p>}
-          {activePanel === 'historial-administrativo' && capabilities && <div className="table-scroll"><table className="document-table"><thead><tr><th>Fecha</th><th>Operación</th><th>Responsable</th><th>Oficina</th><th>Resultado</th></tr></thead><tbody>{auditEvents.map(event => <tr key={event.id}><td>{event.properties['gdo:fechaOperacion'] || '—'}</td><td>{event.properties['gdo:accionAdministrativa'] || '—'}</td><td>{event.properties['gdo:usuarioResponsable'] || '—'}</td><td>{event.properties['gdo:oficinaAfectada'] || '—'}</td><td>{event.properties['gdo:resultadoOperacion'] || '—'}</td></tr>)}</tbody></table>{!auditEvents.length && <p>No hay eventos administrativos registrados.</p>}</div>}
+            onAuditRefresh={loadOfficeCatalog} openCreateOnMount={openUserCreateOnMount}
+            onOpenCreateHandled={() => setOpenUserCreateOnMount(false)} />}
+          {activePanel === 'historial-administrativo' && capabilities && <AdminGeneralAudit activeOperations={auditActiveOperations}
+            available={auditAvailable === true} error={auditError} events={auditEvents} loading={auditLoading}
+            offices={offices} users={directory?.users || []} />}
           {activePanel === 'ajustes' && capabilities && <p className="admin-general-page__detail">Los ajustes no modifican las capacidades de Dirección, Jefatura ni Especialista.</p>}
         </section>
       </main>

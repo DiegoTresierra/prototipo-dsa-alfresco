@@ -58,6 +58,7 @@ import { listRecipientDependencies, officeReceiptTarget, readRecipientDirectory 
 import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession } from './adminGeneralAuthority.js'
 import { readAdminGeneralDirectory } from './adminGeneralDirectory.js'
 import { createAdminGeneralService } from './adminGeneralService.js'
+import { listAdminGeneralInFlight, trackAdminGeneralInFlight } from './adminGeneralInFlight.js'
 import { acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralWriteReady, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
 import { createLeaseLifecycle } from './leaseLifecycle.js'
 import { acquireOptionalPilotLease } from './optionalPilotLease.js'
@@ -427,6 +428,11 @@ function requireAdminGeneralWrite(_request, response, next) {
   return next()
 }
 
+function releaseAdminGeneralInFlight(request) {
+  request.adminGeneralOperationRelease?.()
+  delete request.adminGeneralOperationRelease
+}
+
 function trackAdminGeneralOperation(action) {
   return (request, response, next) => {
     const candidate = request.body?.operationId
@@ -434,6 +440,8 @@ function trackAdminGeneralOperation(action) {
       ? candidate : crypto.randomUUID()
     try { setAdminGeneralPilotPendingOperation(config, { operationId, action }) }
     catch { return response.status(503).json({ error: 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
+    const startedAt = new Date().toISOString()
+    request.adminGeneralOperationRelease = trackAdminGeneralInFlight({ operationId, action, startedAt })
     let settled = false
     response.once('finish', () => {
       if (settled || response.statusCode === 202 || response.statusCode >= 500) return
@@ -703,7 +711,7 @@ app.get('/api/admin/general/directors/candidates', requireSession, requireAdminG
 app.get('/api/admin/general/audit', requireSession, requireAdminGeneral, async (request, response) => {
   response.set('Cache-Control', 'no-store')
   if (Object.keys(request.query).length) return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
-  try { return response.json({ events: await adminGeneralServiceFor(request).listAudit() }) }
+  try { return response.json({ events: await adminGeneralServiceFor(request).listAudit(), activeOperations: listAdminGeneralInFlight() }) }
   catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_AUDIT_UNAVAILABLE' }) }
 })
 
@@ -728,18 +736,21 @@ app.post('/api/admin/general/offices', requireSession, requireCsrf, requireAdmin
   response.set('Cache-Control', 'no-store')
   try { return response.status(201).json({ office: await adminGeneralServiceFor(request).createOffice(request.body, request.session.alfresco.id) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_CREATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+  finally { releaseAdminGeneralInFlight(request) }
 })
 
 app.post('/api/admin/general/offices/link-existing', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('LINK_EXISTING_OFFICES'), async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try { return response.json({ offices: await adminGeneralServiceFor(request).linkExistingOffices(request.session.alfresco.id, request.body?.codes) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_LINK_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+  finally { releaseAdminGeneralInFlight(request) }
 })
 
 app.put('/api/admin/general/offices/:officeId', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('UPDATE_OFFICE'), async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try { return response.json({ office: await adminGeneralServiceFor(request).updateOffice(request.params.officeId, request.body, request.session.alfresco.id) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_UPDATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+  finally { releaseAdminGeneralInFlight(request) }
 })
 
 const officeManagementPath = '/api/admin/general/offices/:code'
@@ -748,6 +759,7 @@ function officeManagementResponse(handler) {
     response.set('Cache-Control', 'no-store')
     try { return response.json(await handler(adminGeneralServiceFor(request), request)) }
     catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_MANAGEMENT_UNAVAILABLE' }) }
+    finally { releaseAdminGeneralInFlight(request) }
   }
 }
 
@@ -771,6 +783,7 @@ app.post('/api/admin/general/users/local', requireSession, requireCsrf, requireA
     const result = await adminGeneralServiceFor(request).createLocalUser(request.body, request.session.alfresco.id)
     return response.status(result.result === 'COMPLETADA' ? 201 : 202).json(result)
   } catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_USER_OUTCOME_UNKNOWN' }) }
+  finally { releaseAdminGeneralInFlight(request) }
 })
 app.get(officeManagementPath + '/members', requireSession, requireAdminGeneral,
   officeManagementResponse((service, request) => service.officeMembers(request.params.code, { summary: request.query.summary === 'true' })))
