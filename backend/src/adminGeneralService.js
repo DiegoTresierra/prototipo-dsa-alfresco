@@ -37,7 +37,7 @@ function mapOffice(entry, parentId) {
 }
 
 export function createAdminGeneralService({ settings, authorization, fetchImpl = globalThis.fetch, writesReady = false,
-  readAssignments, readDispatches }) {
+  readAssignments, readUnits, readDispatches }) {
   const cfg = settings.adminGeneral || {}
   const officesParentId = cfg.officesContainerNodeId
   const auditParentId = cfg.auditContainerNodeId
@@ -106,6 +106,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
       officeCreate: ready && offices.allowableOperations?.includes('create') === true && audit.allowableOperations?.includes('create') === true && directorRegistryReady,
       linkExistingOffices: ready && offices.allowableOperations?.includes('create') === true && audit.allowableOperations?.includes('create') === true,
       officeEdit: ready && audit.allowableOperations?.includes('create') === true,
+      officeRetire: ready && audit.allowableOperations?.includes('create') === true,
       officeActivate: false,
       membershipManage: false,
       directorAssign: ready && offices.allowableOperations?.includes('create') === true &&
@@ -811,21 +812,167 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     }
   }
 
-  async function officeRemovalStatus(code, userId, readAssignments) {
+  async function officeRemovalStatus(code, userId, readAssignmentsForParticipant) {
     if (userId !== undefined) userId = text(userId, 160, 'ADMIN_GENERAL_PARTICIPANT_INVALID')
     const office = await resolveOffice(code)
+    if (!userId && ['DSA', 'DTI'].includes(office.codigoOficina.toUpperCase())) {
+      return { allowed: false, office: removalOfficeSummary(office), checks: {}, blockers: ['ADMIN_GENERAL_PROTECTED_OFFICE'] }
+    }
     const entries = await memberEntries(office)
     if (!await managedGroup(office, entries)) return { allowed: false, reason: 'ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED' }
     if (userId) {
       if (!entries.some(entry => entry.memberType === 'PERSON' && entry.id === userId)) return { allowed: false, reason: 'ADMIN_GENERAL_PARTICIPANT_NOT_FOUND' }
       const functions = Object.values(settings.groupMappings?.functions || {}).flat()
-      const assignments = readAssignments ? await readAssignments() : []
+      const assignments = readAssignmentsForParticipant ? await readAssignmentsForParticipant() : []
       if (office.directorOficina === userId || assignments.some(item => item.userId === userId) ||
           (await personGroups(userId)).some(group => functions.includes(group.id))) {
         return { allowed: false, reason: 'ADMIN_GENERAL_PARTICIPANT_RESPONSIBILITIES' }
       }
+      return { allowed: false, reason: 'ADMIN_GENERAL_DOCUMENT_COVERAGE_REQUIRED' }
     }
-    return { allowed: false, reason: userId ? 'ADMIN_GENERAL_DOCUMENT_COVERAGE_REQUIRED' : 'ADMIN_GENERAL_RELATION_INVENTORY_REQUIRED' }
+    if (!office.id) fail('ADMIN_GENERAL_OFFICE_NOT_FOUND', 404)
+    const blockers = []
+    const checks = {}
+    const check = (key, ok, count = null, reason = key) => {
+      checks[key] = { status: ok ? 'VERIFIED' : 'BLOCKED', count }
+      if (!ok) blockers.push(reason)
+    }
+    const offices = await listOffices()
+    const resolved = offices.find(item => item.id === office.id)
+    if (!resolved || ['DSA', 'DTI'].includes(resolved.codigoOficina.toUpperCase())) {
+      check('protectedOffice', false, null, 'ADMIN_GENERAL_PROTECTED_OFFICE')
+      return { allowed: false, office: removalOfficeSummary(resolved || office), checks, blockers }
+    }
+    const node = await getNode(resolved.id)
+    check('officeUpdatePermission', node.allowableOperations?.includes('update') === true, null, 'ADMIN_GENERAL_OFFICE_UPDATE_FORBIDDEN')
+    const personMemberCount = entries.filter(entry => entry.memberType === 'PERSON').length
+    check('retireableState', resolved.oficinaActiva === true || Boolean(resolved.directorOficina) || personMemberCount > 0,
+      null, 'ADMIN_GENERAL_OFFICE_ALREADY_INACTIVE')
+    check('uniqueOfficeGroup', offices.filter(item => item.grupoOficina === resolved.grupoOficina).length === 1, null, 'ADMIN_GENERAL_GROUP_ALREADY_LINKED')
+    check('groupOwnership', await managedGroup(resolved, entries), null, 'ADMIN_GENERAL_GROUP_OWNERSHIP_UNVERIFIED')
+    check('knownMemberships', !entries.some(entry => entry.memberType === 'GROUP') &&
+      entries.filter(entry => entry.memberType === 'PERSON').every(entry => entry.id === resolved.directorOficina),
+    entries.filter(entry => entry.memberType === 'PERSON').length, 'ADMIN_GENERAL_OFFICE_MEMBERS_MUST_BE_REASSIGNED')
+
+    const readSafely = async (key, reader, failureCode) => {
+      try {
+        const value = await reader()
+        if (!Array.isArray(value) && key !== 'audit') throw Object.assign(new Error(failureCode), { code: failureCode })
+        return value
+      } catch {
+        check(key, false, null, failureCode)
+        return null
+      }
+    }
+    const [units, assignments, dispatches, auditAssessment] = await Promise.all([
+      readSafely('hierarchyInventory', () => readUnits ? readUnits(resolved.codigoOficina) : null, 'ADMIN_GENERAL_RELATION_INVENTORY_REQUIRED'),
+      readSafely('assignmentInventory', () => readAssignments ? readAssignments() : null, 'ADMIN_GENERAL_RELATION_INVENTORY_REQUIRED'),
+      readSafely('dispatchInventory', () => readDispatches ? readDispatches() : null, 'ADMIN_GENERAL_DOCUMENT_COVERAGE_REQUIRED'),
+      (async () => { try { return await assessLegacyLeaseRecovery() } catch {
+        check('administrativeAudit', false, null, 'ADMIN_GENERAL_AUDIT_INVENTORY_REQUIRED')
+        return null
+      } })(),
+    ])
+    if (units) check('activeUnits', units.length === 0, units.length, 'ADMIN_GENERAL_ACTIVE_UNITS_EXIST')
+    if (assignments) {
+      const relevant = assignments.filter(item => String(item.dependency || '').toUpperCase() === resolved.codigoOficina.toUpperCase())
+      check('activeAssignments', relevant.length === 0, relevant.length, 'ADMIN_GENERAL_ACTIVE_ASSIGNMENTS_EXIST')
+    }
+    if (dispatches) {
+      const isTerminalStatus = status => ['CERRADO', 'CANCELADO', 'CANCELADA', 'COMPLETADO', 'COMPLETADA', 'RECHAZADO', 'RECHAZADA']
+        .includes(String(status || '').toUpperCase())
+      const relevant = dispatches.filter(record => {
+        const hasActiveRecipient = record.recipients?.some(recipient =>
+          String(recipient.dependency || '').toUpperCase() === resolved.codigoOficina.toUpperCase() && !isTerminalStatus(recipient.status))
+        const hasOpenOutgoing = String(record.senderDependency || '').toUpperCase() === resolved.codigoOficina.toUpperCase() &&
+          (!Array.isArray(record.recipients) || !record.recipients.length || record.recipients.some(recipient => !isTerminalStatus(recipient.status)))
+        return hasActiveRecipient || hasOpenOutgoing
+      })
+      check('activeDispatches', relevant.length === 0, relevant.length, 'ADMIN_GENERAL_ACTIVE_DISPATCHES_EXIST')
+    }
+    if (auditAssessment) check('administrativeAudit', auditAssessment.safeToRecover === true, auditAssessment.pendingOperationCount + auditAssessment.ambiguousOperationCount,
+      'ADMIN_GENERAL_PENDING_OPERATIONS_EXIST')
+
+    const officeFolders = settings.officeInboxNodeIds?.[resolved.codigoOficina.toUpperCase()]
+    const folderKeys = ['borradores', 'emitidos', 'porAtender', 'porConocimiento', 'cerrados']
+    if (!officeFolders || folderKeys.some(key => !uuid.test(officeFolders[key] || ''))) {
+      check('documentFolderInventory', false, null, 'ADMIN_GENERAL_DOCUMENT_COVERAGE_REQUIRED')
+    } else {
+      try {
+        const folderEntries = await Promise.all(folderKeys.map(async key => {
+          const folder = await getNode(officeFolders[key])
+          if (folder.nodeType !== 'cm:folder' || folder.isFolder !== true) fail('ADMIN_GENERAL_OFFICE_FOLDER_INVALID', 409)
+          return [key, folder]
+        }))
+        const pendingFolder = folderEntries.find(([key]) => key === 'porAtender')?.[1]
+        const pendingDocuments = await children(pendingFolder.id)
+        check('pendingDocuments', pendingDocuments.length === 0, pendingDocuments.length, 'ADMIN_GENERAL_PENDING_DOCUMENTS_EXIST')
+        check('documentFoldersPreserved', true, folderEntries.length)
+      } catch {
+        check('documentFolderInventory', false, null, 'ADMIN_GENERAL_DOCUMENT_COVERAGE_REQUIRED')
+      }
+    }
+    // Retirement never deletes historical documents, audit entries, or number sequences.
+    check('numberingPreserved', true, null)
+    try {
+      const auditContainer = await assertContainer(auditParentId, 'Auditoria_Administrativa')
+      check('auditAppendPermission', auditContainer.allowableOperations?.includes('create') === true, null, 'ADMIN_GENERAL_AUDIT_CREATE_FORBIDDEN')
+    } catch { check('auditAppendPermission', false, null, 'ADMIN_GENERAL_AUDIT_INVENTORY_REQUIRED') }
+
+    const directorId = resolved.directorOficina || ''
+    if (directorId) {
+      const activeDirectorAssignments = assignments?.filter(item => item.userId === directorId && item.status !== 'INACTIVA' && item.active !== false)
+      const activeDirectorDispatches = dispatches?.filter(record => record.senderUserId === directorId &&
+        (!Array.isArray(record.recipients) || !record.recipients.length || record.recipients.some(recipient =>
+          !['CERRADO', 'CANCELADO', 'CANCELADA', 'COMPLETADO', 'COMPLETADA', 'RECHAZADO', 'RECHAZADA'].includes(String(recipient.status || '').toUpperCase()))) ||
+        record.recipients?.some(recipient => recipient.userId === directorId &&
+          !['CERRADO', 'CANCELADO', 'CANCELADA', 'COMPLETADO', 'COMPLETADA', 'RECHAZADO', 'RECHAZADA'].includes(String(recipient.status || '').toUpperCase())))
+      check('directorResponsibilities', Array.isArray(activeDirectorAssignments) && Array.isArray(activeDirectorDispatches) &&
+        !activeDirectorAssignments.length && !activeDirectorDispatches.length,
+      (activeDirectorAssignments?.length ?? 0) + (activeDirectorDispatches?.length ?? 0), 'ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES')
+    } else check('directorResponsibilities', true, 0)
+
+    return { allowed: blockers.length === 0, office: removalOfficeSummary(resolved), checks, blockers }
+
+  }
+
+  async function retireOffice(code, actorId, input = {}) {
+    assertWritable()
+    const operationId = operationKey(input.operationId)
+    const assessment = await officeRemovalStatus(code)
+    if (!assessment.allowed) fail(assessment.blockers[0] || 'ADMIN_GENERAL_OFFICE_RETIREMENT_BLOCKED', 409)
+    const office = await resolveOffice(code)
+    const operation = { operationId, action: 'RETIRAR_OFICINA', officeCode: office.codigoOficina, actorId,
+      before: JSON.stringify({ oficinaActiva: office.oficinaActiva, directorOficina: office.directorOficina || null }),
+      after: JSON.stringify({ oficinaActiva: false, directorOficina: null, groupPreserved: true, historyPreserved: true }) }
+    await appendAudit({ ...operation, phase: 'INICIADA', result: 'INICIADA' })
+    try {
+      const directorId = office.directorOficina || ''
+      if (directorId) {
+        const directionGroup = getDirectionGroup()
+        const directionMembers = await groupMembers(directionGroup)
+        if (directionMembers.some(entry => entry.memberType === 'PERSON' && entry.id === directorId)) {
+          const otherOffices = (await listOffices()).filter(item => item.id !== office.id)
+          const groups = await personGroups(directorId)
+          const groupIds = new Set(groups.map(item => item.id))
+          const mappedDependencies = new Set(Object.values(settings.groupMappings?.dependencies || {}).flat())
+          const retainsDirectorAuthority = otherOffices.some(item => item.directorOficina === directorId ||
+            !item.directorOficina && mappedDependencies.has(item.grupoOficina) && groupIds.has(item.grupoOficina))
+          if (!retainsDirectorAuthority) await removeGroupMember(directionGroup, directorId)
+        }
+        await removeGroupMember(office.grupoOficina, directorId)
+      }
+      await request(`${CORE}/nodes/${encodeURIComponent(office.id)}`, { method: 'PUT', body: { properties: {
+        'gdo:oficinaActiva': false, 'gdo:directorOficina': null,
+      } } })
+      const verified = mapOffice(await getNode(office.id), officesParentId)
+      if (verified.oficinaActiva !== false || verified.directorOficina) fail('ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN', 502)
+      await appendAudit({ ...operation, phase: 'COMPLETADA', result: 'COMPLETADA' })
+      return verified
+    } catch (error) {
+      try { await appendAudit({ ...operation, phase: 'PARCIAL', result: 'REVISION_REQUERIDA', detail: error.code || 'ERROR' }) } catch { /* keep uncertainty recorded as an open operation */ }
+      throw error
+    }
   }
 
   async function getPerson(id) {
@@ -1011,7 +1158,13 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
 
   return { capabilities, listOffices, planExistingOfficeLinks, linkExistingOffices, createOffice, updateOffice, assignDirector,
     directorCandidates, listAudit, assessLegacyLeaseRecovery, getNode, officeMembers, participantCandidates, addParticipant,
-    officeRemovalStatus, createLocalUser, listUsers, localUserOffices }
+    officeRemovalStatus, retireOffice, createLocalUser, listUsers, localUserOffices }
+}
+
+function removalOfficeSummary(office) {
+  return { id: office?.id || null, code: office?.codigoOficina || '', name: office?.nombreOficina || '',
+    acronym: office?.siglaOficina || '', directorId: office?.directorOficina || null,
+    directorName: office?.directorDisplayName || office?.directorOficina || 'Sin Director asignado' }
 }
 
 function validateNewOffice(input) {

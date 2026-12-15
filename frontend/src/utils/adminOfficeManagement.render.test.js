@@ -16,12 +16,15 @@ test('office management renders the searchable table, detail tabs and persisted 
     const { OfficeTable, OfficeDetail, OfficeStructure } = await server.ssrLoadModule('/src/pages/AdminOfficeManagement.jsx')
     const office = { id: 'fixture-office', codigoOficina: 'DA', siglaOficina: 'DA', nombreOficina: 'Admisiones', grupoOficina: 'GROUP_GD_DA', allowableOperations: ['update'] }
     const other = { codigoOficina: 'XYZ', siglaOficina: 'XYZ', nombreOficina: 'Otra oficina' }
-    const table = renderToStaticMarkup(createElement(OfficeTable, { rows: [office, other], counts: { DA: 3 }, search: 'admis' }))
+    const table = renderToStaticMarkup(createElement(OfficeTable, { rows: [office, other], counts: { DA: 3 }, search: 'admis', canRetire: true }))
     assert.match(table, /<table/)
     assert.match(table, /Admisiones/)
     assert.doesNotMatch(table, /Otra oficina/)
     assert.match(table, /Ver y administrar oficina/)
-    assert.match(table, /Eliminar oficina y grupo/)
+    assert.match(table, /Retirar oficina/)
+    assert.doesNotMatch(table, /disabled=""/)
+    const blockedTable = renderToStaticMarkup(createElement(OfficeTable, { rows: [office], counts: { DA: 3 }, search: '', canRetire: false }))
+    assert.match(blockedTable, /disabled=""/)
     const { AdminOfficeManagement } = await server.ssrLoadModule('/src/pages/AdminOfficeManagement.jsx')
     const management = renderToStaticMarkup(createElement(AdminOfficeManagement, { offices: [], directory: [], csrfToken: '', canEdit: false, canDirectorAssign: false }))
     assert.match(management, /placeholder="Buscar oficina por nombre o sigla"/)
