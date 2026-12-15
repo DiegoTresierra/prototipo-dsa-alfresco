@@ -231,6 +231,7 @@ export const config = {
   },
   adminGeneral: {
     documentRootId: process.env.ALFRESCO_DOCUMENT_ROOT_NODE_ID || '',
+    generalUsersGroupId: process.env.GD_GENERAL_USERS_GROUP || '',
     officesContainerNodeId: process.env.ALFRESCO_OFFICES_PARENT_ID || '',
     auditContainerNodeId: process.env.ALFRESCO_ADMIN_AUDIT_PARENT_ID || '',
     pilotUserId: process.env.ADMIN_GENERAL_PILOT_USER_ID || '',

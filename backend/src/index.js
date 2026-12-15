@@ -744,7 +744,7 @@ app.get('/api/admin/general/directors/candidates', requireSession, requireAdminG
   response.set('Cache-Control', 'no-store')
   if (Object.keys(request.query).some(key => !['search', 'officeCode'].includes(key)) ||
       typeof request.query.search !== 'string' || request.query.search.length > 120 ||
-      typeof request.query.officeCode === 'string' && request.query.officeCode.length > 32) {
+      request.query.officeCode !== undefined && (typeof request.query.officeCode !== 'string' || request.query.officeCode.length > 32)) {
     return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
   }
   try {
@@ -811,6 +811,8 @@ app.post(officeManagementPath + '/provision', requireSession, requireCsrf, requi
   trackAdminGeneralOperation('PROVISION_OFFICE'),
   officeManagementResponse((service, request) => service.provisionOffice(request.params.code, request.body, request.session.alfresco.id)))
 
+app.get(officeManagementPath + '/director-candidates', requireSession, requireAdminGeneral,
+  officeManagementResponse(async (service, request) => ({ candidates: await service.directorCandidates(request.query.search, request.params.code) })))
 app.post(officeManagementPath + '/director', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
   trackAdminGeneralOperation('ASSIGN_OFFICE_DIRECTOR'),
   officeManagementResponse((service, request) => service.assignDirector(request.params.code, request.body, request.session.alfresco.id)))
@@ -823,6 +825,8 @@ app.get('/api/admin/general/users', requireSession, requireAdminGeneral,
     ])
     return { units: units.units, assignments: assignments.assignments }
   })))
+app.get('/api/admin/general/users/group-status', requireSession, requireAdminGeneral,
+  officeManagementResponse(service => service.generalUsersGroupStatus()))
 app.get('/api/admin/general/users/local/offices', requireSession, requireAdminGeneral,
   officeManagementResponse(async service => ({ offices: await service.localUserOffices() })))
 app.post('/api/admin/general/users/local', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('CREATE_LOCAL_USER'), async (request, response) => {
@@ -840,6 +844,9 @@ app.get(officeManagementPath + '/candidates', requireSession, requireAdminGenera
 app.post(officeManagementPath + '/members', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
   trackAdminGeneralOperation('ADD_OFFICE_MEMBER'),
   officeManagementResponse((service, request) => service.addParticipant(request.params.code, request.body, request.session.alfresco.id)))
+app.delete(officeManagementPath + '/members', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  trackAdminGeneralOperation('REMOVE_OFFICE_MEMBER'),
+  officeManagementResponse((service, request) => service.removeParticipant(request.params.code, request.body, request.session.alfresco.id)))
 app.get(officeManagementPath + '/removal-status', requireSession, requireAdminGeneral,
   officeManagementResponse(async (service, request) => {
     const assessment = await service.officeRemovalStatus(request.params.code, request.query.userId,

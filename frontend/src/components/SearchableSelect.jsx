@@ -1,8 +1,11 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 
 /* eslint-disable react/prop-types */
-export function SearchableSelect({ label, options, value, onChange, placeholder, required = false, disabled = false }) {
+export function SearchableSelect({ label, options, value, onChange, placeholder, required = false, disabled = false,
+  emptyMessage = 'No se encontraron opciones.', noResultsMessage = 'No se encontraron opciones.', onOpen, onSearch,
+  loading = false, loadingMessage = 'Cargando...', loadError = false, errorMessage = 'No se pudieron cargar las opciones.' }) {
   const listId = useId()
+  const openRef = useRef(false)
   const [isOpen, setIsOpen] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [query, setQuery] = useState('')
@@ -17,16 +20,26 @@ export function SearchableSelect({ label, options, value, onChange, placeholder,
     onChange(option.id)
     setQuery(option.label)
     setIsEditing(false)
+    openRef.current = false
     setIsOpen(false)
+  }
+  const openOptions = () => {
+    if (openRef.current) return
+    openRef.current = true
+    setQuery('')
+    setIsEditing(true)
+    setIsOpen(true)
+    onOpen?.()
   }
 
   const handleKeyDown = (event) => {
     if (event.key === 'Escape') {
+      openRef.current = false
       setIsOpen(false)
       setIsEditing(false)
       setQuery('')
     }
-    if (event.key === 'ArrowDown') setIsOpen(true)
+    if (event.key === 'ArrowDown') { openRef.current = true; setIsOpen(true) }
     if (event.key === 'Enter' && isOpen && enabledOptions.length > 0) {
       event.preventDefault()
       chooseOption(enabledOptions[0])
@@ -45,9 +58,10 @@ export function SearchableSelect({ label, options, value, onChange, placeholder,
         autoComplete="off"
         disabled={disabled}
         id={`${listId}-input`}
-        onBlur={() => { setIsOpen(false); setIsEditing(false); setQuery('') }}
-        onChange={(event) => { setQuery(event.target.value); setIsEditing(true); setIsOpen(true); onChange('') }}
-        onFocus={() => { setQuery(''); setIsEditing(true); setIsOpen(true) }}
+        onBlur={() => { openRef.current = false; setIsOpen(false); setIsEditing(false); setQuery('') }}
+        onChange={(event) => { setQuery(event.target.value); setIsEditing(true); setIsOpen(true); onChange(''); onSearch?.(event.target.value) }}
+        onFocus={openOptions}
+        onClick={openOptions}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         role="combobox"
@@ -55,7 +69,10 @@ export function SearchableSelect({ label, options, value, onChange, placeholder,
         value={inputValue}
       />
       {isOpen && <div className="searchable-select__options" id={listId} role="listbox">
-        {filteredOptions.length === 0 ? <p className="searchable-select__empty">No se encontraron opciones.</p> : filteredOptions.map((option) => (
+        {loading ? <p className="searchable-select__empty">{loadingMessage}</p>
+          : loadError ? <p className="searchable-select__empty" role="alert">{errorMessage}</p>
+            : filteredOptions.length === 0 ? <p className="searchable-select__empty">{query.trim() ? noResultsMessage : emptyMessage}</p>
+              : filteredOptions.map((option) => (
           <button
             aria-disabled={option.disabled || undefined}
             aria-selected={option.id === value}
@@ -68,7 +85,7 @@ export function SearchableSelect({ label, options, value, onChange, placeholder,
             type="button"
           >
             <span>{option.label}</span>
-            {option.disabled && <small>No disponible para este piloto</small>}
+            {option.disabled && <small>{option.disabledReason || 'No disponible para esta asignación'}</small>}
           </button>
         ))}
       </div>}

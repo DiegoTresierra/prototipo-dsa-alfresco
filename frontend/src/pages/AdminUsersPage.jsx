@@ -17,6 +17,11 @@ const messages = {
   ADMIN_GENERAL_ALFRESCO_ACCOUNT_REJECTED: 'Alfresco rechazó el alta. Revisa los datos y la política de contraseña del repositorio.',
   ADMIN_GENERAL_ALFRESCO_FORBIDDEN: 'La sesión no tiene permiso efectivo para crear la cuenta en Alfresco.',
   ADMIN_GENERAL_USER_OUTCOME_UNKNOWN: 'Alfresco no confirmó el resultado. Revisa el directorio o reintenta desde este formulario con los mismos datos.',
+  ADMIN_GENERAL_USERS_GROUP_REQUIRED: 'Falta configurar el grupo general de usuarios documentales.',
+  ADMIN_GENERAL_USERS_GROUP_NOT_FOUND: 'No se encontró el grupo Usuarios de Gestión Documental UAC en Alfresco.',
+  ADMIN_GENERAL_USERS_GROUP_INVALID: 'El identificador del grupo general no coincide con el grupo institucional esperado.',
+  ADMIN_GENERAL_USER_NOT_IN_GENERAL_GROUP: 'El usuario no pertenece al grupo Usuarios de Gestión Documental UAC.',
+  ADMIN_GENERAL_GENERAL_GROUP_MEMBERSHIP_PENDING: 'La cuenta fue creada, pero su incorporación al grupo general quedó pendiente. Reintenta la operación; no se creará otra cuenta.',
 }
 const initialFilters = { search: '', office: '', origin: '', status: '' }
 
@@ -47,6 +52,8 @@ export function AdminUsersPage({ institutionalAccounts, csrfToken, canCreate, on
   const [filters, setFilters] = useState(initialFilters)
   const [pages, setPages] = useState([0])
   const [data, setData] = useState({ users: [], offices: [], next: null })
+  const [groupStatus, setGroupStatus] = useState(null)
+  const [groupStatusError, setGroupStatusError] = useState('')
   const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
@@ -64,6 +71,14 @@ export function AdminUsersPage({ institutionalAccounts, csrfToken, canCreate, on
       .finally(() => { if (!abort.signal.aborted) setLoading(false) })
     return () => abort.abort()
   }, [filters, skip, revision])
+
+  useEffect(() => {
+    const abort = new AbortController()
+    apiFetch(usersPath + '/group-status', { credentials: 'include', signal: abort.signal })
+      .then(readResponse).then(result => { if (!abort.signal.aborted) { setGroupStatus(result); setGroupStatusError('') } })
+      .catch(reason => { if (!abort.signal.aborted) setGroupStatusError(reason.message) })
+    return () => abort.abort()
+  }, [revision])
 
   useEffect(() => {
     if (!openCreateOnMount) return
@@ -94,6 +109,21 @@ export function AdminUsersPage({ institutionalAccounts, csrfToken, canCreate, on
   }
 
   return <section aria-label="Directorio de usuarios">
+    <section className="panel-card" aria-label="Grupo general de usuarios">
+      <h2>Usuarios de Gestión Documental UAC</h2>
+      {groupStatusError && <p role="alert" className="form-message form-message--error">{groupStatusError}</p>}
+      {groupStatus && <>
+        <p role="status">{groupStatus.exists
+          ? `${groupStatus.group.memberCount} integrante(s): ${groupStatus.group.directMemberCount} directo(s) y ${groupStatus.group.indirectMemberCount} indirecto(s).`
+          : 'El grupo general aún no está disponible en Alfresco. Las asignaciones y altas permanecen bloqueadas.'}</p>
+        {groupStatus.pendingRegularization.length > 0 && <>
+          <p>{groupStatus.pendingRegularization.length} cuenta(s) identificada(s) fuera del grupo general. No se modificaron sus membresías.</p>
+          <ul>{groupStatus.pendingRegularization.map(user => <li key={user.id}>{user.name} ({user.id}){user.missingAccount ? ' · cuenta no encontrada' : ''}</li>)}</ul>
+        </>}
+        {!groupStatus.pendingRegularization.length && groupStatus.regularizationSourcesComplete && <p>No se detectaron cuentas pendientes de regularización en las fuentes consultadas.</p>}
+        {!groupStatus.regularizationSourcesComplete && <p role="status">La lectura de asignaciones jerárquicas no está disponible; la relación de regularización podría estar incompleta.</p>}
+      </>}
+    </section>
     <div className="admin-general-page__office-toolbar">
       <form onSubmit={event => { event.preventDefault(); applyFilter('search', search.trim()) }}>
         <label className="form-field"><span>Buscar por nombre o usuario</span>

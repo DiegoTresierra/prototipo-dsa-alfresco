@@ -5,7 +5,6 @@ import { AdminOfficeManagement } from './AdminOfficeManagement'
 import { AdminUsersPage } from './AdminUsersPage'
 import { AdminGeneralAudit } from './AdminGeneralAudit'
 import { apiFetch } from '../api/client'
-import { fetchAllAdminGeneralUsers } from '../api/adminGeneralUsers'
 import { Icon } from '../components/Icon'
 import { adminGeneralOverviewCounts, formatAdminActivityDate, recentAdminActivity } from '../utils/adminGeneralOverview'
 import './AdminGeneralPage.css'
@@ -52,11 +51,10 @@ export function AdminGeneralPage({ session, onLogout }) {
   const [officeDraft, setOfficeDraft] = useState(null)
   const [editingOffice, setEditingOffice] = useState('')
   const [savingOffice, setSavingOffice] = useState(false)
-  const [directorSearch, setDirectorSearch] = useState('')
-  const [directorCandidates, setDirectorCandidates] = useState([])
-  const [searchingDirectors, setSearchingDirectors] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+
+
 
   const loadDirectory = useCallback(async (query = '') => {
     setLoading(true)
@@ -229,38 +227,15 @@ export function AdminGeneralPage({ session, onLogout }) {
     finally { setSavingOffice(false) }
   }
 
-  async function searchDirectors(searchValue = directorSearch) {
-    const search = searchValue.trim()
-    if ((search && search.length < 2) || searchingDirectors) return
-    setSearchingDirectors(true)
-    setError('')
-    setDirectorCandidates([])
-    try { setDirectorCandidates(await fetchAllAdminGeneralUsers(search)) }
-    catch (reason) { setError(reason.message) }
-    finally { setSearchingDirectors(false) }
-  }
-  function directorBlockReason(person, officeCode = '') {
-    const assigned = offices.find(item => item.directorOficina === person.id && item.codigoOficina.toUpperCase() !== officeCode.toUpperCase())
-    if (assigned) return `Ya dirige ${assigned.nombreOficina || assigned.codigoOficina}`
-    if (person.status !== 'enabled') return 'Cuenta inactiva o sin estado verificable'
-    if (person.role && person.role !== 'direccion') return 'Tiene otra función documental asignada'
-    const otherOffice = person.offices?.find(item => item.code.toUpperCase() !== officeCode.toUpperCase())
-    if (person.role === 'direccion' && otherOffice) return `Ya ejerce Dirección en ${otherOffice.name}`
-    return ''
-  }
-
   function beginOfficeCreation() {
     if (!capabilities?.capabilities?.officeCreate) return
     setActivePanel('oficinas')
     setEditingOffice('')
-    setDirectorSearch('')
-    setDirectorCandidates([])
-    setOfficeDraft({ siglaOficina: '', nombreOficina: '', descripcionOficina: '', directorOficina: '', operationId: crypto.randomUUID() })
-    void searchDirectors('')
+    setOfficeDraft({ siglaOficina: '', nombreOficina: '', descripcionOficina: '', operationId: crypto.randomUUID() })
   }
 
   function beginUserCreation() {
-    if (!(capabilities?.capabilities?.pilotLeaseReady && capabilities?.capabilities?.auditAppendAllowed)) return
+    if (capabilities?.capabilities?.userCreate !== true) return
     setOpenUserCreateOnMount(true)
     setActivePanel('usuarios')
   }
@@ -276,6 +251,8 @@ export function AdminGeneralPage({ session, onLogout }) {
   ]
 
   const generatedCode = officeDraft?.siglaOficina.trim().toUpperCase() || ''
+  const canSaveNewOffice = Boolean(officeDraft?.nombreOficina.trim() &&
+    /^[A-Z][A-Z0-9]{0,15}$/.test(generatedCode))
   const section = sections[activePanel] || sections.inicio
   const user = {
     acronym: 'ADM', office: 'Administración general', name: session.user?.name || 'Administrador general',
@@ -387,38 +364,14 @@ export function AdminGeneralPage({ session, onLogout }) {
                 <label className="form-field"><span>Sigla</span>
                   <input required readOnly={Boolean(editingOffice)} maxLength={16} pattern="[A-Za-z][A-Za-z0-9]{0,15}" value={officeDraft.siglaOficina} onChange={event => setOfficeDraft(value => ({ ...value, siglaOficina: event.target.value.toUpperCase() }))} />
                 </label>
-                {!editingOffice && <div className="form-field form-field--full"><span>Director responsable *</span>
-                  <div className="admin-general-page__office-toolbar">
-                    <input aria-label="Buscar Director por nombre o usuario" type="search" value={directorSearch} onChange={event => setDirectorSearch(event.target.value)} onKeyDown={event => {
-                      if (event.key === 'Enter') { event.preventDefault(); void searchDirectors(directorSearch) }
-                    }} placeholder="Nombres, apellidos o usuario" />
-                    <button className="button-secondary" type="button" onClick={() => void searchDirectors(directorSearch)} disabled={searchingDirectors || Boolean(directorSearch.trim() && directorSearch.trim().length < 2)}>{searchingDirectors ? 'Buscando…' : 'Buscar'}</button>
-                  </div>
-                  <select required disabled={searchingDirectors} aria-label="Director responsable" aria-describedby="office-director-candidate-status" value={officeDraft.directorOficina || ''} onChange={event => setOfficeDraft(value => ({ ...value, directorOficina: event.target.value }))}>
-                    <option value="">Selecciona un usuario institucional</option>
-                    {directorCandidates.map(person => {
-                      const blocked = directorBlockReason(person)
-                      return <option key={person.id} value={person.id} disabled={Boolean(blocked)}>{person.name} · {person.id}{blocked ? ` · ${blocked}` : ''}</option>
-                    })}
-                  </select>
-                  <small id="office-director-candidate-status" role="status">{searchingDirectors ? 'Consultando usuarios de Alfresco…'
-                    : directorCandidates.length ? `${directorCandidates.length} usuario(s) en esta página. Las opciones no elegibles aparecen deshabilitadas.`
-                      : 'No hay usuarios en esta página del directorio.'}</small>
-                </div>}
                 <label className="form-field form-field--full"><span>Descripción y funciones</span>
                   <textarea maxLength={2000} value={officeDraft.descripcionOficina} onChange={event => setOfficeDraft(value => ({ ...value, descripcionOficina: event.target.value }))} />
                 </label>
-                <label className="form-field admin-general-page__office-field--technical"><span>Código institucional{!editingOffice && ' (automático)'}</span>
-                  <input readOnly value={editingOffice ? officeDraft.codigoOficina : generatedCode} />
-                </label>
-                <label className="form-field admin-general-page__office-field--technical"><span>Grupo institucional{!editingOffice && ' (automático)'}</span>
-                  <input readOnly value={editingOffice ? officeDraft.grupoOficina : generatedCode && 'GROUP_GD_' + generatedCode} />
-                </label>
               </div>
-              {!editingOffice && <p className="admin-general-page__detail">La oficina se activará al verificar el grupo, las carpetas y sus permisos.</p>}
-              <div className="admin-general-page__office-actions"><button className="button-secondary" onClick={() => { setOfficeDraft(null); setEditingOffice(''); setDirectorCandidates([]) }} type="button">Cancelar</button><button className="button-primary" disabled={!(editingOffice ? capabilities?.capabilities?.officeEdit : capabilities?.capabilities?.officeCreate) || savingOffice || !editingOffice && !officeDraft.directorOficina} type="submit">{savingOffice ? 'Guardando…' : 'Guardar oficina'}</button></div>
+              <div className="admin-general-page__office-actions"><button className="button-secondary" onClick={() => { setOfficeDraft(null); setEditingOffice('') }} type="button">Cancelar</button><button className="button-primary" disabled={!(editingOffice ? capabilities?.capabilities?.officeEdit : capabilities?.capabilities?.officeCreate) || savingOffice || !editingOffice && !canSaveNewOffice} type="submit">{savingOffice ? 'Guardando…' : 'Guardar oficina'}</button></div>
             </form>}
             <AdminOfficeManagement offices={offices} directory={directory?.offices || []} csrfToken={session.csrfToken}
+              canActivate={capabilities?.capabilities?.officeActivate}
               canEdit={capabilities?.capabilities?.officeEdit} canDirectorAssign={capabilities?.capabilities?.directorAssign}
               canRetire={capabilities?.capabilities?.officeRetire} onEdit={office => {
                 setEditingOffice(office.id)
@@ -429,7 +382,7 @@ export function AdminGeneralPage({ session, onLogout }) {
               officeSaveError={editingOffice ? error : ''} />
           </div>}
           {activePanel === 'usuarios' && capabilities && <AdminUsersPage institutionalAccounts={capabilities.capabilities?.institutionalAccounts} csrfToken={session.csrfToken}
-            canCreate={capabilities.capabilities?.pilotLeaseReady && capabilities.capabilities?.auditAppendAllowed}
+            canCreate={capabilities.capabilities?.userCreate === true}
             onAuditRefresh={loadOfficeCatalog} openCreateOnMount={openUserCreateOnMount}
             onOpenCreateHandled={() => setOpenUserCreateOnMount(false)} />}
           {activePanel === 'historial-administrativo' && capabilities && <AdminGeneralAudit activeOperations={auditActiveOperations}

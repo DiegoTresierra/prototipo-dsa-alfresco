@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { apiFetch } from '../api/client'
-import { fetchAllAdminGeneralUsers } from '../api/adminGeneralUsers'
 
 const tabs = ['Información general', 'Estructura organizacional', 'Integrantes']
 const errors = {
@@ -38,6 +37,15 @@ const directorName = office => office.directorOficina
   : 'Sin Director asignado'
 const directorBlockReason = (person, office, offices, currentId = '') => {
   if (person.id === currentId) return 'Es el Director actual'
+  if (person.eligible === false) return ({
+    ADMIN_GENERAL_ACCOUNT_NOT_FOUND: 'La cuenta ya no existe en Alfresco',
+    ADMIN_GENERAL_ACCOUNT_DISABLED: 'Cuenta deshabilitada',
+    ADMIN_GENERAL_ACCOUNT_STATUS_UNVERIFIED: 'No se pudo verificar el estado de la cuenta',
+    ADMIN_GENERAL_TECHNICAL_ACCOUNT: 'Cuenta técnica reservada',
+    ADMIN_GENERAL_RESERVED_ADMIN_ACCOUNT: 'Cuenta administrativa reservada',
+    ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED: 'Ya está asignado como Director de otra oficina',
+    ADMIN_GENERAL_DIRECTOR_RESPONSIBILITIES: 'Tiene responsabilidades documentales activas',
+  })[person.ineligibilityReason] || 'No elegible para Dirección'
   const assigned = offices.find(item => item.directorOficina === person.id && item.codigoOficina.toUpperCase() !== office.codigoOficina.toUpperCase())
   if (assigned) return `Ya dirige ${assigned.nombreOficina || assigned.codigoOficina}`
   if (person.status !== 'enabled') return 'Cuenta inactiva o sin estado verificable'
@@ -48,7 +56,7 @@ const directorBlockReason = (person, office, offices, currentId = '') => {
 }
 const assignmentRole = item => item.role || (item.laneId === 'jefes' ? 'jefe-unidad' : 'especialista')
 const roleLabel = role => ({ 'jefe-unidad': 'Jefatura', especialista: 'Especialista' })[role] || role
-const officeStatus = office => office.id ? (office.oficinaActiva ? 'Activa' : 'Inactiva') : 'Pendiente de vinculación'
+const officeStatus = office => office.id ? (office.oficinaActiva ? 'Activa' : !office.directorOficina ? 'Inactiva · pendiente de Director' : 'Inactiva') : 'Pendiente de vinculación'
 
 async function officeRequest(code, resource, options) {
   const response = await apiFetch('/api/admin/general/offices/' + encodeURIComponent(code) + '/' + resource, { credentials: 'include', ...options })
@@ -230,24 +238,32 @@ export function OfficeDetail({ office, offices = [], csrfToken, canActivate, can
     const search = searchValue.trim()
     if ((search && search.length < 2) || saving || directorLoading) return
     setError(''); setDirectorCandidates([]); setDirectorLoading(true)
-    try { setDirectorCandidates(await fetchAllAdminGeneralUsers(search)); setDirectorChoice('') }
+    setDirectorChoice('')
+    try {
+      const result = await officeRequest(code, 'director-candidates?' + new URLSearchParams({ search }))
+      setDirectorCandidates(result.candidates)
+    }
     catch (reason) { setError(reason.message) }
     finally { setDirectorLoading(false) }
   }
   async function saveDirector(event) {
     event.preventDefault()
     if (!directorChoice || saving) return
+    if (directorIntent.current?.directorOficina !== directorChoice) {
+      directorIntent.current = { directorOficina: directorChoice, operationId: crypto.randomUUID() }
+    }
     setSaving(true); setError('')
     try {
       await officeRequest(code, 'director', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' },
-        body: JSON.stringify({ directorOficina: directorChoice, operationId: crypto.randomUUID() }) })
+        body: JSON.stringify(directorIntent.current) })
+      directorIntent.current = null
       setDirectorDialog(false); setDirectorCandidates([]); setDirectorChoice('')
       await onSaved(); await loadDetailData()
     } catch (reason) { setError(reason.message) }
     finally { setSaving(false) }
   }
 
-  const [functionalRole, setFunctionalRole] = useState('')
+  const directorIntent = useRef(null)
   const provisionKey = useRef(null)
   async function provision() {
     if (saving) return
@@ -264,9 +280,9 @@ export function OfficeDetail({ office, offices = [], csrfToken, canActivate, can
     finally { setSaving(false) }
   }
 
-  async function add(candidate, role = functionalRole) {
+  async function add(candidate) {
     if (saving || (pending && pending.userId !== candidate.id)) return
-    const intent = pending || { userId: candidate.id, functionalRole: role || undefined, operationId: crypto.randomUUID() }
+    const intent = pending || { userId: candidate.id, operationId: crypto.randomUUID() }
     setPending(intent); setSaving(true); setError('')
     try {
       await officeRequest(code, 'members', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' }, body: JSON.stringify(intent) })
@@ -351,14 +367,8 @@ export function OfficeDetail({ office, offices = [], csrfToken, canActivate, can
               <div className="admin-office-members__toolbar"><div><h3>Integrantes</h3><span>{memberRows.length} en total</span></div>
                 <button type="button" className="button-primary" disabled={!memberData.canAdd || saving} onClick={() => setAdding(value => !value)}>Incorporar participante</button></div>
               {!memberData.canAdd && <p className="admin-office-members__notice">La incorporación no está disponible para esta oficina.</p>}
-              {adding && <section className="admin-office-members__add" aria-label="Seleccionar cuenta institucional">
-                <label className="form-field">Función
-                  <select disabled={saving || Boolean(pending)} value={functionalRole} onChange={event => setFunctionalRole(event.target.value)}>
-                    <option value="">Solo pertenencia</option><option value="jefe-unidad">Jefatura de Unidad</option>
-                    <option value="especialista">Especialista</option>
-                  </select>
-                </label>
-                <form onSubmit={findCandidates}><label className="form-field"><span>Buscar cuenta institucional</span><input type="search" minLength={2} required value={candidateSearch} onChange={event => setCandidateSearch(event.target.value)} /></label>
+              {adding && <section className="admin-office-members__add" aria-label="Seleccionar usuario del sistema">
+                <form onSubmit={findCandidates}><label className="form-field"><span>Buscar usuario por nombre o usuario</span><input type="search" minLength={2} required value={candidateSearch} onChange={event => setCandidateSearch(event.target.value)} /></label>
                   <button type="submit" className="button-secondary" disabled={saving || Boolean(pending)}>Buscar</button></form>
                 {candidates?.map(candidate => <div key={candidate.id}>{candidate.name} <button type="button" className="button-secondary"
                   disabled={saving || Boolean(pending && pending.userId !== candidate.id)} onClick={() => add(candidate)}>{pending?.userId === candidate.id ? 'Reintentar' : 'Incorporar'}</button></div>)}
@@ -369,13 +379,7 @@ export function OfficeDetail({ office, offices = [], csrfToken, canActivate, can
               <div className="table-scroll"><table className="document-table admin-office-table"><thead><tr><th>Nombre completo</th><th>Usuario</th><th>Función</th><th>Unidad asignada</th><th>Estado</th><th>Acciones</th></tr></thead>
                 <tbody>{filteredMembers.map(member => <tr key={member.id}><td>{member.name || 'Sin nombre registrado'}</td><td>{member.id}</td><td>{memberRole(member.id)}</td><td>{memberUnits(member.id)}</td>
                   <td>{member.enabled === null ? 'Sin información' : member.enabled ? 'Activa' : 'Deshabilitada'}</td>
-                  <td>{memberData.canAdd && member.id !== directorId && !assignmentsFor(member.id).length &&
-                    <select aria-label={'Asignar función a ' + member.id} disabled={saving || Boolean(pending && pending.userId !== member.id)}
-                      value="" onChange={event => add(member, event.target.value)}>
-                      <option value="">Asignar función</option><option value="jefe-unidad">Jefatura de Unidad</option>
-                      <option value="especialista">Especialista</option>
-                    </select>}
-                    <button type="button" className="admin-office-icon admin-office-icon--danger" aria-label={'Retirar participante ' + member.id} title="Retirar participante" onClick={() => onRemove(member)}><Icon name="trash" /></button></td></tr>)}</tbody>
+                  <td><button type="button" className="admin-office-icon admin-office-icon--danger" aria-label={'Retirar participante ' + member.id} title="Retirar participante" onClick={() => onRemove(member)}><Icon name="trash" /></button></td></tr>)}</tbody>
               </table></div>
               {!filteredMembers.length && <p>No hay integrantes que coincidan con la búsqueda.</p>}
             </section>)}
@@ -403,14 +407,14 @@ function DirectorAssignmentDialog({ office, offices, currentId, currentName, sea
       <button type="submit" className="button-secondary" disabled={saving || loading || Boolean(search.trim() && search.trim().length < 2)}>{loading ? 'Buscando…' : 'Buscar'}</button>
     </form>
     <label className="form-field"><span>Nuevo Director</span><select required value={choice} onChange={event => setChoice(event.target.value)}>
-      <option value="">Selecciona un usuario institucional</option>
+      <option value="">Buscar y seleccionar usuario</option>
       {[...candidates].sort((a, b) => Number(b.offices?.some(item => item.code.toUpperCase() === office.codigoOficina.toUpperCase())) - Number(a.offices?.some(item => item.code.toUpperCase() === office.codigoOficina.toUpperCase())) || a.name.localeCompare(b.name, 'es')).map(person => {
         const blocked = directorBlockReason(person, office, offices, currentId)
         const memberOfThisOffice = person.offices?.some(item => item.code.toUpperCase() === office.codigoOficina.toUpperCase())
         return <option key={person.id} value={person.id} disabled={Boolean(blocked)}>{person.name} · {person.id}{memberOfThisOffice ? ' · Integrante de la oficina' : ''}{blocked ? ` · ${blocked}` : ''}</option>
       })}
     </select></label>
-    <p role="status">{loading ? 'Consultando usuarios de Alfresco…' : candidates.length ? `${candidates.length} usuario(s) en esta página. Las opciones no elegibles aparecen deshabilitadas.` : 'No hay usuarios para mostrar en esta página.'}</p>
+    <p role="status">{loading ? 'Cargando usuarios...' : candidates.length ? `${candidates.length} usuario(s) elegible(s) disponibles.` : 'No hay usuarios disponibles para esta asignación'}</p>
     <p>Al confirmar, el Director anterior perderá su función de Dirección. Su cuenta, pertenencia a la oficina e historial se conservarán.</p>
     <div className="admin-general-page__office-actions"><button type="button" className="button-secondary" disabled={saving} onClick={onCancel}>Cancelar</button>
       <button type="button" className="button-primary" disabled={saving || !choice || choice === currentId} onClick={onSubmit}>{saving ? 'Guardando…' : 'Confirmar cambio'}</button></div>
@@ -435,12 +439,12 @@ function RemovalReview({ office, member, csrfToken, close, onRetired }) {
     try {
       const query = member ? '?' + new URLSearchParams({ userId: member.id }) : ''
       const result = await officeRequest(office.codigoOficina, 'removal-status' + query)
-      if (member) setMessage(errors[result.reason] || 'El retiro requiere verificación adicional.')
+      if (member && !result.allowed) { setAssessment(null); setMessage(errors[result.reason] || 'El retiro requiere verificación adicional.') }
       else {
         setAssessment(result)
         setAuthorizationToken('')
-        setOperationId(result.allowed ? crypto.randomUUID() : '')
-        setMessage(result.allowed ? 'Las verificaciones están completas. Se requiere reautenticación.' : '')
+        if (result.allowed && !operationId) setOperationId(crypto.randomUUID())
+        setMessage(member ? 'Puedes confirmar el retiro del participante.' : result.allowed ? 'Las verificaciones están completas. Se requiere reautenticación.' : '')
       }
     } catch (reason) { setAssessment(reason.assessment || null); setMessage(reason.message) }
     finally { setLoading(false) }
@@ -464,9 +468,9 @@ function RemovalReview({ office, member, csrfToken, close, onRetired }) {
   async function retire() {
     setLoading(true)
     try {
-      await officeRequest(office.codigoOficina, '', { method: 'DELETE',
+      await officeRequest(office.codigoOficina, member ? 'members' : '', { method: 'DELETE',
         headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' },
-        body: JSON.stringify({ operationId, authorizationToken }) })
+        body: JSON.stringify(member ? { userId: member.id, operationId } : { operationId, authorizationToken }) })
       await onRetired?.()
       close()
     } catch (reason) {
@@ -489,6 +493,6 @@ function RemovalReview({ office, member, csrfToken, close, onRetired }) {
     <div className="admin-general-page__office-actions"><button type="button" className="button-secondary" disabled={loading} onClick={close}>Cancelar</button>
       <button type="button" className="button-secondary" disabled={loading} onClick={verify}>{loading ? 'Verificando…' : 'Verificar condiciones'}</button>
       {!member && assessment?.allowed && !authorizationToken && <button type="button" className="button-primary" disabled={loading || !password} onClick={reauthenticate}>{loading ? 'Verificando identidad…' : 'Reautenticar'}</button>}
-      {!member && authorizationToken && <button type="button" className="button-primary" disabled={loading} onClick={retire}>{loading ? 'Retirando…' : 'Confirmar retiro'}</button>}</div>
+      {(member ? assessment?.allowed : authorizationToken) && <button type="button" className="button-primary" disabled={loading} onClick={retire}>{loading ? 'Retirando…' : 'Confirmar retiro'}</button>}</div>
   </dialog>
 }
