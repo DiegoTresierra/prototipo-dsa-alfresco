@@ -253,7 +253,7 @@ test('office creation writes only through the injected Alfresco mock and appends
     }
     throw new Error(`unexpected mock request ${options.method || 'GET'} ${path}`)
   }
-  const service = createAdminGeneralService({ settings: { ...settings, groupMappings: { dependencies: { TST: 'GROUP_GD_TST', DSA: 'GROUP_GD_DSA' }, functions: { direccion: 'GROUP_GD_DIRECCION' } } }, authorization: 'Basic test', fetchImpl, writesReady: true, readAssignments: async () => assignmentRecords, readDispatches: async () => dispatchRecords })
+  const service = createAdminGeneralService({ settings: { ...settings, groupMappings: { dependencies: { TST: 'GROUP_GD_TST', DSA: 'GROUP_GD_DSA' }, functions: { direccion: 'GROUP_GD_DIRECCION' } } }, authorization: 'Basic test', fetchImpl, writesReady: true, readAssignments: async () => assignmentRecords, readUnits: async () => [], readDispatches: async () => dispatchRecords })
   const actor = 'pilot-admin-test'
   const input = { nombreOficina: 'Oficina de prueba' }
   await assert.rejects(service.createOffice({ ...input, siglaOficina: ' ' }, actor), /ADMIN_GENERAL_OFFICE_ACRONYM_INVALID/)
@@ -321,7 +321,12 @@ test('office creation writes only through the injected Alfresco mock and appends
     { allowed: false, reason: 'ADMIN_GENERAL_PARTICIPANT_RESPONSIBILITIES' })
   assert.deepEqual(await service.officeRemovalStatus('NEW', 'fixture-person', async () => []),
     { allowed: false, reason: 'ADMIN_GENERAL_DOCUMENT_COVERAGE_REQUIRED' })
-  assert.deepEqual(await service.officeRemovalStatus('NEW'), { allowed: false, reason: 'ADMIN_GENERAL_RELATION_INVENTORY_REQUIRED' })
+  const officeRemoval = await service.officeRemovalStatus('NEW')
+  assert.equal(officeRemoval.allowed, false)
+  assert.ok(officeRemoval.blockers.includes('ADMIN_GENERAL_OFFICE_MEMBERS_MUST_BE_REASSIGNED'))
+  assert.equal(officeRemoval.checks.retireableState.status, 'VERIFIED')
+  await assert.rejects(service.retireOffice('NEW', actor, { operationId: 'retire-test-0001' }), /ADMIN_GENERAL_OFFICE_MEMBERS_MUST_BE_REASSIGNED/)
+  assert.equal(byParent.get(auditContainer).some(entry => entry.properties['gdo:accionAdministrativa']?.startsWith('RETIRAR_OFICINA:')), false)
   const membershipAudit = byParent.get(auditContainer).filter(entry => entry.properties['gdo:usuarioAfectado'] === 'fixture-person')
   assert.deepEqual(membershipAudit.map(entry => entry.properties['gdo:accionAdministrativa']),
     ['INCORPORAR_PARTICIPANTE:INICIADA', 'INCORPORAR_PARTICIPANTE:PARCIAL', 'INCORPORAR_PARTICIPANTE:COMPLETADA'])

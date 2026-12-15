@@ -56,11 +56,12 @@ import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
 import { independentClosureRepository } from './independentClosureRepository.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
 import { listRecipientDependencies, officeReceiptTarget, readRecipientDirectory } from './recipientDirectory.js'
-import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession } from './adminGeneralAuthority.js'
+import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession, verifyAdminGeneralIdentity } from './adminGeneralAuthority.js'
 import { readAdminGeneralDirectory } from './adminGeneralDirectory.js'
 import { createAdminGeneralService } from './adminGeneralService.js'
 import { listAdminGeneralInFlight, trackAdminGeneralInFlight } from './adminGeneralInFlight.js'
 import { acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralWriteReady, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
+import { adminOfficeRemovalAssessmentFingerprint, consumeAdminOfficeRemovalAuthorization, issueAdminOfficeRemovalAuthorization } from './adminGeneralRemovalReauth.js'
 import { createLeaseLifecycle } from './leaseLifecycle.js'
 import { acquireOptionalPilotLease } from './optionalPilotLease.js'
 
@@ -494,6 +495,7 @@ function adminGeneralServiceFor(request) {
       config.dispatchPilot.proposalWritesEnabled && config.dispatchPilot.responseLinkWritesEnabled &&
       responseTimesWritesAvailable && responseTimesPilotLeaseIsHeld(config)),
     readAssignments: async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments,
+    readUnits: async dependency => (await hierarchyRepository.listUnits({ dependency, includeInactive: false })).units,
     readDispatches: async () => dispatchRepository.allRecords(request.session) })
 }
 
@@ -839,8 +841,67 @@ app.post(officeManagementPath + '/members', requireSession, requireCsrf, require
   trackAdminGeneralOperation('ADD_OFFICE_MEMBER'),
   officeManagementResponse((service, request) => service.addParticipant(request.params.code, request.body, request.session.alfresco.id)))
 app.get(officeManagementPath + '/removal-status', requireSession, requireAdminGeneral,
-  officeManagementResponse((service, request) => service.officeRemovalStatus(request.params.code, request.query.userId,
-    async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments)))
+  officeManagementResponse(async (service, request) => {
+    const assessment = await service.officeRemovalStatus(request.params.code, request.query.userId,
+      async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments)
+    const pending = listAdminGeneralInFlight()
+    if (!request.query.userId && pending.length) {
+      assessment.allowed = false
+      assessment.blockers = [...new Set([...(assessment.blockers || []), 'ADMIN_GENERAL_PENDING_OPERATIONS_EXIST'])]
+      assessment.checks = { ...(assessment.checks || {}), pendingOperations: { status: 'BLOCKED', count: pending.length } }
+    }
+    return assessment
+  }))
+app.post(officeManagementPath + '/removal-reauth', requireSession, requireCsrf, requireAdminGeneral, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  const password = request.body?.password
+  const operationId = request.body?.operationId
+  if (typeof password !== 'string' || !password || password.length > 512 ||
+      typeof operationId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(operationId)) {
+    return response.status(400).json({ error: 'ADMIN_GENERAL_REAUTH_REQUIRED' })
+  }
+  try {
+    const basic = `Basic ${Buffer.from(`${request.session.alfresco.id}:${password}`).toString('base64')}`
+    const identity = await getAlfrescoIdentity(config.alfrescoTarget, basic)
+    if (identity.id !== request.session.alfresco.id || identity.enabled !== true || identity.capabilities?.isAdmin !== true ||
+        !await verifyAdminGeneralIdentity(config, identity)) return response.status(401).json({ error: 'ADMIN_GENERAL_REAUTH_FAILED' })
+    const assessment = await adminGeneralServiceFor(request).officeRemovalStatus(request.params.code)
+    if (listAdminGeneralInFlight().length) {
+      assessment.allowed = false
+      assessment.blockers = [...new Set([...(assessment.blockers || []), 'ADMIN_GENERAL_PENDING_OPERATIONS_EXIST'])]
+    }
+    if (!assessment.allowed) return response.status(409).json({ error: assessment.blockers?.[0] || 'ADMIN_GENERAL_OFFICE_RETIREMENT_BLOCKED', assessment })
+    const grant = issueAdminOfficeRemovalAuthorization({ sessionId: request.session.id, userId: identity.id,
+      officeId: assessment.office.id, officeCode: assessment.office.code, operationId,
+      assessmentFingerprint: adminOfficeRemovalAssessmentFingerprint(assessment) })
+    return response.json(grant)
+  } catch (error) {
+    return response.status(error.status || 503).json({ error: error.status === 401 || error.status === 403 ? 'ADMIN_GENERAL_REAUTH_FAILED' : error.code || 'ADMIN_GENERAL_REAUTH_UNAVAILABLE' })
+  }
+})
+app.delete(officeManagementPath, requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  trackAdminGeneralOperation('RETIRE_OFFICE'), async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const { authorizationToken, operationId } = request.body || {}
+    try {
+      const assessment = await adminGeneralServiceFor(request).officeRemovalStatus(request.params.code)
+      const otherOperations = listAdminGeneralInFlight().filter(item => item.operationId !== operationId)
+      if (otherOperations.length) {
+        assessment.allowed = false
+        assessment.blockers = [...new Set([...(assessment.blockers || []), 'ADMIN_GENERAL_PENDING_OPERATIONS_EXIST'])]
+      }
+      const binding = { sessionId: request.session.id, userId: request.session.alfresco.id,
+        officeId: assessment.office?.id, officeCode: assessment.office?.code, operationId,
+        assessmentFingerprint: adminOfficeRemovalAssessmentFingerprint(assessment) }
+      if (!assessment.allowed || !consumeAdminOfficeRemovalAuthorization(authorizationToken, binding)) {
+        return response.status(409).json({ error: assessment.allowed ? 'ADMIN_GENERAL_REAUTH_REQUIRED' : assessment.blockers?.[0] || 'ADMIN_GENERAL_OFFICE_RETIREMENT_BLOCKED', assessment })
+      }
+      const office = await adminGeneralServiceFor(request).retireOffice(request.params.code, request.session.alfresco.id, { operationId })
+      return response.json({ office, retired: true })
+    } catch (error) {
+      return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_RETIREMENT_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) })
+    } finally { releaseAdminGeneralInFlight(request) }
+  })
 app.get(officeManagementPath + '/structure', requireSession, requireAdminGeneral,
   officeManagementResponse(async (_service, request) => {
     const code = request.params.code.toUpperCase()

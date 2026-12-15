@@ -20,6 +20,16 @@ const errors = {
   ADMIN_GENERAL_PARTICIPANT_RESPONSIBILITIES: 'El participante tiene una función o asignación activa que debe reasignarse.',
   ADMIN_GENERAL_DOCUMENT_COVERAGE_REQUIRED: 'El retiro está bloqueado hasta verificar todas las responsabilidades documentales de la cuenta.',
   ADMIN_GENERAL_RELATION_INVENTORY_REQUIRED: 'La eliminación está bloqueada hasta verificar permisos, bandejas, documentos y relaciones del grupo. Se conserva la ficha institucional.',
+  ADMIN_GENERAL_PROTECTED_OFFICE: 'DSA y DTI no se pueden retirar desde esta operación.',
+  ADMIN_GENERAL_OFFICE_ALREADY_INACTIVE: 'La oficina ya está inactiva.',
+  ADMIN_GENERAL_OFFICE_MEMBERS_MUST_BE_REASSIGNED: 'Primero reasigna o retira los integrantes restantes de la oficina.',
+  ADMIN_GENERAL_ACTIVE_UNITS_EXIST: 'La oficina conserva unidades activas.',
+  ADMIN_GENERAL_ACTIVE_ASSIGNMENTS_EXIST: 'La oficina conserva asignaciones activas.',
+  ADMIN_GENERAL_ACTIVE_DISPATCHES_EXIST: 'La oficina conserva encargos documentales sin cerrar.',
+  ADMIN_GENERAL_PENDING_OPERATIONS_EXIST: 'Hay operaciones administrativas pendientes; espera a que concluyan y vuelve a verificar.',
+  ADMIN_GENERAL_REAUTH_REQUIRED: 'Vuelve a autenticarte para autorizar este retiro.',
+  ADMIN_GENERAL_REAUTH_FAILED: 'La reautenticación falló. Verifica tu contraseña institucional.',
+  ADMIN_GENERAL_OFFICE_RETIREMENT_BLOCKED: 'La oficina no cumple las condiciones para retirarse de forma segura.',
 }
 
 const matches = (values, query) => values.some(value => String(value || '').toLocaleLowerCase('es').includes(query.trim().toLocaleLowerCase('es')))
@@ -44,13 +54,13 @@ async function officeRequest(code, resource, options) {
   const response = await apiFetch('/api/admin/general/offices/' + encodeURIComponent(code) + '/' + resource, { credentials: 'include', ...options })
   const body = await response.json().catch(() => ({}))
   if (!response.ok) {
-    throw Object.assign(new Error(errors[body.error] || 'No se pudo completar la operación. Revisa el historial antes de repetirla.'), { code: body.error })
+    throw Object.assign(new Error(errors[body.error] || 'No se pudo completar la operación. Revisa el historial antes de repetirla.'), { code: body.error, assessment: body.assessment })
   }
   return body
 }
 
 /* eslint-disable react/prop-types */
-export function OfficeTable({ rows, counts, search, onView, onDelete }) {
+export function OfficeTable({ rows, counts, search, onView, onDelete, canRetire }) {
   const visible = rows.filter(office => matches([office.nombreOficina, office.siglaOficina], search))
   return <div className="table-scroll"><table className="document-table admin-office-table">
     <thead><tr><th>Nombre de la oficina</th><th>Sigla</th><th>Director responsable</th><th>Integrantes</th><th>Estado</th><th>Acciones</th></tr></thead>
@@ -59,7 +69,7 @@ export function OfficeTable({ rows, counts, search, onView, onDelete }) {
       <td>{counts[office.codigoOficina] ?? '—'}</td><td>{officeStatus(office)}</td>
       <td><div className="admin-office-actions">
         <button type="button" className="admin-office-icon" aria-label={'Ver y administrar ' + office.nombreOficina} title="Ver y administrar oficina" onClick={event => onView(office, event)}><Icon name="eye" /></button>
-        <button type="button" className="admin-office-icon admin-office-icon--danger" aria-label="Eliminar oficina y grupo" title="Eliminar oficina y grupo" onClick={() => onDelete(office)}><Icon name="trash" /></button>
+        <button type="button" className="admin-office-icon admin-office-icon--danger" aria-label="Retirar oficina" title={canRetire ? 'Retirar oficina' : 'Retiro no disponible: piloto administrativo no habilitado'} disabled={!canRetire} onClick={() => onDelete(office)}><Icon name="trash" /></button>
       </div></td>
     </tr>)}
     {!visible.length && <tr><td colSpan={6}>No hay oficinas que coincidan con la búsqueda.</td></tr>}</tbody>
@@ -81,7 +91,7 @@ function OfficeEditForm({ officeDraft, onChange, onSubmit, onCancel, saving, can
   </form>
 }
 
-export function AdminOfficeManagement({ offices, directory, csrfToken, canActivate, canEdit, canDirectorAssign, onEdit, onMembershipSaved,
+export function AdminOfficeManagement({ offices, directory, csrfToken, canActivate, canEdit, canDirectorAssign, canRetire, onEdit, onMembershipSaved,
   officeDraft, editingOffice, onOfficeDraftChange, onSaveOffice, onCancelOfficeEdit, savingOffice, officeSaveError }) {
   const [search, setSearch] = useState('')
   const [code, setCode] = useState('')
@@ -108,13 +118,14 @@ export function AdminOfficeManagement({ offices, directory, csrfToken, canActiva
 
   return <div>
     <label className="form-field admin-general-page__search admin-general-offices__search"><span className="admin-general-offices__visually-hidden">Buscar oficina por nombre o sigla</span><input aria-label="Buscar oficina por nombre o sigla" placeholder="Buscar oficina por nombre o sigla" type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
-    <OfficeTable rows={rows} counts={counts} search={search} onView={(office, event) => { opener.current = event.currentTarget; setCode(office.codigoOficina) }} onDelete={office => setReview({ office })} />
+    <OfficeTable rows={rows} counts={counts} search={search} canRetire={canRetire} onView={(office, event) => { opener.current = event.currentTarget; setCode(office.codigoOficina) }} onDelete={office => setReview({ office })} />
     {selected && <OfficeDetail key={code} office={selected} offices={offices} csrfToken={csrfToken} canActivate={canActivate} canEdit={canEdit} canDirectorAssign={canDirectorAssign}
       officeDraft={editingOffice === code ? officeDraft : null} editingOffice={editingOffice} onOfficeDraftChange={onOfficeDraftChange}
       onSaveOffice={onSaveOffice} onCancelOfficeEdit={onCancelOfficeEdit} savingOffice={savingOffice} officeSaveError={officeSaveError} onEdit={onEdit}
       onClose={() => { setCode(''); requestAnimationFrame(() => opener.current?.focus()) }} onRemove={member => setReview({ office: selected, member })}
       onSaved={async () => { setRevision(value => value + 1); await onMembershipSaved() }} />}
-    {review && <RemovalReview key={review.office.codigoOficina + ':' + (review.member?.id || '')} {...review} close={() => setReview(null)} />}
+    {review && <RemovalReview key={review.office.codigoOficina + ':' + (review.member?.id || '')} {...review} csrfToken={csrfToken}
+      onRetired={async () => { setCode(''); setRevision(value => value + 1); await onMembershipSaved() }} close={() => setReview(null)} />}
   </div>
 }
 
@@ -406,7 +417,7 @@ function DirectorAssignmentDialog({ office, offices, currentId, currentName, sea
   </dialog>
 }
 
-function RemovalReview({ office, member, close }) {
+function RemovalReview({ office, member, csrfToken, close, onRetired }) {
   const dialog = useRef(null)
   useEffect(() => {
     const element = dialog.current
@@ -415,22 +426,69 @@ function RemovalReview({ office, member, close }) {
   }, [])
   const [message, setMessage] = useState('')
   const [loading, setLoading] = useState(false)
+  const [assessment, setAssessment] = useState(null)
+  const [password, setPassword] = useState('')
+  const [authorizationToken, setAuthorizationToken] = useState('')
+  const [operationId, setOperationId] = useState('')
   async function verify() {
     setLoading(true)
     try {
       const query = member ? '?' + new URLSearchParams({ userId: member.id }) : ''
       const result = await officeRequest(office.codigoOficina, 'removal-status' + query)
-      setMessage(errors[result.reason] || 'La operación requiere verificación adicional.')
-    } catch (reason) { setMessage(reason.message) }
+      if (member) setMessage(errors[result.reason] || 'El retiro requiere verificación adicional.')
+      else {
+        setAssessment(result)
+        setAuthorizationToken('')
+        setOperationId(result.allowed ? crypto.randomUUID() : '')
+        setMessage(result.allowed ? 'Las verificaciones están completas. Se requiere reautenticación.' : '')
+      }
+    } catch (reason) { setAssessment(reason.assessment || null); setMessage(reason.message) }
     finally { setLoading(false) }
   }
-  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); close() }} className="panel-card admin-general-page__office-form admin-office-dialog" aria-label={member ? 'Revisar retiro de participante' : 'Revisar eliminación de oficina'}>
-    <h2>{member ? 'Retirar participante' : 'Eliminar oficina y grupo'}</h2>
+  async function reauthenticate() {
+    setLoading(true)
+    try {
+      const result = await officeRequest(office.codigoOficina, 'removal-reauth', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' },
+        body: JSON.stringify({ password, operationId }) })
+      setAuthorizationToken(result.token)
+      setPassword('')
+      setMessage('Reautenticación correcta. Confirma el retiro de la oficina.')
+    } catch (reason) {
+      setAssessment(reason.assessment || assessment)
+      setAuthorizationToken('')
+      setPassword('')
+      setMessage(reason.message)
+    } finally { setLoading(false) }
+  }
+  async function retire() {
+    setLoading(true)
+    try {
+      await officeRequest(office.codigoOficina, '', { method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' },
+        body: JSON.stringify({ operationId, authorizationToken }) })
+      await onRetired?.()
+      close()
+    } catch (reason) {
+      setAssessment(reason.assessment || assessment)
+      setAuthorizationToken('')
+      setMessage(reason.message)
+    } finally { setLoading(false) }
+  }
+  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); if (!loading) close() }} className="panel-card admin-general-page__office-form admin-office-dialog" aria-label={member ? 'Revisar retiro de participante' : 'Retirar oficina del catálogo operativo'}>
+    <h2>{member ? 'Retirar participante' : 'Retirar oficina del catálogo operativo'}</h2>
     <p>{office.nombreOficina} ({office.siglaOficina}){member && ' · ' + member.name + ' (' + member.id + ')'}</p>
     <p>{member ? 'El retiro afecta la membresía de la oficina y conserva la cuenta, sus documentos y su historial.'
-      : 'La eliminación autorizada afecta el grupo institucional. Las cuentas de usuario y el historial se conservan.'}</p>
+      : 'Se retirará del catálogo operativo. Se conservarán la ficha institucional, el grupo, las cuentas, documentos, correlativos e historial; si tiene Director, se revocará su función asociada.'}</p>
+    {assessment?.office && <dl><div><dt>Director responsable</dt><dd>{assessment.office.directorName || 'Sin Director asignado'}</dd></div>
+      <div><dt>Integrantes directos</dt><dd>{assessment.checks?.knownMemberships?.count ?? 'No disponible'}</dd></div></dl>}
+    {assessment?.blockers?.length > 0 && <ul role="status">{assessment.blockers.map(code => <li key={code}>{errors[code] || 'No se pudo verificar una condición necesaria.'}</li>)}</ul>}
     {message && <p role="status">{message}</p>}
-    <div className="admin-general-page__office-actions"><button type="button" className="button-secondary" onClick={close}>Cerrar</button>
-      <button type="button" className="button-primary" disabled={loading} onClick={verify}>{loading ? 'Verificando…' : 'Verificar condiciones'}</button></div>
+    {!member && assessment?.allowed && !authorizationToken && <label className="form-field"><span>Contraseña para reautenticar a Admin_ALF</span>
+      <input type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} /></label>}
+    <div className="admin-general-page__office-actions"><button type="button" className="button-secondary" disabled={loading} onClick={close}>Cancelar</button>
+      <button type="button" className="button-secondary" disabled={loading} onClick={verify}>{loading ? 'Verificando…' : 'Verificar condiciones'}</button>
+      {!member && assessment?.allowed && !authorizationToken && <button type="button" className="button-primary" disabled={loading || !password} onClick={reauthenticate}>{loading ? 'Verificando identidad…' : 'Reautenticar'}</button>}
+      {!member && authorizationToken && <button type="button" className="button-primary" disabled={loading} onClick={retire}>{loading ? 'Retirando…' : 'Confirmar retiro'}</button>}</div>
   </dialog>
 }

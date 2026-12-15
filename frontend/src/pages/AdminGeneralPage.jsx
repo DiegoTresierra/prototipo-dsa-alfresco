@@ -419,7 +419,8 @@ export function AdminGeneralPage({ session, onLogout }) {
               <div className="admin-general-page__office-actions"><button className="button-secondary" onClick={() => { setOfficeDraft(null); setEditingOffice(''); setDirectorCandidates([]) }} type="button">Cancelar</button><button className="button-primary" disabled={!(editingOffice ? capabilities?.capabilities?.officeEdit : capabilities?.capabilities?.officeCreate) || savingOffice || !editingOffice && !officeDraft.directorOficina} type="submit">{savingOffice ? 'Guardando…' : 'Guardar oficina'}</button></div>
             </form>}
             <AdminOfficeManagement offices={offices} directory={directory?.offices || []} csrfToken={session.csrfToken}
-              canActivate={capabilities?.capabilities?.officeActivate} canEdit={capabilities?.capabilities?.officeEdit} canDirectorAssign={capabilities?.capabilities?.directorAssign} onEdit={office => {
+              canEdit={capabilities?.capabilities?.officeEdit} canDirectorAssign={capabilities?.capabilities?.directorAssign}
+              canRetire={capabilities?.capabilities?.officeRetire} onEdit={office => {
                 setEditingOffice(office.id)
                 setOfficeDraft({ ...Object.fromEntries(['codigoOficina', 'siglaOficina', 'nombreOficina', 'descripcionOficina', 'grupoOficina', 'oficinaActiva'].map(key => [key, office[key] ?? ''])), operationId: crypto.randomUUID() })
               }} onMembershipSaved={async () => { await Promise.all([loadOfficeCatalog(), loadDirectory()]) }}
