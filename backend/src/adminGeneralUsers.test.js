@@ -98,7 +98,7 @@ test('creates an unaffiliated local account, verifies origin and never returns o
   const { service, audit, people, generalMembers, posts } = fixture()
   const result = await service.createLocalUser(input, actor)
   assert.equal(posts(), 1)
-  assert.deepEqual(result, { user: { id: 'PILOTO_example', name: 'Alicia Prueba', enabled: true }, result: 'COMPLETADA', office: null })
+  assert.deepEqual(result, { user: { id: 'example', name: 'Alicia Prueba', enabled: true }, result: 'COMPLETADA', office: null })
   assert.equal(people.get(result.user.id).capabilities.isAdmin, false)
   const events = audit.slice(1).map(entry => entry.properties)
   assert.deepEqual(events.map(p => p['gdo:resultadoOperacion']), ['INICIADA', 'CUENTA_CREADA', 'INICIADA', 'COMPLETADA', 'COMPLETADA'])
@@ -112,7 +112,7 @@ test('creates an unaffiliated local account, verifies origin and never returns o
   assert.equal((await service.listUsers({ origin: 'institutional' })).users[0].id, 'institutional')
   assert.equal((await service.listUsers({ origin: 'unknown' })).users.length, 0)
   const candidates = await service.directorCandidates('')
-  assert.deepEqual(candidates.map(person => person.id).sort(), ['PILOTO_example', 'institutional'])
+  assert.deepEqual(candidates.map(person => person.id).sort(), ['example', 'institutional'])
 })
 
 test('rejects unauthorized writes, mismatched passwords and institutional or pilot collisions', async () => {
@@ -132,17 +132,17 @@ test('recovers a lost Alfresco response and completes required group membership 
   const { service, members, generalMembers, posts, audit } = fixture({ loseCreateResponse: true, failMembership: true })
   assert.deepEqual(await service.localUserOffices(), [{ code: 'FIX', name: 'Oficina de pruebas' }])
   await assert.rejects(service.createLocalUser({ ...input, officeCode: 'FIX' }, actor), /ADMIN_GENERAL_GENERAL_GROUP_MEMBERSHIP_PENDING/)
-  assert.equal(generalMembers.has('PILOTO_example'), false)
+  assert.equal(generalMembers.has('example'), false)
   assert.equal(members.size, 0)
   const { password: _password, passwordConfirmation: _confirmation, ...retry } = input
   const recovered = await service.createLocalUser({ ...retry, officeCode: 'FIX' }, actor)
   assert.equal(recovered.result, 'COMPLETADA')
   assert.equal(recovered.office, 'FIX')
-  assert.equal(generalMembers.has('PILOTO_example'), true)
-  assert.deepEqual([...members], ['PILOTO_example'])
+  assert.equal(generalMembers.has('example'), true)
+  assert.deepEqual([...members], ['example'])
   assert.equal(posts(), 1)
   assert.ok(audit.some(entry => entry.properties['gdo:accionAdministrativa'] === 'INCORPORAR_PARTICIPANTE:COMPLETADA'))
-  assert.equal((await service.listUsers({ office: 'FIX' })).users[0].id, 'PILOTO_example')
+  assert.equal((await service.listUsers({ office: 'FIX' })).users[0].id, 'example')
 })
 
 test('institutional account creation preserves the login and is idempotent', async () => {
@@ -150,6 +150,24 @@ test('institutional account creation preserves the login and is idempotent', asy
   for (let i = 0; i < 2; i++) assert.equal((await service.createLocalUser(input, actor)).user.id, input.username)
   assert.equal(posts(), 1)
   assert.equal((await service.listUsers({ origin: 'local' })).users[0].id, input.username)
+})
+
+test('DEV preserves the exact username entered for a new account', async () => {
+  const { service, people, posts } = fixture()
+  const result = await service.createLocalUser({ ...input, username: 'Diego.Zamora' }, actor)
+  assert.equal(result.user.id, 'Diego.Zamora')
+  assert.ok(people.has('Diego.Zamora'))
+  assert.ok(!people.has('PILOTO_diego.zamora'))
+  assert.equal(posts(), 1)
+})
+
+test('a retry can finish the original DEV account that already has a PILOTO_ prefix', async () => {
+  const { service, people, posts } = fixture({ failMembership: true })
+  await assert.rejects(service.createLocalUser({ ...input, username: 'PILOTO_example' }, actor), /MEMBERSHIP_PENDING/)
+  const result = await service.createLocalUser(input, actor)
+  assert.equal(result.user.id, 'PILOTO_example')
+  assert.ok(!people.has('example'))
+  assert.equal(posts(), 1)
 })
 
 test('DEV accepts six characters only in the approved profile, confirmation is mandatory', async () => {
@@ -192,7 +210,7 @@ test('reconciles an existing membership without posting a new user or membership
   await assert.rejects(service.createLocalUser(input, actor), /MEMBERSHIP_PENDING/)
   const original = structuredClone(audit)
   await assert.rejects(service.reconcileGeneralMembership(input.operationId, actor, () => true), /REQUIRES_REVIEW/)
-  generalMembers.add('PILOTO_example')
+  generalMembers.add('example')
   await assert.rejects(service.reconcileGeneralMembership(input.operationId, actor, () => false), /REQUIRES_REVIEW/)
   await service.reconcileGeneralMembership(input.operationId, actor, () => true)
   assert.deepEqual(audit.slice(0, original.length), original)

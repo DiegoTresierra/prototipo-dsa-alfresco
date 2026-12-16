@@ -1759,34 +1759,42 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
       fail('ADMIN_GENERAL_FORBIDDEN', 403)
     }
     await generalUsersMembership()
-    const username = text(input?.username, 56, 'ADMIN_GENERAL_USERNAME_INVALID').toLowerCase()
-    const alias = institutionalMode(settings) ? username : username.replace(/^piloto_/, '')
-    if (!/^[a-z0-9][a-z0-9._-]*$/.test(alias)) fail('ADMIN_GENERAL_USERNAME_INVALID', 400)
-    const id = institutionalMode(settings) ? alias : 'PILOTO_' + alias
-    if (institutionalMode(settings) && (id.startsWith('piloto_') ||
+    const id = text(input?.username, 56, 'ADMIN_GENERAL_USERNAME_INVALID')
+    const normalizedId = id.toLowerCase()
+    if (!/^[a-z0-9][a-z0-9._-]*$/i.test(id) || (institutionalMode(settings) && normalizedId.startsWith('piloto_')) ||
         ['admin', 'administrator', 'guest', 'system', actorId, settings.distributionService?.username,
           settings.hierarchyService?.username, settings.responseTimes?.username, ...(settings.technicalUserIds || [])]
-          .some(value => value?.toLowerCase() === id))) fail('ADMIN_GENERAL_USERNAME_INVALID', 400)
+          .some(value => value?.toLowerCase() === normalizedId)) fail('ADMIN_GENERAL_USERNAME_INVALID', 400)
     const email = text(input?.email, 254, 'ADMIN_GENERAL_EMAIL_INVALID').toLowerCase()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('ADMIN_GENERAL_EMAIL_INVALID', 400)
-    if (pendingLocalUsers.has(id) || pendingLocalUsers.has(email)) fail('ADMIN_GENERAL_USER_CREATION_PENDING', 409)
-    pendingLocalUsers.add(id)
+    if (pendingLocalUsers.has(normalizedId) || pendingLocalUsers.has(email)) fail('ADMIN_GENERAL_USER_CREATION_PENDING', 409)
+    pendingLocalUsers.add(normalizedId)
     pendingLocalUsers.add(email)
-    try { return await applyLocalUserCreation(input, actorId, id, alias, email) }
-    finally { pendingLocalUsers.delete(id); pendingLocalUsers.delete(email) }
+    try { return await applyLocalUserCreation(input, actorId, id, email) }
+    finally { pendingLocalUsers.delete(normalizedId); pendingLocalUsers.delete(email) }
   }
 
-  async function applyLocalUserCreation(input, actorId, id, alias, email) {
+  async function applyLocalUserCreation(input, actorId, id, email) {
     const firstName = text(input?.firstName, 100, 'ADMIN_GENERAL_PERSON_NAME_INVALID')
     const lastName = text(input?.lastName, 100, 'ADMIN_GENERAL_PERSON_NAME_INVALID')
     if (![firstName, lastName].every(name => /\p{L}/u.test(name))) fail('ADMIN_GENERAL_PERSON_NAME_INVALID', 400)
     const operationId = operationKey(input?.operationId)
     const officeCode = input.officeCode ? text(input.officeCode, 32, 'ADMIN_GENERAL_OFFICE_CODE_INVALID').toUpperCase() : unassignedOffice
+    const markerFor = identity => (institutionalMode(settings) ? 'UAC-LOCAL:' : 'UAC-PILOTO:') + createHash('sha256').update(JSON.stringify([operationId, actorId, identity])).digest('hex')
+    let person = await getPerson(id)
+    if (!person && !institutionalMode(settings)) {
+      const legacyId = 'PILOTO_' + id.toLowerCase().replace(/^piloto_/, '')
+      const legacy = await getPerson(legacyId)
+      // Resume an existing, journaled DEV registration with its original account ID.
+      if (legacy?.id === legacyId && legacy.description === markerFor({ id: legacyId, firstName, lastName, email })) {
+        id = legacyId
+        person = legacy
+      }
+    }
     const identity = { id, firstName, lastName, email }
-    const marker = (institutionalMode(settings) ? 'UAC-LOCAL:' : 'UAC-PILOTO:') + createHash('sha256').update(JSON.stringify([operationId, actorId, identity])).digest('hex')
+    const marker = markerFor(identity)
     const audit = { operationId, action: localUserAction, officeCode, actorId, affectedUser: id, after: JSON.stringify(identity) }
     const intent = { ...audit, phase: 'INICIADA', result: 'INICIADA', detail: marker }
-    let person = await getPerson(id)
     if (person) {
       if (person.id !== id || person.description !== marker || !await appendAudit({ ...intent, existingOnly: true })) {
         fail('ADMIN_GENERAL_USER_DUPLICATE', 409)
@@ -1794,10 +1802,10 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
     } else {
       if (typeof input.password !== 'string' || input.password.length < localPasswordMinLength || input.password.length > 128 ||
           !input.password.trim() || /[\u0000-\u001f\u007f]/.test(input.password) ||
-          [id.toLowerCase(), alias, email].includes(input.password.toLowerCase())) fail('ADMIN_GENERAL_PASSWORD_POLICY', 400)
+          [id.toLowerCase(), email].includes(input.password.toLowerCase())) fail('ADMIN_GENERAL_PASSWORD_POLICY', 400)
       if (input.password !== input.passwordConfirmation) fail('ADMIN_GENERAL_PASSWORD_MISMATCH', 400)
-      const [sameAlias, sameEmailId, history] = await Promise.all([getPerson(alias), getPerson(email), listAudit()])
-      if (sameAlias || sameEmailId || history.some(({ properties: props }) => {
+      const [sameEmailId, history] = await Promise.all([getPerson(email), listAudit()])
+      if (sameEmailId || history.some(({ properties: props }) => {
         if (props['gdo:accionAdministrativa'] !== localUserAction + ':CUENTA_CREADA') return false
         try { return JSON.parse(props['gdo:valorNuevo']).email === email }
         catch { return false }
