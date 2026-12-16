@@ -10,7 +10,7 @@ import { TopBar } from './components/TopBar'
 import { roleDefinitions } from './config/roles'
 import { rolePages } from './pages'
 import { CONFIRMED_STORAGE_KEY, loadAlfrescoConfirmedDocuments, recordAlfrescoConfirmedDocument } from './utils/documentStore'
-import { getAuthStatus, getSession, logout } from './auth'
+import { getAuthStatus, getSession, logout, verifyAssignment } from './auth'
 import { LoginPage } from './components/LoginPage'
 import { dispatchDocument, getDirectorOfficeInboxes, listDispatches, listDispatchRecipients, uploadPdfToDirectorInbox, uploadPdfToFolder, linkAssignmentResponse } from './api/alfresco'
 import { useAlfrescoInbox } from './hooks/useAlfrescoInbox'
@@ -412,6 +412,19 @@ function App() {
   const [session, setSession] = useState(undefined)
   const [authStatus, setAuthStatus] = useState(undefined)
   const [sessionError, setSessionError] = useState('')
+  const [verifyingAssignment, setVerifyingAssignment] = useState(false)
+  const [assignmentNotice, setAssignmentNotice] = useState('')
+
+  async function checkAssignment() {
+    setVerifyingAssignment(true)
+    setAssignmentNotice('')
+    try {
+      const next = await verifyAssignment(session)
+      setSession(next)
+      if (next?.pendingAssignment) setAssignmentNotice('La situación de tu cuenta sigue pendiente.')
+    } catch (error) { setAssignmentNotice(error.message) }
+    finally { setVerifyingAssignment(false) }
+  }
 
   useEffect(() => {
     clearLegacySimulationData()
@@ -426,6 +439,28 @@ function App() {
   const dashboardRoleId = getDashboardRoleId(session)
   if (dashboardRoleId === 'admin-general') {
     return <AdminGeneralPage session={session} onLogout={() => logout(session).then(() => setSession(null))} />
+  }
+  if (session.pendingAssignment) {
+    const { reason, office } = session.pendingAssignment
+    const messages = {
+      'no-office': 'Tu cuenta se encuentra activa. Estás a la espera de que el Administrador general te asigne una oficina.',
+      'no-function': 'Tu cuenta se encuentra activa. Estás a la espera de una asignación organizacional por parte de la Dirección de tu oficina.',
+      'inactive-office': 'Tu oficina se encuentra pendiente de activación.',
+    }
+    return <main className="login-page"><section className="login-card">
+      <p className="breadcrumb">Gestión Documental</p>
+      <h1>Pendiente de asignación</h1>
+      <p><strong>{session.user?.name || session.alfresco?.displayName || session.alfresco?.id}</strong></p>
+      {office && <p>{office}</p>}
+      <p>{messages[reason]}</p>
+      {assignmentNotice && <p role="status">{assignmentNotice}</p>}
+      <div className="admin-general-page__office-actions">
+        <button className="button-primary" disabled={verifyingAssignment} onClick={checkAssignment} type="button">
+          {verifyingAssignment ? 'Verificando…' : 'Verificar asignación'}
+        </button>
+        <button className="button-secondary" disabled={verifyingAssignment} onClick={() => logout(session).then(() => setSession(null)).catch(error => setAssignmentNotice(error.message))} type="button">Cerrar sesión</button>
+      </div>
+    </section></main>
   }
   if (!dashboardRoleId || !roleDefinitions[dashboardRoleId] || !rolePages[dashboardRoleId]) {
     const accessMessage = session.authorizationStatus === 'ambiguous'

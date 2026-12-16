@@ -231,6 +231,7 @@ export const config = {
   },
   adminGeneral: {
     documentRootId: process.env.ALFRESCO_DOCUMENT_ROOT_NODE_ID || '',
+    localPasswordMinLength: process.env.NODE_ENV !== 'production' && process.env.ADMIN_LOCAL_USER_PASSWORD_MIN_LENGTH === '6' ? 6 : 12,
     generalUsersGroupId: process.env.GD_GENERAL_USERS_GROUP || '',
     officesContainerNodeId: process.env.ALFRESCO_OFFICES_PARENT_ID || '',
     auditContainerNodeId: process.env.ALFRESCO_ADMIN_AUDIT_PARENT_ID || '',

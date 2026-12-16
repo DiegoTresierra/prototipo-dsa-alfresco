@@ -1,4 +1,5 @@
 const operationNames = {
+  RETIRAR_OFICINA: 'Retiro de oficina',
   CREAR_OFICINA: 'Creación de oficina',
   EDITAR_OFICINA: 'Edición de oficina',
   ACTIVAR_OFICINA: 'Activación de oficina',
@@ -23,6 +24,9 @@ const phaseNames = {
   GRUPO_CREADO: 'Grupo institucional creado',
   MEMBRESIAS_VERIFICADAS: 'Membresías verificadas',
   CUENTA_CREADA: 'Cuenta de usuario creada',
+  GRUPO_GENERAL_INICIADA: 'Incorporación al grupo iniciada',
+  GRUPO_GENERAL_PARCIAL: 'Membresía pendiente de verificación',
+  GRUPO_GENERAL_COMPLETADA: 'Membresía verificada',
   OFICINA_REGISTRADA: 'Oficina registrada',
   COMPLETADA: 'Operación completada',
   RECHAZADA: 'Operación rechazada',
@@ -95,10 +99,12 @@ function labelOperation(action) {
 
 function compatibleActionSet(actions) {
   if (actions.size <= 1) return true
+  if (actions.size === 2 && actions.has('CREAR_USUARIO_LOCAL') && actions.has('INCORPORAR_GRUPO_GENERAL')) return true
   return [...actions].every(action => ['EDITAR_OFICINA', 'ACTIVAR_OFICINA', 'DESACTIVAR_OFICINA'].includes(action))
 }
 
 function issueForPhase(phase) {
+  if (phase === 'GRUPO_GENERAL_PARCIAL') return 'La membresía no se pudo confirmar en este intento.'
   if (phase === 'RECHAZADA') return 'La solicitud fue rechazada. Revisa el motivo y los datos antes de volver a intentarlo.'
   if (phase === 'ALTA_NO_CONFIRMADA') return 'Alfresco no confirmó si la cuenta quedó creada. Verifica su estado antes de reintentar.'
   if (phase === 'ASIGNACION_PENDIENTE') return 'La cuenta se creó, pero su incorporación a la oficina quedó pendiente de revisión.'
@@ -118,6 +124,10 @@ function resultFor(events, operationId, activeIds, inconsistent) {
     return 'observations'
   }
   if (operationId && activeIds.has(operationId)) return 'in-progress'
+  if (phases.some(phase => phase.startsWith('GRUPO_GENERAL_'))) {
+    if (phases.includes('COMPLETADA') && phases.includes('GRUPO_GENERAL_COMPLETADA') && phases.includes('CUENTA_CREADA')) return 'completed'
+    return phases.includes('GRUPO_GENERAL_PARCIAL') ? 'observations' : 'verify'
+  }
   if (phases.includes('COMPLETADA') || results.includes('COMPLETADA')) return 'completed'
   return 'verify'
 }
@@ -157,14 +167,21 @@ function buildOperation(events, key, operationId, activeIds, usersMap, officesMa
   const actions = new Set(metadata.map(item => item.action).filter(Boolean))
   const officeCodes = new Set(ordered.map(event => String(event?.properties?.['gdo:oficinaAfectada'] || '').trim()).filter(Boolean))
   const actorIds = new Set(ordered.map(event => String(event?.properties?.['gdo:usuarioResponsable'] || '').trim()).filter(Boolean))
-  const inconsistent = !compatibleActionSet(actions) || officeCodes.size > 1 || actorIds.size > 1
+  const userConflict = actions.has('INCORPORAR_GRUPO_GENERAL') &&
+    new Set(ordered.map(event => event.properties?.['gdo:usuarioAfectado'])).size > 1
+  const inconsistent = userConflict || !compatibleActionSet(actions) || officeCodes.size > 1 || actorIds.size > 1
   const first = metadata.find(item => item.phase === 'INICIADA') || metadata[0]
-  const finals = metadata.filter(item => finalPhases.has(item.phase) || ['COMPLETADA', 'RECHAZADA', 'PARCIAL', 'REVISION_REQUERIDA', 'FALLIDA', 'ERROR'].includes(normalized(item.event?.properties?.['gdo:resultadoOperacion'])))
+  const finals = metadata.filter(item => finalPhases.has(item.phase) || !item.phase.startsWith('GRUPO_GENERAL_') && ['COMPLETADA', 'RECHAZADA', 'PARCIAL', 'REVISION_REQUERIDA', 'FALLIDA', 'ERROR'].includes(normalized(item.event?.properties?.['gdo:resultadoOperacion'])))
   const lastFinal = finals.at(-1)
   const officeCode = [...officeCodes][0] || ''
   const actorId = [...actorIds][0] || ''
   const affectedIds = [...new Set(ordered.map(event => String(event?.properties?.['gdo:usuarioAfectado'] || '').trim()).filter(Boolean))]
-  const result = resultFor(ordered, operationId, activeIds, inconsistent)
+  const batch = key.startsWith('members:')
+  const pending = new Set(metadata.filter(item => item.phase === 'INICIADA').map(item => item.detail.operationId))
+  for (const item of finals) if (item.phase === 'COMPLETADA') pending.delete(item.detail.operationId)
+  const result = batch && pending.size && !inconsistent
+    ? ([...pending].some(id => activeIds.has(id)) ? 'in-progress' : 'observations')
+    : resultFor(ordered, operationId, activeIds, inconsistent)
   const issues = metadata.flatMap(item => {
     const issue = issueForPhase(item.phase) || issueForPhase(normalized(item.event?.properties?.['gdo:resultadoOperacion']))
     return issue ? [{ event: item.event, phase: item.phase, message: issue }] : []
@@ -175,7 +192,7 @@ function buildOperation(events, key, operationId, activeIds, usersMap, officesMa
     id: key,
     operationId,
     action: actions.values().next().value || '',
-    operation: labelOperation(actions.values().next().value || ''),
+    operation: batch ? 'Incorporación de integrantes' : labelOperation(actions.values().next().value || ''),
     actorId,
     actor: usersMap.get(normalized(actorId)) || 'Usuario no identificado',
     officeCode,
@@ -186,7 +203,7 @@ function buildOperation(events, key, operationId, activeIds, usersMap, officesMa
     endAt: lastFinal?.timestamp ?? null,
     stages: metadata.map(item => ({
       id: item.event?.id || `${key}-stage-${item.timestamp ?? 'unknown'}`,
-      name: phaseNames[item.phase] || 'Etapa registrada',
+      name: (phaseNames[item.phase] || 'Etapa registrada') + (batch ? ' · ' + item.event.properties['gdo:usuarioAfectado'] : ''),
       phase: item.phase,
       timestamp: item.timestamp,
       observation: issueForPhase(item.phase) || issueForPhase(normalized(item.event?.properties?.['gdo:resultadoOperacion'])),
@@ -207,8 +224,10 @@ export function groupAdminAuditOperations(events = [], { activeOperations = [], 
   events.forEach((event, index) => {
     const detail = eventDetail(event)
     const operationId = typeof detail.operationId === 'string' && detail.operationId.trim() ? detail.operationId.trim() : null
-    const key = operationId || `legacy:${event?.id || index}`
-    if (!groups.has(key)) groups.set(key, { operationId, events: [] })
+    const batch = actionAndPhase(event).action === 'INCORPORAR_PARTICIPANTE' && typeof detail.batchId === 'string' && detail.batchId
+    const key = batch ? 'members:' + JSON.stringify([event.properties['gdo:usuarioResponsable'], event.properties['gdo:oficinaAfectada'], batch])
+      : operationId || `legacy:${event?.id || index}`
+    if (!groups.has(key)) groups.set(key, { operationId: batch || operationId, events: [] })
     groups.get(key).events.push(event)
   })
   return [...groups].map(([key, group]) => buildOperation(group.events, key, group.operationId, activeIds, usersMap, officesMap))

@@ -54,6 +54,8 @@ export async function resolveAuthenticatedApplicationRole(settings, person, grou
     return { roleId: 'admin-general', dependency: null, functionalRole: 'administrador-general', authorizationStatus: 'active' }
   }
   const mapped = resolveRole(groups, settings.groupMappings, person?.id || null)
+  const personnel = await settings.resolveManagedPersonnel?.(person, groups, mapped)
+  if (personnel) return personnel
   const authority = await resolvePersistedOfficeDirector(settings, person, groups, mapped, fetchImpl)
   if (authority.overrides) return authority.identity || {
     userId: person?.id || null, dependency: null, functionalRole: null, authorizationStatus: 'incomplete',

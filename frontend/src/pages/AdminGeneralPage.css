@@ -301,3 +301,61 @@
   .admin-office-structure__unit { grid-template-columns: minmax(0, 1fr); }
   .admin-office-members__toolbar { align-items: flex-start; }
 }
+
+dialog.admin-director-modal {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(710px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+  color: #172c46;
+  background: white;
+  border: 0;
+  border-radius: 16px;
+  box-shadow: 0 20px 65px #081d3940;
+  font-size: 14px;
+}
+.admin-director-modal[open] { display: flex; flex-direction: column; }
+.admin-director-modal::backdrop { background: rgb(10 27 49 / 52%); }
+.admin-director-modal :is(header, footer, nav) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.admin-director-modal header { padding: 16px 22px; border-bottom: 1px solid #dae3ec; }
+.admin-director-modal h2 { font-size: 20px; margin: 0; }
+.admin-director-modal header button { border: 0; border-radius: 50%; background: #edf3f9; font-size: 24px; color: inherit; width: 34px; height: 34px; cursor: pointer; }
+.admin-director-modal__body { padding: 18px 22px; overflow: auto; overscroll-behavior: contain; }
+.admin-director-modal p { margin: 6px 0 12px; line-height: 1.45; }
+.admin-director-modal__warning { padding: 10px 12px; background: #fff6df; color: #794510; border-radius: 8px; }
+.admin-director-modal [role="alert"] { color: #a32323; }
+.admin-director-modal input[type="search"] { width: 100%; padding: 11px 12px; border: 1px solid #b7c8da; border-radius: 8px; font: inherit; }
+.admin-director-modal [role="status"] { color: #50637a; font-size: 13px; }
+.admin-director-modal__list { max-height: min(350px, 42dvh); overflow: auto; border: 1px solid #d8e2ec; border-radius: 10px; }
+.admin-director-modal__row { display: grid; grid-template-columns: 18px 1fr 26%; gap: 10px; padding: 11px 12px; align-items: center; overflow-wrap: anywhere; cursor: pointer; }
+.admin-director-modal__row + label { border-top: 1px solid #e1e8f0; }
+.admin-director-modal__row:has(:disabled) { cursor: default; }
+.admin-director-modal__row:has(:checked), .admin-director-modal__row:has(:enabled):hover { background: #eef6ff; }
+.admin-director-modal__row input { width: 16px; height: 16px; margin: 0; accent-color: #0759aa; }
+.admin-director-modal small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.4; color: #50637a; }
+.admin-director-modal__row > small { color: #884411; font-weight: 600; }
+.admin-director-modal .is-available { color: #087353; }
+.admin-director-modal nav { margin-top: 12px; }
+.admin-director-modal footer { justify-content: flex-end; padding: 14px 22px; border-top: 1px solid #dae3ec; }
+@media (max-width: 540px) {
+  .admin-director-modal header, .admin-director-modal footer, .admin-director-modal__body { padding: 12px; }
+  .admin-director-modal__row { grid-template-columns: 18px 1fr; gap: 4px 10px; }
+  .admin-director-modal__row > small { grid-column: 2; }
+  .admin-director-modal footer { flex-wrap: wrap; }
+}
+
+.admin-member-picker footer { flex-wrap: wrap; }
+.admin-member-picker footer span { margin-right: auto; font-size: 13px; color: #435872; }
+.admin-member-picker .admin-director-modal__warning { margin: 0 0 12px; }
+.admin-member-picker .admin-director-modal__warning button { margin-left: 8px; }
+dialog.admin-member-removal { padding: 22px; overflow: auto; gap: 12px; }
+.admin-member-removal .admin-general-page__office-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.admin-office-members__toolbar .button-primary { background: #0759aa; color: white; }
+@media (max-width: 540px) {
+  .admin-member-picker footer span { width: 100%; }
+  .admin-office-members__toolbar { flex-wrap: wrap; gap: 8px; }
+}

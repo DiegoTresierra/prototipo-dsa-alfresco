@@ -34,6 +34,9 @@ function fakeDirectory({ groupFailures = {}, people = {}, memberships = {} } = {
     calls.push({ method, pathname: parsed.pathname })
     if (parsed.pathname.endsWith('/authentication/versions/1/tickets')) return response(201, { entry: { id: 'fake-ticket' } })
     if (parsed.pathname.endsWith('/people/-me-')) return response(200, { entry: { id: serviceUsername, enabled: true, capabilities: { isAdmin: false } } })
+    if (parsed.pathname.endsWith('/groups/GROUP_GD_UAC_USUARIOS')) {
+      return response(200, { entry: { id: 'GROUP_GD_UAC_USUARIOS', displayName: 'Usuarios de Gestión Documental UAC' } })
+    }
     const groupMatch = parsed.pathname.match(/\/service\/api\/groups\/([^/]+)\/children$/)
     if (groupMatch) {
       const groupId = `GROUP_${decodeURIComponent(groupMatch[1])}`
@@ -131,4 +134,35 @@ test('distinguishes a missing Alfresco person (404) from a REST permission failu
   await assert.rejects(directory.validateAssignmentCandidate('missing-person', { dependency: 'DSA', role: 'especialista' }),
     (error) => error.status === 404 && error.code === 'HIERARCHY_USER_NOT_FOUND')
   assert.deepEqual((await directory.listCandidates({ dependency: 'DSA', role: 'especialista' })).map((person) => person.id), ['active-person'])
+})
+
+test('managed personnel can receive an initial function, and only a persisted assignment makes it effective', async () => {
+  const fake = fakeDirectory({ memberships: {
+    GROUP_GD_DSA: ['new', 'external', 'ambiguous', 'head'],
+    GROUP_GD_DTI: ['ambiguous'],
+    GROUP_GD_UAC_USUARIOS: ['new', 'ambiguous', 'head'],
+    GROUP_GD_JEFE_UNIDAD: ['head'],
+  }, people: { new: {}, external: {}, ambiguous: {}, head: {} } })
+  let persistedRole
+  const directory = createHierarchyDirectory({ ...settings,
+    adminGeneral: { generalUsersGroupId: 'GROUP_GD_UAC_USUARIOS' },
+    canUseManagedHierarchy: office => office === 'DSA',
+    hasPersistedHierarchyAssignment: (id, office, role) => id === 'new' && office === 'DSA' && role === persistedRole,
+  }, fake)
+  for (const role of ['jefe-unidad', 'especialista']) {
+    persistedRole = null
+    const options = { dependency: 'DSA', role }
+    assert.equal((await directory.validateAssignmentCandidate('new', { ...options, firstAssignment: true })).role, role)
+    assert.ok(!(await directory.listCandidates(options)).some(candidate => candidate.id === 'new'))
+    persistedRole = role
+    assert.ok((await directory.listCandidates(options)).some(candidate => candidate.id === 'new'))
+    await assert.rejects(directory.validateAssignmentCandidate('external', { ...options, firstAssignment: true }), /MEMBERSHIP_INCOMPLETE/)
+    await assert.rejects(directory.validateAssignmentCandidate('ambiguous', { ...options, firstAssignment: true }), /AMBIGUOUS/)
+  }
+  await assert.rejects(directory.validateAssignmentCandidate('head', {
+    dependency: 'DSA', role: 'especialista', firstAssignment: true,
+  }), /FUNCTION_MISMATCH/)
+  await assert.rejects(directory.validateAssignmentCandidate('new', {
+    dependency: 'DTI', role: 'especialista', firstAssignment: true,
+  }), /DEPENDENCY_MISMATCH/)
 })

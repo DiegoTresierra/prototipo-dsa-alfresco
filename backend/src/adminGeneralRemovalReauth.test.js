@@ -26,3 +26,16 @@ test('assessment fingerprint changes when the preflight outcome changes', () => 
   const blocked = { ...ready, blockers: [{ code: 'ACTIVE_ASSIGNMENTS' }] }
   assert.notEqual(adminOfficeRemovalAssessmentFingerprint(ready), adminOfficeRemovalAssessmentFingerprint(blocked))
 })
+
+test('Removal requires the same active administrator and a fresh SSO session', async () => {
+  const { sameRemovalIdentity, validRemovalLogin, checkRemovalAttempt } = await import('./adminGeneralRemovalReauth.js')
+  const session = { provider: 'keycloak-oidc', id: 's', user: { sub: 'a' }, alfresco: { id: 'u' } }
+  const login = { sessionId: 's', startedAt: 200000 }
+  assert.ok(validRemovalLogin(session, login, { sub: 'a', auth_time: 201 }, 202000))
+  assert.ok(!validRemovalLogin(session, login, { sub: 'b', auth_time: 201 }, 202000))
+  assert.ok(!validRemovalLogin(session, login, { sub: 'a', auth_time: 100 }, 202000))
+  assert.ok(!sameRemovalIdentity(session, { id: 'other', enabled: true, capabilities: { isAdmin: true } }))
+  for (let i = 0; i < 5; i++) assert.ok(checkRemovalAttempt('test', 0))
+  assert.ok(!checkRemovalAttempt('test', 1))
+  assert.ok(checkRemovalAttempt('test', 60001))
+})

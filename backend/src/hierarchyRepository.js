@@ -287,7 +287,7 @@ export function createHierarchyRepository(settings, {
     const dependencyId = text(dependency, 'HIERARCHY_DEPENDENCY_REQUIRED', { max: 80 })
     if (unit.dependency !== dependencyId) throw failure('HIERARCHY_DEPENDENCY_MISMATCH', 403)
     if (!roles.has(role)) throw failure('HIERARCHY_ASSIGNMENT_ROLE_INVALID', 400)
-    const candidate = await validateAssignmentCandidate(user, { dependency: dependencyId, role })
+    const candidate = await validateAssignmentCandidate(user, { dependency: dependencyId, role, firstAssignment: true })
     if (candidate?.id !== user || candidate.enabled !== true || candidate.dependency !== dependencyId || candidate.role !== role) {
       throw failure('HIERARCHY_DIRECTORY_VALIDATION_FAILED', 403)
     }
@@ -305,6 +305,9 @@ export function createHierarchyRepository(settings, {
     const { assignments } = await listAssignments({ includeInactive: false })
     if (role === 'jefe-unidad' && assignments.some((item) => item.unitId === unit.id && item.role === role)) {
       throw failure('HIERARCHY_ACTIVE_UNIT_HEAD_EXISTS', 409)
+    }
+    if (assignments.some(item => item.userId === user && (item.role !== role || !sameDependency(item.dependency, dependencyId) || role === 'jefe-unidad'))) {
+      throw failure('HIERARCHY_USER_HAS_INCOMPATIBLE_ACTIVE_ASSIGNMENT', 409)
     }
     if (role === 'especialista' && assignments.some((item) => item.userId === user && item.role === role)) {
       throw failure('HIERARCHY_SPECIALIST_ALREADY_ASSIGNED', 409)

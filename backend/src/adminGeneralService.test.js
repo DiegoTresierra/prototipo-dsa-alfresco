@@ -51,6 +51,7 @@ test('director capability requires the configured, administrable functional grou
     if (url.includes(`/nodes/${auditContainer}?`)) return json({ entry: { id: auditContainer, name: 'Auditoria_Administrativa', nodeType: 'cm:folder', isFolder: true, allowableOperations: ['create'] } })
     if (url.includes('/service/api/classes/gdo_oficina')) return json({ properties: modelProperties.map(name => ({ name: `gdo:${name}` })) })
     if (url.includes('/service/api/classes/gdo_eventoAdministrativo')) return json({ properties: auditProperties.map(name => ({ name: `gdo:${name}` })) })
+    if (url.includes('/service/api/groups/')) return json({ data: [], paging: { totalItems: 0, skipCount: 0 } })
     if (url.includes('/groups/GROUP_GD_DIRECCION/members')) return json({ list: { entries: [], pagination: { hasMoreItems: false, skipCount: 0 } } })
     if (url.includes('/groups/GROUP_GD_DIRECCION')) return json({ entry: { id: 'GROUP_GD_DIRECCION', zones: ['AUTH.ALF', 'APP.DEFAULT'] } })
     if (url.includes('/groups/GROUP_GD_UAC_USUARIOS/members')) return json({ list: { entries: [], pagination: { hasMoreItems: false, skipCount: 0 } } })
@@ -63,6 +64,31 @@ test('director capability requires the configured, administrable functional grou
   const capabilities = await service.capabilities()
   assert.equal(capabilities.officeCreate, true)
   assert.equal(capabilities.directorAssign, true)
+  const full = { ...settings, distributionService: { username: 'directory-reader', password: 'test' },
+    groupMappings: { ...settings.groupMappings, functions: { direccion: 'GROUP_GD_DIRECCION' } } }
+  const read = (failPath, writesReady = true) => createAdminGeneralService({
+    settings: structuredClone(full), authorization: 'Basic test', writesReady, provisioningReady: true,
+    fetchImpl: url => failPath && url.includes(failPath) ? json({}, 503) : fetchImpl(url),
+  }).capabilities()
+  const all = await read()
+  for (const key of ['officeCreate', 'officeEdit', 'officeRetire', 'officeActivate', 'membershipManage',
+    'directorAssign', 'userCreate', 'auditAppend', 'linkExistingOffices']) assert.equal(all[key], true, key)
+  const officeFailure = await read('/nodes/' + officeContainer + '?')
+  assert.equal(officeFailure.officeCreate, false)
+  assert.equal(officeFailure.userCreate, true)
+  const groupFailure = await read('GROUP_GD_UAC_USUARIOS')
+  assert.equal(groupFailure.userCreate, false)
+  assert.equal(groupFailure.officeCreate, true)
+  assert.equal(groupFailure.officeEdit, true)
+  const directionFailure = await read('GROUP_GD_DIRECCION')
+  assert.equal(directionFailure.directorAssign, false)
+  assert.equal(directionFailure.membershipManage, true)
+  assert.equal(directionFailure.userCreate, true)
+  for (const blocked of [await read(null, false), await read('/nodes/' + auditContainer + '?')]) {
+    for (const key of ['officeCreate', 'officeEdit', 'officeRetire', 'officeActivate', 'membershipManage',
+      'directorAssign', 'userCreate', 'auditAppend']) assert.equal(blocked[key], false, key)
+  }
+  assert.deepEqual(await read(), all)
 })
 
 test('legacy recovery assessment ignores unlinked historical events but checks every paginated event', async () => {
@@ -243,7 +269,7 @@ test('office creation writes only through the injected Alfresco mock and appends
       assert.equal(options.method, 'GET')
       return page(members)
     }
-    const deleteMemberMatch = path.match(/\/groups\/(GROUP_[^/]+)\/members\/PERSON\/([^/]+)$/)
+    const deleteMemberMatch = path.match(/\/groups\/(GROUP_[^/]+)\/members\/([^/]+)$/)
     if (deleteMemberMatch && options.method === 'DELETE') {
       const groupId = decodeURIComponent(deleteMemberMatch[1])
       const id = decodeURIComponent(deleteMemberMatch[2])
@@ -280,6 +306,9 @@ test('office creation writes only through the injected Alfresco mock and appends
   const service = createAdminGeneralService({ settings: { ...settings, groupMappings: { dependencies: { TST: 'GROUP_GD_TST', DSA: 'GROUP_GD_DSA' }, functions: { direccion: 'GROUP_GD_DIRECCION' } } }, authorization: 'Basic test', fetchImpl, writesReady: true, readAssignments: async () => assignmentRecords, readUnits: async () => [], readDispatches: async () => dispatchRecords })
   const actor = 'pilot-admin-test'
   const input = { nombreOficina: 'Oficina de prueba' }
+  let attemptedWrites = 0
+  const guarded = createAdminGeneralService({ settings, authorization: 'Basic test', fetchImpl,
+    writesReady: true, beforeWrite: () => { attemptedWrites++; throw new Error('lease lost') } })
   await assert.rejects(service.createOffice({ ...input, siglaOficina: ' ' }, actor), /ADMIN_GENERAL_OFFICE_ACRONYM_INVALID/)
   await assert.rejects(service.createOffice({ ...input, siglaOficina: 'TS/T' }, actor), /ADMIN_GENERAL_OFFICE_ACRONYM_INVALID/)
   const unauthorized = createAdminGeneralService({ settings, authorization: 'Basic test', fetchImpl, writesReady: true })
@@ -295,6 +324,16 @@ test('office creation writes only through the injected Alfresco mock and appends
   assert.equal(created.directorOficina, undefined)
   assert.equal(membershipPosts, 0)
   await assert.rejects(service.updateOffice(created.id, { oficinaActiva: true }, actor), /ADMIN_GENERAL_OPERATIONAL_READINESS_REQUIRED/)
+  await assert.rejects(guarded.updateOffice(created.id, { oficinaActiva: true }, actor), /OPERATIONAL_READINESS_REQUIRED/)
+  assert.equal(attemptedWrites, 0)
+  const auditBefore = byParent.get(auditContainer).length
+  await assert.rejects(guarded.updateOffice(created.id, { nombreOficina: 'Sin permiso' }, actor), /lease lost/)
+  assert.equal(attemptedWrites, 1)
+  assert.equal(byParent.get(auditContainer).length, auditBefore)
+  const edited = await service.updateOffice(created.id, { nombreOficina: 'Oficina editada', descripcionOficina: 'Texto' }, actor)
+  assert.equal(edited.nombreOficina, 'Oficina editada')
+  assert.equal(edited.directorOficina, undefined)
+  assert.equal((await service.updateOffice(created.id, { descripcionOficina: '' }, actor)).descripcionOficina, null)
   await service.assignDirector('TST', { directorOficina: 'fixture-director', operationId: 'assign-tst-director' }, actor)
   await assert.rejects(service.createOffice({ ...input, siglaOficina: 'tst' }, actor), /ADMIN_GENERAL_OFFICE_DUPLICATE/)
   await assert.rejects(service.updateOffice(created.id, { siglaOficina: 'NEW' }, actor), /ADMIN_GENERAL_OFFICE_IDENTITY_CHANGE_NOT_SUPPORTED/)
@@ -314,12 +353,26 @@ test('office creation writes only through the injected Alfresco mock and appends
   assert.equal(recovered.directorOficina, undefined)
   assert.equal(byParent.get(auditContainer).some(entry => entry.properties['gdo:oficinaAfectada'] === 'NEW' && entry.properties['gdo:accionAdministrativa']?.startsWith('DESIGNAR_DIRECTOR:')), false)
   await service.assignDirector('NEW', { directorOficina: 'fixture-director-new', operationId: 'assign-new-director' }, actor)
+  await assert.rejects(service.assignDirector('NEW', { expectedDirector: '', directorOficina: 'fixture-director-second',
+    operationId: 'stale-director' }, actor), /ADMIN_GENERAL_DIRECTOR_CHANGED/)
   const change = () => service.assignDirector('NEW', { directorOficina: 'fixture-director-second', operationId: 'op-change-director' }, actor)
   loseDirectorRemovalResponse = true
   await assert.rejects(change(), /ADMIN_GENERAL_ALFRESCO_UNAVAILABLE/)
+  assert.ok(!membersByGroup.get('GROUP_GD_DIRECCION').some(m => m.id === 'fixture-director-second'))
   const changedDirector = await change()
   assert.equal((await change()).id, changedDirector.id)
   assert.equal(changedDirector.directorOficina, 'fixture-director-second')
+  assert.equal(changedDirector.oficinaActiva, false)
+  assert.ok(membersByGroup.get('GROUP_GD_UAC_USUARIOS').some(m => m.id === 'fixture-director-new'))
+  const journal = byParent.get(auditContainer).map(e => e.properties)
+  const operation = id => journal.filter(p => JSON.parse(p['gdo:detalleOperacion']).operationId === id)
+  assert.deepEqual(operation('assign-new-director').map(p => p['gdo:accionAdministrativa']),
+    ['ASIGNAR_DIRECTOR:INICIADA', 'ASIGNAR_DIRECTOR:COMPLETADA'])
+  assert.deepEqual(operation('op-change-director').map(p => p['gdo:accionAdministrativa']),
+    ['CAMBIAR_DIRECTOR:INICIADA', 'CAMBIAR_DIRECTOR:PARCIAL', 'CAMBIAR_DIRECTOR:COMPLETADA'])
+  const finalEvent = operation('op-change-director').at(-1)
+  assert.equal(JSON.parse(finalEvent['gdo:valorAnterior']).directorOficina, 'fixture-director-new')
+  assert.equal(JSON.parse(finalEvent['gdo:valorNuevo']).directorOficina, 'fixture-director-second')
   assert.ok(membersByGroup.get('GROUP_GD_NEW').some(member => member.id === 'fixture-director-new'))
   assert.ok(membersByGroup.get('GROUP_GD_NEW').some(member => member.id === 'fixture-director-second'))
   assert.ok(!membersByGroup.get('GROUP_GD_DIRECCION').some(member => member.id === 'fixture-director-new'))
@@ -333,25 +386,46 @@ test('office creation writes only through the injected Alfresco mock and appends
   assert.deepEqual(phases.map(entry => entry.properties['gdo:accionAdministrativa']),
     ['CREAR_OFICINA:INICIADA', 'CREAR_OFICINA:PARCIAL', 'CREAR_OFICINA:GRUPO_CREADO', 'CREAR_OFICINA:COMPLETADA'])
   assert.ok(phases[2].properties['gdo:detalleOperacion'].includes(createdGroup.displayName))
-  const participant = { userId: 'fixture-person', operationId: 'op-add-member' }
+  const participant = { userId: 'fixture-person', operationId: 'op-add-member', batchId: 'batch-people' }
   const directorOptions = await service.directorCandidates('Fixture', 'NEW')
   assert.deepEqual(directorOptions.map(person => person.id).sort(),
-    ['fixture-admin', 'fixture-director', 'fixture-director-alt', 'fixture-director-new', 'fixture-disabled', 'fixture-no-capabilities', 'fixture-person'])
+    ['fixture-admin', 'fixture-director', 'fixture-director-alt', 'fixture-director-new', 'fixture-director-second', 'fixture-disabled', 'fixture-no-capabilities', 'fixture-person'])
   assert.equal(directorOptions.find(person => person.id === 'fixture-no-capabilities').eligible, true)
   assert.equal(directorOptions.find(person => person.id === 'fixture-admin').ineligibilityReason, 'ADMIN_GENERAL_RESERVED_ADMIN_ACCOUNT')
   assert.equal(directorOptions.find(person => person.id === 'fixture-disabled').ineligibilityReason, 'ADMIN_GENERAL_ACCOUNT_DISABLED')
   assert.equal(directorOptions.find(person => person.id === 'fixture-director').ineligibilityReason, 'ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED')
+  assert.equal(directorOptions.find(p => p.id === 'fixture-director-second').ineligibilityReason, 'ADMIN_GENERAL_DIRECTOR_UNCHANGED')
+  assert.equal(directorOptions[0].offices.length, 0)
+  assert.ok(directorOptions.find(p => p.id === 'fixture-director-new').preferred)
+  assert.equal((await service.directorCandidates('Account', 'NEW'))[0].id, 'fixture-person')
+  assert.equal((await service.directorCandidates('fixture-disabled', 'NEW'))[0].eligible, false)
+  assert.ok((await service.directorCandidates('TST', 'NEW')).some(p => p.id === 'fixture-director' && p.otherOffice))
   assert.equal((await service.officeMembers('NEW')).canAdd, true)
-  assert.deepEqual((await service.participantCandidates('NEW', 'fixture')).map(person => person.id), ['fixture-person'])
+  const available = await service.participantCandidates('NEW')
+  assert.equal(available.length, 8)
+  assert.equal(available.find(p => p.id === participant.userId).eligible, true)
+  assert.equal(available.find(p => p.id === 'fixture-disabled').eligible, false)
+  assert.ok(!available.some(p => p.id === 'fixture-outside'))
+  assert.equal(available.find(p => p.id === 'fixture-director-second').ineligibilityReason, 'ADMIN_GENERAL_PARTICIPANT_DUPLICATE')
+  assert.ok((await service.participantCandidates('NEW', 'TST')).some(p => p.otherOffice && !p.eligible))
+  await assert.rejects(service.removeParticipant('NEW', { userId: 'fixture-director-second', operationId: 'blocked-director' }, actor), /RESPONSIBILITIES/)
   await assert.rejects(service.addParticipant('NEW', { userId: 'fixture-outside', operationId: 'op-outside-member' }, actor), /ADMIN_GENERAL_USER_NOT_IN_GENERAL_GROUP/)
   await assert.rejects(service.assignDirector('NEW', { directorOficina: 'fixture-outside', operationId: 'op-outside-director' }, actor), /ADMIN_GENERAL_USER_NOT_IN_GENERAL_GROUP/)
   otherOffice = true
-  const crossOfficeService = createAdminGeneralService({ settings, authorization: 'Basic test', fetchImpl, writesReady: true })
+  const crossOfficeService = createAdminGeneralService({ settings, authorization: 'Basic test', fetchImpl, writesReady: true,
+    readAssignments: async () => [], readDispatches: async () => [] })
   await assert.rejects(crossOfficeService.addParticipant('NEW', participant, actor), /ADMIN_GENERAL_PARTICIPANT_OTHER_OFFICE/)
   otherOffice = false
   failNextMembershipPost = true
   await assert.rejects(service.addParticipant('NEW', participant, actor), /ADMIN_GENERAL_ALFRESCO_UNAVAILABLE/)
   assert.equal((await service.addParticipant('NEW', participant, actor)).id, 'fixture-person')
+  const postsAfterAddition = membershipPosts
+  await service.addParticipant('NEW', participant, actor)
+  assert.equal(membershipPosts, postsAfterAddition)
+  assert.equal((await service.listOffices()).find(o => o.codigoOficina === 'NEW').oficinaActiva, false)
+  assert.ok(membersByGroup.get('GROUP_GD_UAC_USUARIOS').some(m => m.id === participant.userId))
+  assert.ok(!membersByGroup.get('GROUP_GD_DIRECCION').some(m => m.id === participant.userId))
+  assert.ok(operation(participant.operationId).every(p => JSON.parse(p['gdo:detalleOperacion']).batchId === participant.batchId))
   assert.deepEqual((await service.officeMembers('NEW')).members,
     [{ id: 'fixture-director-new', name: 'Fixture Director', enabled: true }, { id: 'fixture-director-second', name: 'Fixture Director', enabled: true }, { id: 'fixture-person', name: 'Fixture Account', enabled: true }])
   assert.equal((await service.officeMembers('NEW', { summary: true })).count, 3)
@@ -366,7 +440,7 @@ test('office creation writes only through the injected Alfresco mock and appends
   assert.equal(listedUsers.group.id, 'GROUP_GD_UAC_USUARIOS')
   assert.equal(listedUsers.users.some(user => user.id === 'fixture-outside'), false)
   assert.equal(listedUsers.users.find(user => user.id === 'fixture-director').groupMembership, 'indirect')
-  assert.deepEqual(await service.participantCandidates('NEW', 'fixture'), [])
+  assert.equal((await service.participantCandidates('NEW', 'fixture-person'))[0].eligible, false)
   await assert.rejects(service.addParticipant('NEW', { ...participant, operationId: 'op-duplicate' }, actor), /ADMIN_GENERAL_PARTICIPANT_DUPLICATE/)
   assert.ok(membershipPosts >= 3)
   assert.deepEqual(await service.officeRemovalStatus('NEW', 'fixture-person', async () => [{ userId: 'fixture-person' }]),
@@ -400,8 +474,12 @@ test('office creation writes only through the injected Alfresco mock and appends
     if (pathname.endsWith('/people/-me-')) return json({ entry: { id: 'reader', enabled: true, capabilities: { isAdmin: false } } })
     const group = pathname.match(/service\/api\/groups\/(.+)\/children$/)
     if (group) {
-      const data = (membersByGroup.get('GROUP_' + group[1]) || []).map(m => ({ authorityType: 'USER', shortName: m.id }))
-      return json({ data, paging: { totalItems: data.length, skipCount: 0 } })
+      const members = membersByGroup.get('GROUP_' + group[1]) || []
+      const skipCount = Number(new URL(url).searchParams.get('skipCount'))
+      const data = members.slice(skipCount, skipCount + 2).map(m => ({
+        authorityType: m.memberType === 'GROUP' ? 'GROUP' : 'USER', shortName: m.id.replace(/^GROUP_/, ''),
+      }))
+      return json({ data, paging: { totalItems: members.length, skipCount } })
     }
     if (pathname.endsWith('/groups/GROUP_GD_ESPECIALISTA')) return json({ entry: { id: 'GROUP_GD_ESPECIALISTA' } })
     if (pathname.endsWith('/groups/GROUP_GD_JEFE_UNIDAD')) return json({ entry: { id: 'GROUP_GD_JEFE_UNIDAD' } })
@@ -436,6 +514,40 @@ test('office creation writes only through the injected Alfresco mock and appends
   const options = { settings: runtime(), authorization: 'Basic test', fetchImpl: api, writesReady: true, provisioningReady: true,
     readAssignments: async () => [], readDispatches: async () => [] }
   const admin = createAdminGeneralService(options)
+  const classicOnly = createAdminGeneralService({ ...options, fetchImpl: (url, opts) => {
+    if (url.includes('/groups/GROUP_GD_UAC_USUARIOS/members')) return json({ list: { entries: [], pagination: { hasMoreItems: false } } })
+    return api(url, opts)
+  } })
+  membersByGroup.set('GROUP_GD_JEFE_UNIDAD', [{ id: 'fixture-person', memberType: 'PERSON' }])
+  membersByGroup.set('GROUP_GD_DSA', [{ id: 'fixture-person', memberType: 'PERSON' }])
+  const visible = await classicOnly.directorCandidates('', 'NEW')
+  assert.ok(visible.some(p => p.id === 'fixture-director' && !p.eligible))
+  assert.ok(!visible.some(p => p.id === 'fixture-outside'))
+  const restricted = visible.find(p => p.id === 'fixture-person')
+  assert.deepEqual(restricted.roles, ['jefe-unidad'])
+  const denied = createAdminGeneralService({ ...options, fetchImpl: async (url, opts) => {
+    const response = await api(url, opts)
+    if (!new URL(url).pathname.endsWith('/groups/GROUP_GD_NEW')) return response
+    const body = await response.json()
+    body.entry.allowableOperations = []
+    return json(body)
+  } })
+  assert.equal((await denied.officeMembers('NEW')).canAdd, false)
+  await assert.rejects(denied.addParticipant('NEW', participant, actor), /GROUP_OWNERSHIP_UNVERIFIED/)
+  const unavailable = createAdminGeneralService({ ...options, fetchImpl: (url, opts) =>
+    url.includes('/groups/GD_UAC_USUARIOS/children') ? json({}, 403) : api(url, opts) })
+  await assert.rejects(unavailable.participantCandidates('NEW'), /MEMBERSHIP_UNAVAILABLE/)
+  await assert.rejects(unavailable.addParticipant('NEW', participant, actor), /MEMBERSHIP_UNAVAILABLE/)
+  const staff = await classicOnly.participantCandidates('NEW', 'Jefatura')
+  assert.equal(staff[0].id, restricted.id)
+  assert.equal(staff[0].eligible, false)
+  assert.equal(restricted.eligible, false)
+  assert.ok(restricted.offices.some(o => o.code === 'DSA'))
+  assert.equal((await classicOnly.directorCandidates('dsa', 'NEW'))[0].id, restricted.id)
+  await assert.rejects(classicOnly.assignDirector('NEW', { directorOficina: restricted.id, operationId: 'blocked-other' }, actor),
+    /ADMIN_GENERAL_DIRECTOR_ALREADY_ASSIGNED/)
+  membersByGroup.delete('GROUP_GD_JEFE_UNIDAD')
+  membersByGroup.delete('GROUP_GD_DSA')
   await assert.rejects(admin.addParticipant('NEW', { ...participant, operationId: 'op-role-specialist', functionalRole: 'especialista' }, actor), /RESPONSIBILITIES/)
   assert.equal(membersByGroup.get('GROUP_GD_ESPECIALISTA'), undefined)
   await assert.rejects(admin.addParticipant('NEW', { ...participant, functionalRole: 'jefe-unidad' }, actor), /RESPONSIBILITIES/)
@@ -465,11 +577,19 @@ test('office creation writes only through the injected Alfresco mock and appends
     const removal = { userId: 'fixture-person', operationId: 'op-remove-fixture' }
     await assert.rejects(pending.removeParticipant('NEW', removal, actor), /RESPONSIBILITIES/)
     const writer = createAdminGeneralService({ ...options, settings: restored })
+    await assert.rejects(writer.removeParticipant('NEW', { ...removal, userId: 'fixture-director-second' }, actor), /RESPONSIBILITIES/)
     assert.deepEqual(await writer.removeParticipant('NEW', removal, actor), { removed: true })
+    assert.ok(membersByGroup.get('GROUP_GD_UAC_USUARIOS').some(m => m.id === removal.userId))
+    assert.equal((await pending.participantCandidates('NEW', removal.userId))[0].eligible, false)
+    await assert.rejects(pending.addParticipant('NEW', { userId: removal.userId, operationId: 'pending-dispatch' }, actor), /RESPONSIBILITIES/)
     assert.deepEqual(await writer.removeParticipant('NEW', removal, actor), { removed: true })
     assert.ok(!membersByGroup.get('GROUP_GD_NEW').some(member => member.id === 'fixture-person'))
     assert.ok((await writer.listAudit()).some(event => event.properties['gdo:accionAdministrativa'] === 'RETIRAR_PARTICIPANTE:COMPLETADA'))
     await writer.addParticipant('NEW', { ...participant, operationId: 'op-restore-fixture' }, actor)
+    assert.deepEqual(await writer.unassignedOfficeMembers('NEW', user.id),
+      [{ id: 'fixture-person', displayName: 'Fixture Account', functionalRole: null },
+        { id: 'fixture-director-new', displayName: 'Fixture Director', functionalRole: null }])
+    assert.deepEqual(await writer.unassignedOfficeMembers('NEW', 'other-director'), [])
     const employee = { id: 'fixture-person', enabled: true }
     const specialist = ['GROUP_GD_NEW', 'GROUP_GD_ESPECIALISTA']
     assert.equal((await resolveAuthenticatedApplicationRole(restored, employee, specialist, api)).roleId, null)
@@ -482,6 +602,26 @@ test('office creation writes only through the injected Alfresco mock and appends
   const registered = await registerOnly.createOffice(fresh, actor)
   assert.equal(registered.oficinaActiva, false)
   assert.equal(registered.directorOficina, undefined)
+  // Isolate the retirement branch from the later activation scenario.
+  const journalBefore = byParent.get(auditContainer)
+  byParent.set(auditContainer, journalBefore.filter(item => item.properties['gdo:oficinaAfectada'] === 'ALT'))
+  const before = structuredClone(nodes.get(registered.id))
+  const retirement = createAdminGeneralService({ ...options, readUnits: async () => [], fetchImpl: async (url, init) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/nodes/' + root)) return json({ entry: { id: root, isFolder: true, nodeType: 'cm:folder' } })
+    if (path.endsWith('/nodes/' + root + '/children')) return json({ list: { entries: [], pagination: { hasMoreItems: false, skipCount: 0 } } })
+    assert.notEqual(init.method, 'DELETE')
+    return api(url, init)
+  } })
+  const conditions = await retirement.officeRemovalStatus('ALT')
+  assert.equal(conditions.allowed, true, JSON.stringify(conditions))
+  await assert.rejects(retirement.retireOffice('ALT', actor, { operationId: 'retire-denied' }), /ADMIN_GENERAL_REAUTH_REQUIRED/)
+  await retirement.retireOffice('ALT', actor, { operationId: 'retire-new-alt', validateAssessment: result => result.allowed })
+  assert.ok(!(await retirement.operationalOffices()).some(item => item.id === registered.id))
+  assert.ok((await retirement.listOffices()).some(item => item.id === registered.id))
+  assert.equal(byParent.get(auditContainer).at(-1).properties['gdo:accionAdministrativa'], 'RETIRAR_OFICINA:COMPLETADA')
+  byParent.set(auditContainer, journalBefore)
+  Object.assign(nodes.get(registered.id), before)
   assert.equal((await admin.createOffice(fresh, actor)).oficinaActiva, false)
   await assert.rejects(admin.provisionOffice('ALT', { operationId: 'activate-no-director' }, actor), /ADMIN_GENERAL_OFFICE_NOT_OPERATIONAL/)
   await assert.rejects(admin.createOffice({ ...fresh, directorOficina: 'fixture-director-alt' }, actor), /ADMIN_GENERAL_DIRECTOR_AUTHORITY_TRANSITION_REQUIRED/)

@@ -78,3 +78,31 @@ test('formats source timestamps in Lima and searches operation, office, actor an
   assert.equal(filterAdminAuditOperations(grouped, 'administradora').length, 1)
   assert.equal(filterAdminAuditOperations(grouped, 'dirección de servicios').length, 1)
 })
+
+test('groups membership stages by batch while preserving individual recovery identifiers', () => {
+  const memberEvent = (id, phase) => {
+    const row = event(id + phase, id, phase, { action: 'INCORPORAR_PARTICIPANTE', affected: id })
+    row.properties['gdo:detalleOperacion'] = JSON.stringify({ operationId: id, batchId: 'staff-batch', phase })
+    return row
+  }
+  const events = [memberEvent('first', 'INICIADA'), memberEvent('first', 'COMPLETADA'), memberEvent('second', 'INICIADA')]
+  assert.equal(groupAdminAuditOperations(events)[0].result, 'observations')
+  events.push(memberEvent('second', 'COMPLETADA'))
+  const grouped = groupAdminAuditOperations(events)
+  assert.equal(grouped.length, 1)
+  assert.equal(grouped[0].result, 'completed')
+  assert.equal(grouped[0].stages.length, 4)
+  assert.deepEqual(grouped[0].affectedUsers.map(user => user.id), ['first', 'second'])
+})
+
+test('a membership is a stage of registration and does not alone close the account operation', () => {
+  const stages = ['INICIADA', 'CUENTA_CREADA', 'GRUPO_GENERAL_INICIADA', 'GRUPO_GENERAL_PARCIAL', 'GRUPO_GENERAL_COMPLETADA', 'COMPLETADA']
+    .map(phase => event(phase, 'registration', phase, { affected: 'test',
+      action: phase.startsWith('GRUPO_') ? 'INCORPORAR_GRUPO_GENERAL' : 'CREAR_USUARIO_LOCAL',
+      result: phase.endsWith('COMPLETADA') ? 'COMPLETADA' : phase }))
+  assert.equal(groupAdminAuditOperations(stages.slice(0, 5))[0].result, 'observations')
+  const grouped = groupAdminAuditOperations(stages)
+  assert.equal(grouped.length, 1)
+  assert.equal(grouped[0].result, 'completed')
+  assert.equal(grouped[0].stages.length, 6)
+})

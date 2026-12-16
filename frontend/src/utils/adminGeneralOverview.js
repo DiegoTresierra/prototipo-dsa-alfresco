@@ -1,4 +1,5 @@
 const actionLabels = {
+  RETIRAR_OFICINA: 'Retiro de oficina',
   CREAR_OFICINA: 'Creó una oficina',
   EDITAR_OFICINA: 'Actualizó una oficina',
   ACTIVAR_OFICINA: 'Activó una oficina',

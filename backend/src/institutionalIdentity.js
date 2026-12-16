@@ -55,9 +55,10 @@ export async function revalidateInstitutionalIdentity(settings, session, fetchIm
   const groups = await readInstitutionalGroups(settings.alfrescoTarget, id, session.authorization, fetchImpl, settings.institutionalGroupReader)
   const mappedIdentity = resolveRole(groups, settings.groupMappings, id)
   const authority = await resolvePersistedOfficeDirector(settings, me, groups, mappedIdentity, fetchImpl)
-  const identity = authority.overrides ? authority.identity || {
+  const personnel = await settings.resolveManagedPersonnel?.(me, groups, mappedIdentity)
+  const identity = personnel || (authority.overrides ? authority.identity || {
     userId: id, dependency: null, functionalRole: null, authorizationStatus: 'incomplete', status: 'incomplete', roleId: null, groups,
-  } : mappedIdentity
+  } : mappedIdentity)
   if (identity.authorizationStatus !== 'active' || identity.functionalRole !== session.functionalRole ||
       identity.dependency !== String(session.dependency || '').toUpperCase()) throw fail('INSTITUTIONAL_IDENTITY_REJECTED', 403)
   return { ...identity, person: me }
