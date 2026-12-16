@@ -6,7 +6,7 @@ export function dispatchPersistenceError(code, fallback) {
     DISPATCH_HIERARCHY_REVISION_CONFLICT: 'La jerarquía cambió. Vuelve a seleccionar la unidad y el destinatario cuando se actualicen los destinos.',
     DISPATCH_HIERARCHY_REVISION_REQUIRED: 'Actualiza los destinos antes de confirmar el despacho.',
     DISPATCH_UNIT_REQUIRED: 'Selecciona una unidad organizacional válida.',
-    DISPATCH_UNIT_NOT_APPLICABLE: 'La selección por unidad se usa en el despacho institucional de Dirección DSA.',
+    DISPATCH_UNIT_NOT_APPLICABLE: 'La selección por unidad se usa en el despacho institucional de Dirección.',
     DISPATCH_UNIT_NOT_ALLOWED: 'La unidad no está activa o no pertenece a esta dependencia.',
     DISPATCH_UNIT_RECIPIENT_NOT_ALLOWED: 'Uno o más destinatarios ya no tienen una asignación activa y habilitada en esta unidad.',
     DISPATCH_ALFRESCO_MODEL_NOT_READY: 'La persistencia Alfresco aún no está habilitada: falta desplegar o validar las propiedades del modelo gd:tramite.',

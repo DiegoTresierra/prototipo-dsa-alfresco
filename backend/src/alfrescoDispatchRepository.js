@@ -1,3 +1,5 @@
+import { dependencyForDocumentCode } from './documentIdentity.js'
+import { officeKey } from './officeScope.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { buildAlfrescoUrl } from './alfrescoClient.js'
 import { documentMutationQueue } from './documentQueue.js'
@@ -31,7 +33,6 @@ const active = (assignment) => ['ASIGNADO', 'DESPACHADO'].includes(assignment.st
 const fail = (code, status = 503) => { throw Object.assign(new Error(code), { status }) }
 const text = (value) => typeof value === 'string' && value.trim().length > 0
 const date = (value) => text(value) && Number.isFinite(Date.parse(value))
-const dependencies = ['dsa', 'dti']
 const unitSnapshotMatches = (unit, unitId, dependency) =>
   unit?.id === unitId && unit.dependency === dependency && text(unit.name)
 const sameProjection = (actual, expected) => actual === undefined && expected.length === 0 ||
@@ -51,7 +52,7 @@ export function parseAssignments(raw, documentId) {
     if (!record || typeof record !== 'object') fail('DISPATCH_INVALID_ASSIGNMENTS')
     const key = JSON.stringify([record.senderUserId, record.requestKey])
     if (!text(record.id) || ids.has(record.id) || keys.has(key) || record.documentId !== documentId ||
-        !text(record.requestKey) || !text(record.senderUserId) || !dependencies.includes(record.senderDependency) ||
+        !text(record.requestKey) || !text(record.senderUserId) || !officeKey(record.senderDependency) ||
         !['direccion', 'jefe-unidad'].includes(record.senderRole) || !text(record.instruction) || record.instruction.length > 2000 ||
         !['Normal', 'Alta', 'Urgente'].includes(record.priority) || !date(record.createdAt) || record.status !== 'ASIGNADO' ||
         !Array.isArray(record.recipients) || !record.recipients.length ||
@@ -84,7 +85,7 @@ export function parseAssignments(raw, documentId) {
       if (recipient.attendedAt !== undefined && (!date(recipient.attendedAt) || recipient.attendedByUserId !== recipient.userId || recipient.status !== 'ATENDIDO')) fail('DISPATCH_INVALID_ASSIGNMENTS')
       for (const response of recipient.responses || []) {
         if (!text(response.documentId) || response.documentId === documentId || response.originalDocumentId !== documentId ||
-            response.linkedByUserId !== recipient.userId || !dependencies.includes(response.emitterDependency) ||
+            response.linkedByUserId !== recipient.userId || !officeKey(response.emitterDependency) ||
             !text(response.emittedByUserId) || !date(response.linkedAt)) fail('DISPATCH_INVALID_ASSIGNMENTS')
       }
     }
@@ -101,7 +102,7 @@ export function parseAssignments(raw, documentId) {
   for (const response of value.responses || []) {
     if (!text(response.documentId) || response.documentId === documentId || response.originalDocumentId !== documentId ||
         !text(response.linkedByUserId) || response.emittedByUserId !== response.linkedByUserId ||
-        !dependencies.includes(response.emitterDependency) || !date(response.linkedAt)) fail('DISPATCH_INVALID_ASSIGNMENTS')
+        !officeKey(response.emitterDependency) || !date(response.linkedAt)) fail('DISPATCH_INVALID_ASSIGNMENTS')
   }
   for (const event of value.history) {
     if (!event || typeof event !== 'object') fail('DISPATCH_INVALID_ASSIGNMENTS')
@@ -463,7 +464,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     let official
     try { official = decodeEmissionMetadata(response.node) } catch { fail('RESPONSE_OFFICIAL_DOCUMENT_REQUIRED', 409) }
     if (official.actorId !== response.node.createdByUser.id || !response.node.aspectNames?.includes('gd:identificacion') ||
-        official.documentCode.split('-')[0] !== String(session.dependency).toUpperCase() ||
+        dependencyForDocumentCode(official.documentCode) !== String(session.dependency).toUpperCase() ||
         !/^\d{4}-\d{2}-\d{2}$/.test(response.node.properties?.['gd:fechaDocumento'] || '')) fail('RESPONSE_OFFICIAL_DOCUMENT_REQUIRED', 409)
     let content
     try {
@@ -636,7 +637,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       try {
         const response = await read(link.documentId, session.authorization)
         const official = decodeEmissionMetadata(response.node)
-        if (official.actorId !== link.emittedByUserId || official.documentCode.split('-')[0].toLowerCase() !== link.emitterDependency) throw new Error('RESPONSE_OFFICIAL_DOCUMENT_REQUIRED')
+        if (official.actorId !== link.emittedByUserId || dependencyForDocumentCode(official.documentCode)?.toLowerCase() !== link.emitterDependency) throw new Error('RESPONSE_OFFICIAL_DOCUMENT_REQUIRED')
         const verified = await referenceExists(link.documentId, documentId, original.authorization || session.authorization)
         return { ...link, available: verified, ...(verified ? { node: response.node } : { error: 'RESPONSE_RELATION_NOT_VERIFIED' }) }
       } catch { return { ...link, available: false, error: 'RESPONSE_READ_UNAVAILABLE' } }
@@ -657,7 +658,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
           if (!await authorizeOriginal?.(entry.id)) fail('DOCUMENT_READ_NOT_ALLOWED', 403)
           const target = await readWorkflowDocument(entry.id, session)
           const link = [...(target.envelope.responses || []), ...target.envelope.dispatches.flatMap(d => d.recipients).flatMap(a => a.responses || [])]
-            .find(r => r.documentId === responseDocumentId && r.emittedByUserId === official.actorId && r.emitterDependency.toUpperCase() === official.documentCode.split('-')[0])
+            .find(r => r.documentId === responseDocumentId && r.emittedByUserId === official.actorId && r.emitterDependency.toUpperCase() === dependencyForDocumentCode(official.documentCode))
           if (!link) fail('RESPONSE_RELATION_NOT_VERIFIED', 409)
           originals.push({ ...link, relationType: 'response', direction: 'response-to-original', originalDocumentId: entry.id, node: target.node })
         } catch { documentErrors.push({ error: 'ORIGINAL_RESPONSE_RELATION_UNAVAILABLE' }) }

@@ -40,3 +40,10 @@ test('administrative user read includes active dependency-group members and pers
   assert.equal(result.users[0].id, 'member-1')
   assert.equal(result.users[0].role, 'sin-función documental identificada')
 })
+
+test('preserved group cannot restore a retired office to the administrative directory', async () => {
+  const directory = { listDependencyCatalog: async () => [{ id: 'alt' }] }
+  const result = await readAdminGeneralDirectory({ directory, hierarchyReadService: {}, retired: new Set(['ALT']) })
+  assert.deepEqual(result.offices, [])
+  assert.deepEqual(result.users, [])
+})

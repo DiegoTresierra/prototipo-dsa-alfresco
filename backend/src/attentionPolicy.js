@@ -1,7 +1,8 @@
+import { officeKey } from './officeScope.js'
 export const assignmentIsActive = (assignment) => ['ASIGNADO', 'DESPACHADO'].includes(assignment.status)
 export function canAttendSession(session) {
   return session?.authorizationStatus === 'active' && ['direccion', 'jefe-unidad', 'especialista'].includes(session.functionalRole) &&
-    ['dsa', 'dti'].includes(String(session.dependency || '').toLowerCase()) &&
+    officeKey(String(session.dependency || '').toLowerCase()) &&
     session.capabilities?.includes('documents:read') && session.capabilities?.includes('documents:write')
 }
 // The institutional issuance endpoint currently authorizes Dirección only.

@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 import { evidenceHash } from './closureEvidenceContract.js'
 import { closureOperationId, closureIntentHash } from './ordinaryClosureContract.js'
 
@@ -92,7 +93,7 @@ function createRepository(settings, fetchImpl) {
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { fail('CLOSURE_REGISTER_INVALID', 409) }
   }
   async function read(id, dependency) {
-    if (!identifier(id) || !['dsa', 'dti'].includes(dependency)) fail('CLOSURE_REGISTER_SCOPE_INVALID', 400)
+    if (!identifier(id) || !officeKey(dependency)) fail('CLOSURE_REGISTER_SCOPE_INVALID', 400)
     await verifyFolder()
     // Read the outcome first: an outcome can only be published after a verified preparation.
     const outcome = await readSlot(id, dependency, 'outcome')
@@ -140,7 +141,7 @@ function createRepository(settings, fetchImpl) {
     return current
   }
   async function listStates(ids, dependency) {
-    if (!['dsa', 'dti'].includes(dependency) || ids.some(id => !identifier(id))) fail('CLOSURE_REGISTER_SCOPE_INVALID', 400)
+    if (!officeKey(dependency) || ids.some(id => !identifier(id))) fail('CLOSURE_REGISTER_SCOPE_INVALID', 400)
     if (!ids.length) return new Map()
     await verifyFolder()
     const names = new Set(ids.flatMap(id => ['prepared', 'outcome'].map(slot => nameFor(id, dependency, slot))))

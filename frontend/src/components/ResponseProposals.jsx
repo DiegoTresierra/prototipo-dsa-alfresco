@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { listOfficialRecipientDirectory } from '../api/alfresco'
 import { apiFetch } from '../api/client'
 import { operationKey } from '../utils/operationKey'
 import { getDocumentCycleYear } from '../utils/documentCycle'
@@ -36,7 +37,14 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
     setResult(data)
   }
   const load = () => run(read)
-  const begin = (action, proposal) => {
+  const [destinations, setDestinations] = useState([])
+  const begin = async (action, proposal) => {
+    if (action === 'FORMALIZE') {
+      try {
+        const { dependencies } = await listOfficialRecipientDirectory()
+        setDestinations(dependencies.filter(item => item.officeReceiptAvailable).map(item => item.id))
+      } catch (error) { setMessage(error.message); return }
+    }
     setEditor({ action, proposal }); setPreview(''); setMessage('')
   }
   const send = async (current, reconcile = false) => {
@@ -148,7 +156,7 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
           </select></label>
           <label>Dependencia destinataria <select name="recipientDependency" required defaultValue="">
             <option value="" disabled>Selecciona una dependencia</option>
-            {['DTI', 'DSA'].filter(dependency => dependency !== editor.proposal.dependency?.toUpperCase())
+            {destinations.filter(dependency => dependency !== editor.proposal.dependency?.toUpperCase())
               .map(dependency => <option key={dependency} value={dependency}>{dependency}</option>)}
           </select></label>
           <label>Tipo de recepción <select name="receiptCategory" required defaultValue="por-atender">

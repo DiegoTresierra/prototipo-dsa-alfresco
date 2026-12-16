@@ -90,7 +90,8 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
   const [specialistMessages, setSpecialistMessages] = useState({})
   const [specialistReassignmentMessages, setSpecialistReassignmentMessages] = useState({})
   const recipientsById = useMemo(() => new Map(recipients.map((recipient) => [recipient.id, recipient])), [recipients])
-  const getPerson = (userId) => recipientsById.get(userId) || { id: userId, displayName: userId }
+  const getPerson = (userId) => recipientsById.get(userId) || members.unassigned?.find(person => person.id === userId) || { id: userId, displayName: userId }
+  const unassigned = members.unassigned || []
   const heads = recipients.filter((recipient) => recipient.functionalRole === 'jefe-unidad')
   const specialists = recipients.filter((recipient) => recipient.functionalRole === 'especialista')
   const assignedSpecialists = new Set(assignments.filter((assignment) => assignment.laneId === 'especialistas').map((assignment) => assignment.userId))
@@ -403,7 +404,7 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
               const pendingHead = pendingHeadOperations[unit.id]
               const pendingHeadChange = pendingHeadChangeOperations[unit.id]
               const selectedHeadId = pendingHeadChange?.userId || pendingHead?.userId || currentHeadId
-              const headCandidates = heads.filter((candidate) => candidate.id === headAssignment?.userId || !activeHeadsElsewhere.has(candidate.id))
+              const headCandidates = (headAssignment ? heads : [...heads, ...unassigned]).filter((candidate) => candidate.id === headAssignment?.userId || !activeHeadsElsewhere.has(candidate.id))
               if (selectedHeadId && !headCandidates.some((candidate) => candidate.id === selectedHeadId)) headCandidates.unshift(getPerson(selectedHeadId))
               return <article className="office-chart__unit" key={unit.id}>
                 <div className="office-chart__head"><span aria-hidden="true" className="settings-lane__avatar"><Icon name="users" size={18} /></span><span><small>Unidad organizacional</small><strong>{unit.name}</strong><small>{unit.code || 'Sin código institucional'}</small><small className="office-chart__uuid">UUID: {unit.id}</small></span></div>
@@ -419,7 +420,7 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
                 </form>}
                 <div className="office-chart__head-summary"><strong>Jefe de unidad</strong><span>{headAssignment ? getPerson(headAssignment.userId).displayName : 'Jefatura no asignada'}</span>{headAssignment && <small>{getPerson(headAssignment.userId).id}</small>}</div>
                 {editingOrganigram && <>
-                <label className="form-field office-chart__role-field"><span>Jefe de unidad</span><select disabled={Boolean(pendingHead) || Boolean(pendingHeadChange) || headSavingUnitId === unit.id || (headAssignment ? !headChangeEnabled : !headAssignmentEnabled)} onChange={(event) => setHeadDrafts((current) => ({ ...current, [unit.id]: event.target.value }))} value={selectedHeadId}><option value="">{headAssignment ? 'Selecciona el nuevo Jefe' : 'Selecciona un Jefe'}</option>{headCandidates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.displayName} · {candidate.id}{candidate.id === headAssignment?.userId ? ' · actual' : ''}</option>)}</select><small>{pendingHeadChange ? `Cambio pendiente · operación ${pendingHeadChange.operationId}. Reintenta con el mismo usuario.` : headAssignment ? `Jefe actual: ${getPerson(headAssignment.userId).displayName}. Se conservan ${unitSpecialists.length} Especialista(s) vinculados a esta unidad.` : pendingHead ? `Reintento con operación ${pendingHead.operationId}.` : `Solo se muestran candidatos habilitados de ${dependency?.toUpperCase()} con rol Jefe de Unidad y sin jefatura activa en otra unidad.`}</small></label>
+                <label className="form-field office-chart__role-field"><span>Jefe de unidad</span><select disabled={Boolean(pendingHead) || Boolean(pendingHeadChange) || headSavingUnitId === unit.id || (headAssignment ? !headChangeEnabled : !headAssignmentEnabled)} onChange={(event) => setHeadDrafts((current) => ({ ...current, [unit.id]: event.target.value }))} value={selectedHeadId}><option value="">{headAssignment ? 'Selecciona el nuevo Jefe' : 'Selecciona un Jefe'}</option>{headCandidates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.displayName} · {candidate.id}{candidate.id === headAssignment?.userId ? ' · actual' : ''}</option>)}</select><small>{pendingHeadChange ? `Cambio pendiente · operación ${pendingHeadChange.operationId}. Reintenta con el mismo usuario.` : headAssignment ? `Jefe actual: ${getPerson(headAssignment.userId).displayName}. Se conservan ${unitSpecialists.length} Especialista(s) vinculados a esta unidad.` : pendingHead ? `Reintento con operación ${pendingHead.operationId}.` : `Solo se muestran candidatos habilitados de ${dependency?.toUpperCase()} sin una asignación incompatible.`}</small></label>
                 <button className="button-secondary" disabled={pendingHeadChange ? (!headChangeEnabled || headSavingUnitId !== '') : headAssignment ? (!headChangeEnabled || (!selectedHeadId || selectedHeadId === headAssignment.userId) || headSavingUnitId !== '') : (!headAssignmentEnabled || (!selectedHeadId && !pendingHead) || headSavingUnitId !== '')} onClick={() => (headAssignment || pendingHeadChange) ? changeHead(unit.id) : assignHead(unit.id)} type="button">{headSavingUnitId === unit.id ? 'Procesando…' : pendingHeadChange ? 'Reintentar cambio' : headAssignment ? headChangeEnabled ? 'Cambiar Jefe' : 'Cambio de Jefe · no disponible' : pendingHead ? 'Reintentar asignación' : headAssignmentEnabled ? 'Asignar Jefe' : 'Asignar Jefe · no disponible'}</button>
                 {headMessages[unit.id]?.success && <p className="form-message" role="status">{headMessages[unit.id].success}</p>}
                 {headMessages[unit.id]?.error && <p className="form-message form-message--error" role="alert">{headMessages[unit.id].error}</p>}
@@ -443,7 +444,7 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
                     </div>
                   }) : <p className="office-chart__empty">Esta unidad todavía no tiene especialistas asignados.</p>}
                   {editingOrganigram && <>
-                  <label className="form-field"><span>Asignar Especialista a esta unidad</span><select disabled={!specialistAssignmentEnabled || Boolean(pendingSpecialistOperations[unit.id]) || specialistSavingUnitId !== '' || loading} onChange={(event) => setNewSpecialistDrafts((current) => ({ ...current, [unit.id]: event.target.value }))} value={pendingSpecialistOperations[unit.id]?.userId || newSpecialistDrafts[unit.id] || ''}><option value="">Selecciona un candidato habilitado</option>{specialists.filter((candidate) => !assignedSpecialists.has(candidate.id) || candidate.id === pendingSpecialistOperations[unit.id]?.userId).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.displayName} · {candidate.id}</option>)}</select><small>La asignación se vincula a la unidad y no depende de que tenga Jefe.</small></label>
+                  <label className="form-field"><span>Asignar Especialista a esta unidad</span><select disabled={!specialistAssignmentEnabled || Boolean(pendingSpecialistOperations[unit.id]) || specialistSavingUnitId !== '' || loading} onChange={(event) => setNewSpecialistDrafts((current) => ({ ...current, [unit.id]: event.target.value }))} value={pendingSpecialistOperations[unit.id]?.userId || newSpecialistDrafts[unit.id] || ''}><option value="">Selecciona un candidato habilitado</option>{[...specialists, ...unassigned].filter((candidate) => !assignedSpecialists.has(candidate.id) || candidate.id === pendingSpecialistOperations[unit.id]?.userId).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.displayName} · {candidate.id}</option>)}</select><small>La asignación se vincula a la unidad y no depende de que tenga Jefe.</small></label>
                   <button className="button-secondary" disabled={!specialistAssignmentEnabled || (!newSpecialistDrafts[unit.id] && !pendingSpecialistOperations[unit.id]) || specialistSavingUnitId !== '' || loading} onClick={() => assignSpecialist(unit.id)} type="button">{specialistSavingUnitId === unit.id ? 'Asignando…' : pendingSpecialistOperations[unit.id] ? 'Reintentar misma operación' : specialistAssignmentEnabled ? 'Asignar Especialista' : 'Asignación · no disponible'}</button>
                   </>}
                   {specialistMessages[unit.id]?.success && <p className="form-message" role="status">{specialistMessages[unit.id].success}</p>}
@@ -463,14 +464,16 @@ function AlfrescoReadOnlyHierarchy({ officeName, dependency, units, members, ass
         </li>)}</ul>
       </section>}
       <section aria-labelledby="hierarchy-candidates-title" className="hierarchy-card hierarchy-candidates">
-        <div><h2 id="hierarchy-candidates-title">Candidatos disponibles</h2><p className="hierarchy-card__intro">Usuarios habilitados consultados en los grupos funcionales de la dependencia.</p></div>
+        <div><h2 id="hierarchy-candidates-title">Candidatos disponibles</h2><p className="hierarchy-card__intro">Personal de la oficina por función. Para asignar una unidad se requiere el grupo funcional correspondiente.</p></div>
+        {members.unassigned === null && <p role="status">No se pudo verificar el personal sin asignar.</p>}
         <div className="settings-lanes hierarchy-candidates__lanes">
-          {[{ id: 'jefe-unidad', title: 'Jefes de unidad', list: heads }, { id: 'especialista', title: 'Especialistas', list: specialists }].map((group) => (
+          {[{ id: 'jefe-unidad', title: 'Jefes de unidad', list: heads }, { id: 'especialista', title: 'Especialistas', list: specialists },
+            ...(unassigned.length ? [{ id: 'unassigned', title: 'Sin asignar', list: unassigned }] : [])].map((group) => (
             <section className="settings-lane" key={group.id}>
-              <header className="settings-lane__header"><div><h3>{group.title}</h3><p>{editingOrganigram ? 'Candidatos para acciones disponibles' : 'Personas disponibles de la dependencia'}</p></div><span className="settings-lane__count">{group.list.length}</span></header>
+              <header className="settings-lane__header"><div><h3>{group.title}</h3><p>{group.id === 'unassigned' ? 'Pendientes de función organizacional' : editingOrganigram ? 'Candidatos para acciones disponibles' : 'Personas disponibles de la dependencia'}</p></div><span className="settings-lane__count">{group.list.length}</span></header>
               {group.list.length ? <ul className="settings-lane__members hierarchy-candidate-list">{group.list.map((person) => {
   const documentaryUnit = person.unit?.name || (person.unit?.unitId ? unitLabel(person.unit.unitId) : '')
-  const roleLabel = person.functionalRole === 'jefe-unidad' ? 'Jefe de unidad' : 'Especialista'
+  const roleLabel = group.id === 'unassigned' ? 'Sin asignar' : person.functionalRole === 'jefe-unidad' ? 'Jefe de unidad' : 'Especialista'
   return <li key={person.id}><span aria-hidden="true" className="settings-lane__avatar"><Icon name="user" size={17} /></span><span className="settings-lane__identity"><strong>{person.displayName}</strong><small>Perfil: {roleLabel}</small><small>{person.id}</small><small>Unidad institucional: no identificada</small><small>{documentaryUnit ? 'Unidad asignada en la jerarqu\u00eda documental: ' + documentaryUnit : 'Unidad asignada en la jerarqu\u00eda documental: no asignada'}</small></span></li>
 })}</ul> : <p className="hierarchy-empty">No hay candidatos disponibles para este rol.</p>}
             </section>
@@ -644,7 +647,7 @@ export function HierarchyManagementPage({ office, csrfToken }) {
     const model = createHierarchyManagementModel(result)
     setRecipients(model.recipients)
     setStaleCount(model.staleCount)
-    setMembers(model.members)
+    setMembers({ ...model.members, unassigned: result.unassignedMembers })
     setUnits(model.units)
     setHierarchyAssignments(model.assignments)
     setHierarchyRevision(result.revision || '')

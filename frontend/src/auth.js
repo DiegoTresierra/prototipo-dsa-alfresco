@@ -38,3 +38,12 @@ export async function logout(session) {
   })
   if (!response.ok) throw new Error('No se pudo cerrar la sesión.')
 }
+
+export async function verifyAssignment(session) {
+  const response = await apiFetch('/api/auth/verify-assignment', {
+    method: 'POST', credentials: 'include', headers: { 'X-CSRF-Token': session.csrfToken },
+  })
+  if (response.status === 401) return null
+  if (!response.ok) throw new Error('No se pudo verificar tu asignación. Inténtalo de nuevo o contacta con soporte.')
+  return response.json()
+}

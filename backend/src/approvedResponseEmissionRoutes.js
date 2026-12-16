@@ -1,3 +1,4 @@
+import { officeCode } from './officeScope.js'
 const fail = (code, status = 422) => { throw Object.assign(new Error(code), { status }) }
 const inputKeys = ['documentId', 'processId', 'requestKey', 'expectedRevision', 'expectedVersionId',
   'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory']
@@ -10,7 +11,7 @@ function parseInput(body) {
       typeof body.expectedVersionId !== 'string' || !/^[0-9]+\.[0-9]+$/.test(body.expectedVersionId) ||
       typeof body.documentPeriod !== 'string' || !body.documentPeriod.trim() || body.documentPeriod.length > 40 ||
       !['Normal', 'Alta', 'Urgente'].includes(body.priority) ||
-      !['DTI', 'DSA'].includes(body.recipientDependency) ||
+      !officeCode(body.recipientDependency) ||
       !['por-atender', 'por-conocimiento'].includes(body.receiptCategory)) fail('REVIEW_EMISSION_INVALID_INPUT')
   return {
     input: Object.fromEntries(['documentId', 'processId', 'requestKey', 'expectedRevision', 'expectedVersionId']

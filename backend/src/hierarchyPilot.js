@@ -1,3 +1,4 @@
+import { institutionalAcknowledgements, institutionalMode, institutionalTargetApproved } from './institutionalPolicy.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { acquireRecoverablePilotLease } from './recoverablePilotLease.js'
@@ -14,10 +15,12 @@ export function hierarchyPilotConfigurationReady(settings) {
   const pilot = settings.hierarchyPilot || {}
   const service = settings.hierarchyService || {}
   const containers = [service.containerNodeId, service.auditContainerNodeId, service.labContainerNodeId]
+  const institutional = institutionalMode(settings)
+  if (institutional && (!institutionalTargetApproved(settings) || pilot.dependency !== 'REGISTERED')) return false
   if (pilot.enabled !== true || pilot.externalWritersDisabled !== true ||
-      pilot.acknowledgement !== HIERARCHY_PILOT_ACKNOWLEDGEMENT ||
+      pilot.acknowledgement !== (institutional ? institutionalAcknowledgements.hierarchy : HIERARCHY_PILOT_ACKNOWLEDGEMENT) ||
       pilot.expectedTarget !== settings.alfrescoTarget ||
-      String(pilot.dependency).toUpperCase() !== 'DSA' ||
+      !['DSA', 'REGISTERED'].includes(String(pilot.dependency).toUpperCase()) ||
       settings.hierarchyReadStorage !== 'alfresco' || service.storage !== 'alfresco' ||
       !service.username || !service.password ||
       containers.some(id => !uuid.test(id || '')) ||
@@ -46,7 +49,9 @@ export function hierarchyPilotLeaseIsHeld(settings) {
 
 export function hierarchyOperationReady(settings, operation, dependency) {
   return hierarchyPilotConfigurationReady(settings) && hierarchyPilotLeaseIsHeld(settings) &&
-    String(dependency).toUpperCase() === 'DSA' &&
+    (settings.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED'
+      ? Boolean(settings.officeInboxNodeIds?.[String(dependency).toUpperCase()])
+      : String(dependency).toUpperCase() === 'DSA') &&
     ['createUnits', 'editUnits', 'assignHeads', 'assignSpecialists', 'changeHeads', 'reassignSpecialists'].includes(operation)
 }
 
@@ -72,7 +77,7 @@ export function acquireHierarchyPilotLease(settings) {
   const leasePath = settings.hierarchyPilot.leasePath
   let lease
   try {
-    lease = acquireRecoverablePilotLease({ leasePath, scope: 'hierarchy-dsa', metadata: { dependency: 'DSA' } })
+    lease = acquireRecoverablePilotLease({ leasePath, scope: 'hierarchy-dsa', metadata: { dependency: settings.hierarchyPilot.dependency } })
   } catch (error) {
     fail('HIERARCHY_PILOT_LEASE_UNAVAILABLE', error.code)
   }

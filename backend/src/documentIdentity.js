@@ -3,8 +3,9 @@ import { decodeEmissionMetadata } from './officialEmissionContract.js'
 const text = (value) => typeof value === 'string' ? value.trim() || null : null
 
 export function dependencyForDocumentCode(code) {
-  return /^(DTI|DSA)(?:-|$)/.exec(text(code) || '')?.[1] ||
-    /^gd_(dti|dsa)(?:_u_[A-Z][A-Z0-9_-]*)?$/.exec(text(code) || '')?.[1]?.toUpperCase() || null
+  const dependency = /^([A-Z][A-Z0-9]*)(?:-|$)/.exec(text(code) || '')?.[1] ||
+    /^gd_([a-z][a-z0-9]*)(?:_u_[A-Z][A-Z0-9_-]*)?$/.exec(text(code) || '')?.[1]?.toUpperCase()
+  return dependency || null
 }
 
 export function documentIdentity(node, settings = {}) {

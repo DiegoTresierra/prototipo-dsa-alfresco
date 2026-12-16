@@ -1,3 +1,5 @@
+import { institutionalAcknowledgements as ack } from './institutionalPolicy.js'
+import { withOfficeScope } from './officeScope.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { officialFixture } from './testFixtures/officialEmission.js'
@@ -12,12 +14,27 @@ import { responseTimesDefaults } from './responseTimesService.js'
 import { authorizeNodeRead } from './documentReadPolicy.js'
 import { listInstitutionalEmitted } from './emittedDocuments.js'
 
-for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
+const enabled = ['DSA', 'DTI']
+const seed = 42
+for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI'], ['TST', enabled[((Math.imul(seed, 1664525) + 1013904223) >>> 16) % enabled.length]], ['DTI', 'TST']]) {
   test(`${source} to ${destination}: one official PDF, secondary receipt, delegation, attention and closure with recipient node ACL denied`, async t => {
     const f = officialFixture(t)
     f.service.release()
     f.conditions.noNodeRecipientRead = true
     const { settings } = f
+    const third = [source, destination].includes('TST')
+    if (third) {
+      settings.officeGroupIds.TST = settings.groupMappings.dependencies.TST = 'GROUP_GD_TST'
+      settings.officeInboxNodeIds.TST = { emitidos: 'TST-emitted', porAtender: 'TST-attention', porConocimiento: 'TST-knowledge' }
+      for (const id of Object.values(settings.officeInboxNodeIds.TST)) {
+        f.nodes.set(id, { id, isFolder: true, allowableOperations: ['create'] })
+        f.children.set(id, [])
+      }
+    }
+    return withOfficeScope({ officeInboxNodeIds: settings.officeInboxNodeIds }, () => exercise(f, settings, third))
+  })
+
+  async function exercise(f, settings, third) {
     const scope = destination.toLowerCase()
     const office = settings.officeInboxNodeIds[destination]
     office.cerrados = destination + '-closed'
@@ -33,6 +50,12 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
       folderIds: new Set(Object.values(settings.officeInboxNodeIds).flatMap(Object.values)) }
     settings.documentClosure = { writesEnabled: true, environment: 'dev', expectedTarget: settings.alfrescoTarget,
       acknowledgement: 'owner-authorized-dev-scoped-document-closure' }
+    if (third) {
+      Object.assign(settings.dispatchPilot, { environment: 'institutional', externalWritersFenced: true,
+        environments: { institutional: { enabled: true, expectedTarget: settings.alfrescoTarget, acknowledgement: ack.documents } } })
+      settings.officialEmission.acknowledgement = ack.emission
+      Object.assign(settings.documentClosure, { environment: 'institutional', acknowledgement: ack.closure })
+    }
     const release = acquirePilotLease(settings)
     const receiver = f.session(destination)
     const head = { ...f.session(destination, 'head'), functionalRole: 'jefe-unidad' }
@@ -131,7 +154,7 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     const emission = createOfficialEmissionService(settings, transport, () => f.clock.now, repository.withDocument)
     f.beforeCleanup(() => { emission.release(); release() })
     const sender = f.session(source)
-    const input = { ...f.input('bidirectional-circuit', source), deliveryMode: 'INTER_OFFICE' }
+    const input = { ...f.input('bidirectional-circuit', source), recipientDependency: destination, deliveryMode: 'INTER_OFFICE' }
     const issued = await emission.issue(sender, input)
     documentId = issued.emittedEntry.id
     const { parentId, permissions } = structuredClone(f.nodes.get(documentId))
@@ -181,7 +204,7 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     assert.deepEqual([...new Set(methods.slice(readsStart))], ['GET'])
     const deadline = root.recipients[0].deadlineSnapshot
     assert.equal(deadline.priority, 'ALTA')
-    if (destination === 'DSA') {
+    if (destination !== 'DTI') {
       assert.equal(deadline.configSource, 'DEFAULT')
       assert.equal(deadline.value, 3)
       assert.equal(deadline.method, 'LIMA_BUSINESS_DAYS_V1')
@@ -192,8 +215,16 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     }
     assert.equal((await dispatch(rootInput, receiver)).id, root.id)
     const delegated = await dispatch(request(head, specialist, root.recipients[0].id), head)
-    const response = await emission.issue(receiver, { ...f.input('reply', destination), recipientDependency: '', receiptCategory: '' })
+    const response = await emission.issue(receiver, { ...f.input('reply', destination), ...(third ? { recipientDependency: source, deliveryMode: 'INTER_OFFICE' } : { recipientDependency: '', receiptCategory: '' }) })
     responseId = response.emittedEntry.id
+    if (third) {
+      assert.equal(response.number, 1)
+      assert.notEqual(documentId, responseId)
+      assert.equal(response.receivedEntry.id, responseId)
+      assert.equal((await repository.readInstitutionalReceipt(responseId, sender)).folderId, settings.officeInboxNodeIds[source].porAtender)
+      assert.equal(await repository.readInstitutionalReceipt(documentId, f.session(enabled.find(code => ![source, destination].includes(code)))), null)
+      assert.deepEqual(f.children.get(settings.officeInboxNodeIds[destination].emitidos), [responseId])
+    }
     const replyLink = { documentId, responseDocumentId: responseId, requestKey: 'link-reply' }
     await repository.linkResponse(replyLink, receiver)
     await repository.linkResponse(replyLink, receiver)
@@ -227,5 +258,5 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     assert.deepEqual(f.nodes.get(documentId).permissions, permissions)
     assert.equal(f.nodes.get(documentId).properties['gd:estado'], undefined)
     assert.equal(changes.filter(change => change === 'unlink-reception').length, 1)
-  })
+  }
 }

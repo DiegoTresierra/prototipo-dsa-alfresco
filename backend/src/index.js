@@ -1,4 +1,5 @@
 import { createHierarchyResponsibilityGuard } from './hierarchyResponsibilityGuard.js'
+import { assertClosureWritesEnabled } from './alfrescoClosureStore.js'
 import { acquireHierarchyPilotLease, hierarchyPilotConfigurationReady, hierarchyOperationReady, hierarchyPilotLeaseIsHeld, hierarchyPilotPendingOperation } from './hierarchyPilot.js'
 import { createInstitutionalHierarchyProvider, readPendingHierarchyOperations } from './institutionalHierarchyProvider.js'
 import express from 'express'
@@ -28,7 +29,8 @@ import { loadDispatchDirectory, loadInstitutionalDirectory } from './dispatchDir
 import { loadUnitDispatchDirectory, resolveManagedRecipients, resolveUnitDispatchRecipients } from './organizationalHierarchy.js'
 import { authorizeNodeRead, filterDocumentCollection, validateDocumentReadRequest } from './documentReadPolicy.js'
 import { canAttendSession, canIssueResponse, canLinkResponse, validateAttentionInput } from './attentionPolicy.js'
-import { isServiceIdentity, revalidateInstitutionalIdentity } from './institutionalIdentity.js'
+import { resolveManagedPersonnel } from './managedPersonnel.js'
+import { isServiceIdentity, readInstitutionalGroups, revalidateInstitutionalIdentity } from './institutionalIdentity.js'
 import { resolveDocumentIssuerWithService } from './documentIssuer.js'
 import { buildGenericPdfForm } from './pdfCreation.js'
 import { documentTypesForRole, readInstitutionalDocumentTypeModel } from './documentTypeCatalog.js'
@@ -55,12 +57,18 @@ import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
 import { independentClosureRepository } from './independentClosureRepository.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
 import { listRecipientDependencies, officeReceiptTarget, readRecipientDirectory } from './recipientDirectory.js'
-import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession } from './adminGeneralAuthority.js'
+import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession, verifyAdminGeneralIdentity } from './adminGeneralAuthority.js'
 import { readAdminGeneralDirectory } from './adminGeneralDirectory.js'
 import { createAdminGeneralService } from './adminGeneralService.js'
-import { acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralWriteReady, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
+import { listAdminGeneralInFlight, trackAdminGeneralInFlight } from './adminGeneralInFlight.js'
+import { resumeLocalRegistration, acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralWriteReady, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
+import { checkRemovalAttempt, sameRemovalIdentity, validRemovalLogin, adminOfficeRemovalAssessmentFingerprint, consumeAdminOfficeRemovalAuthorization, issueAdminOfficeRemovalAuthorization } from './adminGeneralRemovalReauth.js'
 import { createLeaseLifecycle } from './leaseLifecycle.js'
 import { acquireOptionalPilotLease } from './optionalPilotLease.js'
+
+import { responsibilityReaders } from './hierarchyResponsibilities.js'
+import { officeMiddleware } from './officeCatalog.js'
+import { officeContext } from './officeScope.js'
 
 const app = express()
 const trial = config.documentWriteTrial
@@ -111,8 +119,9 @@ try { releaseHierarchyPilotLease = acquireHierarchyPilotLease(config) } catch (e
   console.warn('[hierarchy-pilot] read-only: writer lease unavailable', { code: error.causeCode || error.code || 'HIERARCHY_PILOT_LEASE_UNAVAILABLE' })
 }
 leaseLifecycle.register(releaseHierarchyPilotLease)
-const institutionalWriteReadiness = (operation, dependency = 'DSA') =>
-  hierarchyServiceConfigurationReady && hierarchyOperationReady(config, operation, dependency)
+const institutionalWriteReadiness = (operation, dependency) => hierarchyServiceConfigurationReady &&
+  (dependency ? hierarchyOperationReady(config, operation, dependency) :
+    Object.keys(config.officeInboxNodeIds).some(code => hierarchyOperationReady(config, operation, code)))
 const hierarchyUnitWritesAvailable = institutionalWriteReadiness('createUnits') && config.hierarchyService.unitWritesEnabled === true
 const hierarchyUnitEditsAvailable = institutionalWriteReadiness('editUnits') && config.hierarchyService.unitEditsEnabled === true
 const hierarchyHeadWritesAvailable = institutionalWriteReadiness('assignHeads') && config.hierarchyService.headWritesEnabled === true
@@ -120,7 +129,9 @@ const hierarchySpecialistWritesAvailable = institutionalWriteReadiness('assignSp
 const hierarchyHeadChangesAvailable = institutionalWriteReadiness('changeHeads') && config.hierarchyService.headChangesEnabled === true
 const hierarchySpecialistReassignmentsAvailable = institutionalWriteReadiness('reassignSpecialists') && config.hierarchyService.specialistReassignmentsEnabled === true
 const hierarchyAnyWritesAvailable = hierarchyUnitWritesAvailable || hierarchyUnitEditsAvailable || hierarchyHeadWritesAvailable || hierarchySpecialistWritesAvailable || hierarchyHeadChangesAvailable || hierarchySpecialistReassignmentsAvailable
+app.use(officeMiddleware(config, sessionFromRequest))
 const hierarchyDirectory = createHierarchyDirectory(config)
+config.institutionalGroupReader = hierarchyDirectory.getConfiguredGroupsForPerson
 const hierarchyReadService = createHierarchyReadService({
   repository: createHierarchyRepository(config),
   directory: hierarchyDirectory,
@@ -152,7 +163,7 @@ const hierarchySpecialistAssignmentService = createHierarchySpecialistAssignment
   auditRepository: hierarchyAuditRepository,
   writesEnabled: hierarchySpecialistWritesAvailable,
 })
-const responsibilityGuard = createHierarchyResponsibilityGuard()
+const responsibilityGuard = createHierarchyResponsibilityGuard(responsibilityReaders(config, hierarchyRepository))
 const hierarchyHeadChangeService = createHierarchyHeadChangeService({
   responsibilityCheck: responsibilityGuard.checkHead,
   repository: hierarchyRepository,
@@ -173,6 +184,44 @@ const institutionalHierarchyProvider = createInstitutionalHierarchyProvider({
 })
 // Provisional JSON can render an organigram, but can never resolve authority.
 if (config.hierarchyReadStorage === 'alfresco' && config.hierarchyService.storage === 'alfresco') config.organizationalHierarchyProvider = institutionalHierarchyProvider
+
+if (config.hierarchyReadStorage === 'alfresco' && config.hierarchyService.storage === 'alfresco') {
+  if (config.adminGeneral.documentRootId && config.hierarchyService.username && config.hierarchyService.password) {
+    config.isManagedGeneralUser = async userId => {
+      const { username, password } = config.hierarchyService
+      const authorization = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
+      const { users } = await createAdminGeneralService({ settings: config, authorization }).generalUsersMembership()
+      return users.has(userId)
+    }
+  }
+  config.canUseManagedHierarchy = code => {
+    const office = officeContext()?.registry?.get(code)
+    return Boolean(office?.oficinaActiva && config.officeGroupIds[code] === office.grupoOficina &&
+      config.officeInboxNodeIds[code])
+  }
+  config.hasPersistedHierarchyAssignment = async (userId, dependency, functionalRole) => {
+    const { assignments } = await hierarchyRepository.listAssignments({ includeInactive: false })
+    const own = assignments.filter(item => item.userId === userId)
+    if (own.length !== 1 || own[0].role !== functionalRole || own[0].dependency.toUpperCase() !== dependency) return false
+    const unit = await hierarchyRepository.getUnit(own[0].unitId)
+    return unit.status === 'ACTIVA' && unit.dependency.toUpperCase() === dependency
+  }
+  config.resolveManagedPersonnel = (person, groups, mapped) => resolveManagedPersonnel({
+    settings: config, registry: officeContext()?.registry, directory: hierarchyDirectory, repository: hierarchyRepository,
+    person, groups, mapped,
+  })
+  config.resolveActiveUnit = async identity => {
+    const { assignments } = await hierarchyRepository.listAssignments({ includeInactive: false })
+    const own = assignments.filter(a => a.userId === identity.userId)
+    if (own.length !== 1 || own[0].role !== identity.functionalRole ||
+        own[0].dependency.toUpperCase() !== identity.dependency ||
+        (await readPendingHierarchyOperations(hierarchyAuditRepository, identity.dependency)).length) return null
+    const unit = await hierarchyRepository.getUnit(own[0].unitId)
+    if (unit.status !== 'ACTIVA' || unit.dependency.toUpperCase() !== identity.dependency ||
+        assignments.filter(a => a.unitId === unit.id && a.role === 'jefe-unidad').length !== 1) return null
+    return unit
+  }
+}
 
 const responseTimesAlfrescoReady = responseTimesAlfrescoConfigurationReady(config)
 const responseTimesPersistenceConfigured = config.responseTimes.writesEnabled === true || Boolean(config.responseTimes.storage || config.responseTimes.username ||
@@ -329,6 +378,7 @@ function publicSession(session, issuer) {
     functionalIdentity: session.functionalIdentity,
     roleId: session.roleId,
     authorizationStatus: session.authorizationStatus,
+    pendingAssignment: session.functionalIdentity?.pendingAssignment || null,
     capabilities: session.capabilities,
     dispatchWritesEnabled,
     dispatchDirectoryReadEnabled: dispatchDirectoryRoles(session).length > 0,
@@ -344,7 +394,7 @@ function publicSession(session, issuer) {
     officialFormalizationEnabled: isolatedDraftWriteAvailable('formalize', session) && Boolean(issuer?.code),
     distributionDependencies: session.authorizationStatus === 'active' && session.functionalRole === 'direccion' &&
       session.capabilities?.includes('documents:read') && session.capabilities.includes('documents:write')
-      ? ['DTI', 'DSA'].filter(code => officeReceiptTarget(config, session.dependency, code))
+      ? Object.keys(config.officeInboxNodeIds).filter(code => officeReceiptTarget(config, session.dependency, code))
       : [],
     institutionalDocumentCode: issuer?.code || '',
     documentIssuerError: issuer?.error || '',
@@ -376,26 +426,30 @@ async function getKeycloakClient() {
   return keycloakClientPromise
 }
 
+function applicationSessionFields(role, userId) {
+  return {
+    roleId: role.roleId, dependency: role.dependency, functionalRole: role.functionalRole,
+    unitDispatchRequired: config.groupMappings.dynamicGroups?.includes(role.dependency) ||
+      Boolean(role.unit) || hierarchyOperationReady(config, 'createUnits', role.dependency),
+    functionalIdentity: role, authorizationStatus: role.authorizationStatus, unit: role.unit || null,
+    userInboxNodeId: config.userInboxNodeIds?.[userId] || '',
+    capabilities: role.roleId === 'admin-general' ? ['admin:general'] :
+      role.authorizationStatus === 'active' && role.roleId ? ['documents:read', 'documents:write'] : [],
+  }
+}
+
 async function createAlfrescoSession(provider, authentication, user) {
   if (authentication.identity?.enabled !== true || isServiceIdentity(config, authentication.identity.id)) {
     throw Object.assign(new Error('INSTITUTIONAL_IDENTITY_REJECTED'), { status: 403, category: 'authorization' })
   }
   const role = await resolveAuthenticatedApplicationRole(config, authentication.identity, authentication.groups)
   const userId = authentication.identity.id
-  const isAdminGeneral = role.roleId === 'admin-general'
   return createSession({
     provider,
     user,
     alfresco: authentication.identity,
     groups: authentication.groups,
-    roleId: role.roleId,
-    dependency: role.dependency,
-    functionalRole: role.functionalRole,
-    functionalIdentity: role,
-    authorizationStatus: role.authorizationStatus,
-    unit: null,
-    userInboxNodeId: config.userInboxNodeIds?.[userId] || '',
-    capabilities: isAdminGeneral ? ['admin:general'] : role.roleId ? ['documents:read', 'documents:write'] : [],
+    ...applicationSessionFields(role, userId),
     authorization: authentication.authorization,
     ticket: authentication.ticket,
     accessToken: authentication.accessToken,
@@ -423,8 +477,14 @@ async function requireAdminGeneral(request, response, next) {
 }
 
 function requireAdminGeneralWrite(_request, response, next) {
+  if (listAdminGeneralInFlight().length) return response.status(409).json({ error: 'ADMIN_GENERAL_OPERATION_PENDING' })
   if (!adminGeneralWriteReady(config)) return response.status(503).json({ error: 'ADMIN_GENERAL_WRITES_NOT_READY' })
   return next()
+}
+
+function releaseAdminGeneralInFlight(request) {
+  request.adminGeneralOperationRelease?.()
+  delete request.adminGeneralOperationRelease
 }
 
 function trackAdminGeneralOperation(action) {
@@ -432,11 +492,20 @@ function trackAdminGeneralOperation(action) {
     const candidate = request.body?.operationId
     const operationId = typeof candidate === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(candidate)
       ? candidate : crypto.randomUUID()
-    try { setAdminGeneralPilotPendingOperation(config, { operationId, action }) }
-    catch { return response.status(503).json({ error: 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
+    let journaled = false
+    request.beforeAdminWrite = () => {
+      if (!adminGeneralWriteReady(config)) throw Object.assign(new Error('ADMIN_GENERAL_WRITES_NOT_READY'),
+        { code: 'ADMIN_GENERAL_WRITES_NOT_READY', status: 503 })
+      if (!journaled) {
+        setAdminGeneralPilotPendingOperation(config, { operationId, action })
+        journaled = true
+      }
+    }
+    const startedAt = new Date().toISOString()
+    request.adminGeneralOperationRelease = trackAdminGeneralInFlight({ operationId, action, startedAt })
     let settled = false
     response.once('finish', () => {
-      if (settled || response.statusCode === 202 || response.statusCode >= 500) return
+      if (!journaled || settled || response.statusCode === 202 || response.statusCode >= 500) return
       settled = true
       try { setAdminGeneralPilotPendingOperation(config, null) }
       catch (error) { console.error('[admin-general-pilot] operation completion remains pending', { code: error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
@@ -446,9 +515,23 @@ function trackAdminGeneralOperation(action) {
 }
 
 function adminGeneralServiceFor(request) {
+  let closureReady = false
+  try {
+    assertClosureWritesEnabled(config)
+    closureReady = true
+  } catch { /* Keep administration available for inspection and recovery. */ }
   return createAdminGeneralService({ settings: config, authorization: request.session.authorization,
+    beforeWrite: request.beforeAdminWrite,
     writesReady: adminGeneralWriteReady(config),
+    provisioningReady: Boolean(config.adminGeneral.documentRootId && continuous && pilotLeaseIsHeld(config) &&
+      config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' && hierarchyPilotLeaseIsHeld(config) &&
+      hierarchyUnitWritesAvailable && hierarchyHeadWritesAvailable && hierarchySpecialistWritesAvailable &&
+      officialEmissionService.status().enabled && config.dispatchPilot.writesEnabled && config.officialEmission.directWritesEnabled &&
+      config.dispatchPilot.attentionWritesEnabled && closureReady && config.officialEmission.draftWritesEnabled &&
+      config.dispatchPilot.proposalWritesEnabled && config.dispatchPilot.responseLinkWritesEnabled &&
+      responseTimesWritesAvailable && responseTimesPilotLeaseIsHeld(config)),
     readAssignments: async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments,
+    readUnits: async dependency => (await hierarchyRepository.listUnits({ dependency, includeInactive: false })).units,
     readDispatches: async () => dispatchRepository.allRecords(request.session) })
 }
 
@@ -456,7 +539,8 @@ async function loadRecipientDependencyCatalog() {
   const configured = await hierarchyDirectory.listDependencyCatalog()
   if (!config.adminGeneral?.officesContainerNodeId || !config.hierarchyService?.username || !config.hierarchyService?.password) return configured
   const authorization = `Basic ${Buffer.from(`${config.hierarchyService.username}:${config.hierarchyService.password}`).toString('base64')}`
-  const persisted = await createAdminGeneralService({ settings: config, authorization }).listOffices()
+  const persisted = officeContext()?.registry ? [...officeContext().registry.values()] :
+    await createAdminGeneralService({ settings: config, authorization }).listOffices()
   const byCode = new Map(configured.map(office => [String(office.id).toUpperCase(), office]))
   for (const office of persisted) {
     const code = office.codigoOficina.toUpperCase()
@@ -492,6 +576,10 @@ async function requireSession(request, response, next) {
   if (!session) return response.status(401).json({ error: 'SESSION_REQUIRED' })
   try {
     await refreshSessionIfNeeded(session)
+    if (config.groupMappings.dynamicGroups?.includes(session.dependency) || officeContext()?.registry?.has(session.dependency)) {
+      try { request.institutionalIdentity = await revalidateInstitutionalIdentity(config, session) }
+      catch (error) { return response.status(error.status || 503).json({ error: 'INSTITUTIONAL_IDENTITY_REJECTED' }) }
+    }
     request.session = session
     return next()
   } catch {
@@ -511,7 +599,7 @@ function requireCsrf(request, response, next) {
 
 async function requireInstitutionalIdentity(request, response, next) {
   try {
-    request.institutionalIdentity = await revalidateInstitutionalIdentity(config, request.session)
+    request.institutionalIdentity ??= await revalidateInstitutionalIdentity(config, request.session)
     return next()
   } catch (error) {
     return response.status(error.status || 503).json({ error: error.message })
@@ -558,9 +646,25 @@ app.get('/api/auth/callback', async (request, response) => {
     })
     const user = await client.userinfo(tokens.access_token)
     const authentication = config.ssoAuthMode === 'bearer'
-      ? await authenticateBearer(config.alfrescoTarget, tokens.access_token)
+      ? await authenticateBearer(config.alfrescoTarget, tokens.access_token, config.institutionalGroupReader)
       : null
     if (!authentication) return response.status(503).send('Alfresco SSO integration is not configured.')
+    if (transaction.removal) {
+      const session = sessionFromRequest(request)
+      const challenge = transaction.removal
+      clearCookie(response, OIDC_COOKIE, cookieOptions())
+      response.set('Cache-Control', 'no-store')
+      if (!validRemovalLogin(session, challenge, tokens.claims()) ||
+          !sameRemovalIdentity(session, authentication.identity) ||
+          session.removalChallenge?.state !== transaction.state ||
+          !await verifyAdminGeneralIdentity(config, authentication.identity)) {
+        return response.status(403).send('No se pudo confirmar tu identidad.')
+      }
+      await revalidateAdminGeneralSession(config, session)
+      if (session.removalChallenge?.state !== transaction.state) return response.sendStatus(403)
+      session.removalChallenge.confirmedAt = Date.now()
+      return response.send('Identidad confirmada. Puedes cerrar esta ventana y volver a Oficinas.')
+    }
     const session = await createAlfrescoSession('keycloak-oidc', {
       ...authentication,
       accessToken: tokens.access_token,
@@ -582,7 +686,7 @@ app.post(['/api/auth/basic', '/api/auth/login'], async (request, response) => {
   if (!username || !password) return response.status(400).json({ error: 'CREDENTIALS_REQUIRED' })
   try {
     logAuthDiagnostic('basic-authentication', 'started')
-    const authentication = await authenticateBasic(config.alfrescoTarget, username, password)
+    const authentication = await authenticateBasic(config.alfrescoTarget, username, password, config.institutionalGroupReader)
     logAuthDiagnostic('basic-authentication', 'alfresco-identity-verified')
     const session = await createAlfrescoSession('alfresco-basic', authentication, {
       id: authentication.identity.id,
@@ -612,6 +716,24 @@ app.get('/api/auth/me', async (request, response) => {
   const session = sessionFromRequest(request)
   if (!session) return response.status(401).json({ authenticated: false })
   return response.json(publicSession(session, await sessionDocumentIssuer(session)))
+})
+
+app.post('/api/auth/verify-assignment', requireSession, requireCsrf, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  const { session } = request
+  if (session.authorizationStatus === 'active') return response.status(409).json({ error: 'SESSION_ALREADY_ACTIVE' })
+  try {
+    const person = await getAlfrescoIdentity(config.alfrescoTarget, session.authorization)
+    if (person.id !== session.alfresco?.id || person.enabled !== true || isServiceIdentity(config, person.id)) {
+      return response.status(403).json({ error: 'INSTITUTIONAL_IDENTITY_REJECTED' })
+    }
+    const groups = await readInstitutionalGroups(config.alfrescoTarget, person.id, session.authorization, undefined, config.institutionalGroupReader)
+    const role = await resolveAuthenticatedApplicationRole(config, person, groups)
+    Object.assign(session, applicationSessionFields(role, person.id), { alfresco: person, groups })
+    return response.json(publicSession(session, await sessionDocumentIssuer(session)))
+  } catch (error) {
+    return response.status(error.status || 503).json({ error: 'ASSIGNMENT_VERIFICATION_UNAVAILABLE' })
+  }
 })
 
 app.get('/api/document-types', requireSession, requireInstitutionalIdentity, async (request, response) => {
@@ -677,7 +799,7 @@ app.get('/api/admin/general/capabilities', requireSession, requireAdminGeneral, 
 app.get('/api/admin/general/offices', requireSession, requireAdminGeneral, async (request, response) => {
   response.set('Cache-Control', 'no-store')
   if (Object.keys(request.query).length) return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
-  try { return response.json({ offices: await adminGeneralServiceFor(request).listOffices() }) }
+  try { return response.json({ offices: await adminGeneralServiceFor(request).operationalOffices() }) }
   catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICES_UNAVAILABLE' }) }
 })
 
@@ -692,7 +814,7 @@ app.get('/api/admin/general/directors/candidates', requireSession, requireAdminG
   response.set('Cache-Control', 'no-store')
   if (Object.keys(request.query).some(key => !['search', 'officeCode'].includes(key)) ||
       typeof request.query.search !== 'string' || request.query.search.length > 120 ||
-      typeof request.query.officeCode === 'string' && request.query.officeCode.length > 32) {
+      request.query.officeCode !== undefined && (typeof request.query.officeCode !== 'string' || request.query.officeCode.length > 32)) {
     return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
   }
   try {
@@ -703,7 +825,7 @@ app.get('/api/admin/general/directors/candidates', requireSession, requireAdminG
 app.get('/api/admin/general/audit', requireSession, requireAdminGeneral, async (request, response) => {
   response.set('Cache-Control', 'no-store')
   if (Object.keys(request.query).length) return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
-  try { return response.json({ events: await adminGeneralServiceFor(request).listAudit() }) }
+  try { return response.json({ events: await adminGeneralServiceFor(request).listAudit(), activeOperations: listAdminGeneralInFlight() }) }
   catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_AUDIT_UNAVAILABLE' }) }
 })
 
@@ -711,10 +833,26 @@ app.post('/api/admin/general/pilot/recover-lease', requireSession, requireCsrf, 
   response.set('Cache-Control', 'no-store')
   if (!adminGeneralPilotConfigurationReady(config)) return response.status(503).json({ error: 'ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE' })
   try {
+    if (adminGeneralWriteReady(config)) {
+      return response.json({ recovered: true, capabilities: await adminGeneralServiceFor(request).capabilities() })
+    }
+    if (request.body?.reconcileRegistration === true) {
+      const service = adminGeneralServiceFor(request)
+      const recovery = await resumeLocalRegistration(config, process.env, service, request.session.alfresco.id)
+      releaseAdminGeneralLease = leaseLifecycle.register(recovery.release)
+      return response.json({ recovered: true, assessment: recovery.assessment, capabilities: await adminGeneralServiceFor(request).capabilities() })
+    }
     const ownerSnapshot = inspectAdminGeneralPilotLeaseOwner(config)
     const auditAssessment = await adminGeneralServiceFor(request).assessLegacyLeaseRecovery()
-    const assessment = { ...auditAssessment, ownerState: ownerSnapshot.state }
-    if (!assessment.safeToRecover) return response.status(409).json({ error: 'ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW', assessment })
+    const pending = auditAssessment.pendingOperations[0]
+    const canReconcileRegistration = Boolean(ownerSnapshot.pendingRegistrationId && config.dispatchPilot.environment === 'dev' &&
+      auditAssessment.auditReadComplete && !auditAssessment.ambiguousOperationCount &&
+      (auditAssessment.safeToRecover || (auditAssessment.pendingOperationCount === 1 &&
+        pending?.operationId === ownerSnapshot.pendingRegistrationId && pending.action === 'CREAR_USUARIO_LOCAL' &&
+        pending.officeCode === 'SIN_DEPENDENCIA' && pending.userState === 'USER_ACTIVE' &&
+        pending.membershipState === 'MEMBERSHIP_PRESENT')))
+    const assessment = { ...auditAssessment, ownerState: ownerSnapshot.state, canReconcileRegistration }
+    if (ownerSnapshot.pendingRegistrationId || !assessment.safeToRecover) return response.status(409).json({ error: 'ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW', assessment })
     releaseAdminGeneralLease = leaseLifecycle.register(recoverAdminGeneralPilotLease(config, process.env, { ...assessment, ownerSnapshot }))
     const capabilities = await adminGeneralServiceFor(request).capabilities()
     return response.json({ recovered: capabilities.pilotLeaseReady === true, assessment, capabilities })
@@ -728,18 +866,21 @@ app.post('/api/admin/general/offices', requireSession, requireCsrf, requireAdmin
   response.set('Cache-Control', 'no-store')
   try { return response.status(201).json({ office: await adminGeneralServiceFor(request).createOffice(request.body, request.session.alfresco.id) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_CREATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+  finally { releaseAdminGeneralInFlight(request) }
 })
 
 app.post('/api/admin/general/offices/link-existing', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('LINK_EXISTING_OFFICES'), async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try { return response.json({ offices: await adminGeneralServiceFor(request).linkExistingOffices(request.session.alfresco.id, request.body?.codes) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_LINK_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+  finally { releaseAdminGeneralInFlight(request) }
 })
 
 app.put('/api/admin/general/offices/:officeId', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('UPDATE_OFFICE'), async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try { return response.json({ office: await adminGeneralServiceFor(request).updateOffice(request.params.officeId, request.body, request.session.alfresco.id) }) }
   catch (error) { return response.status(error.status || 502).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_UPDATE_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) }) }
+  finally { releaseAdminGeneralInFlight(request) }
 })
 
 const officeManagementPath = '/api/admin/general/offices/:code'
@@ -748,9 +889,16 @@ function officeManagementResponse(handler) {
     response.set('Cache-Control', 'no-store')
     try { return response.json(await handler(adminGeneralServiceFor(request), request)) }
     catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_MANAGEMENT_UNAVAILABLE' }) }
+    finally { releaseAdminGeneralInFlight(request) }
   }
 }
 
+app.post(officeManagementPath + '/provision', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  trackAdminGeneralOperation('PROVISION_OFFICE'),
+  officeManagementResponse((service, request) => service.provisionOffice(request.params.code, request.body, request.session.alfresco.id)))
+
+app.get(officeManagementPath + '/director-candidates', requireSession, requireAdminGeneral,
+  officeManagementResponse(async (service, request) => ({ candidates: await service.directorCandidates(request.query.search, request.params.code) })))
 app.post(officeManagementPath + '/director', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
   trackAdminGeneralOperation('ASSIGN_OFFICE_DIRECTOR'),
   officeManagementResponse((service, request) => service.assignDirector(request.params.code, request.body, request.session.alfresco.id)))
@@ -763,6 +911,8 @@ app.get('/api/admin/general/users', requireSession, requireAdminGeneral,
     ])
     return { units: units.units, assignments: assignments.assignments }
   })))
+app.get('/api/admin/general/users/group-status', requireSession, requireAdminGeneral,
+  officeManagementResponse(service => service.generalUsersGroupStatus()))
 app.get('/api/admin/general/users/local/offices', requireSession, requireAdminGeneral,
   officeManagementResponse(async service => ({ offices: await service.localUserOffices() })))
 app.post('/api/admin/general/users/local', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, trackAdminGeneralOperation('CREATE_LOCAL_USER'), async (request, response) => {
@@ -771,6 +921,7 @@ app.post('/api/admin/general/users/local', requireSession, requireCsrf, requireA
     const result = await adminGeneralServiceFor(request).createLocalUser(request.body, request.session.alfresco.id)
     return response.status(result.result === 'COMPLETADA' ? 201 : 202).json(result)
   } catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_USER_OUTCOME_UNKNOWN' }) }
+  finally { releaseAdminGeneralInFlight(request) }
 })
 app.get(officeManagementPath + '/members', requireSession, requireAdminGeneral,
   officeManagementResponse((service, request) => service.officeMembers(request.params.code, { summary: request.query.summary === 'true' })))
@@ -779,14 +930,114 @@ app.get(officeManagementPath + '/candidates', requireSession, requireAdminGenera
 app.post(officeManagementPath + '/members', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
   trackAdminGeneralOperation('ADD_OFFICE_MEMBER'),
   officeManagementResponse((service, request) => service.addParticipant(request.params.code, request.body, request.session.alfresco.id)))
+app.delete(officeManagementPath + '/members', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  trackAdminGeneralOperation('REMOVE_OFFICE_MEMBER'),
+  officeManagementResponse((service, request) => service.removeParticipant(request.params.code, request.body, request.session.alfresco.id)))
 app.get(officeManagementPath + '/removal-status', requireSession, requireAdminGeneral,
-  officeManagementResponse((service, request) => service.officeRemovalStatus(request.params.code, request.query.userId,
-    async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments)))
+  officeManagementResponse(async (service, request) => {
+    const assessment = await service.officeRemovalStatus(request.params.code, request.query.userId,
+      async () => (await hierarchyRepository.listAssignments({ includeInactive: false })).assignments)
+    const pending = listAdminGeneralInFlight()
+    if (!request.query.userId && pending.length) {
+      assessment.allowed = false
+      assessment.blockers = [...new Set([...(assessment.blockers || []), 'ADMIN_GENERAL_PENDING_OPERATIONS_EXIST'])]
+      assessment.checks = { ...(assessment.checks || {}), pendingOperations: { status: 'BLOCKED', count: pending.length } }
+    }
+    return assessment
+  }))
+app.post(officeManagementPath + '/removal-reauth', requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite, async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  const { session } = request
+  const { password, operationId, resume } = request.body || {}
+  if (request.body) delete request.body.password
+  if (typeof operationId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(operationId)) {
+    return response.status(400).json({ error: 'ADMIN_GENERAL_REAUTH_REQUIRED' })
+  }
+  const sso = session.provider === 'keycloak-oidc'
+  if (!(sso && resume === true) && !checkRemovalAttempt(session.alfresco.id)) {
+    return response.status(429).json({ error: 'ADMIN_GENERAL_REAUTH_LIMIT' })
+  }
+  try {
+    if (sso && resume !== true) {
+      const client = await getKeycloakClient()
+      const codeVerifier = generators.codeVerifier()
+      const removal = { sessionId: session.id, operationId, code: request.params.code, startedAt: Date.now() }
+      const transaction = { state: generators.state(), nonce: generators.nonce(), codeVerifier, removal }
+      session.removalChallenge = { ...removal, state: transaction.state }
+      setCookie(response, OIDC_COOKIE, createOidcTransaction(transaction), cookieOptions(120))
+      return response.json({ url: client.authorizationUrl({
+        scope: 'openid profile email', prompt: 'login', max_age: 0, response_mode: 'query',
+        state: transaction.state, nonce: transaction.nonce,
+        code_challenge: generators.codeChallenge(codeVerifier), code_challenge_method: 'S256',
+      }) })
+    }
+    if (sso) {
+      const pending = session.removalChallenge
+      if (!pending || pending.operationId !== operationId || pending.code !== request.params.code ||
+          Date.now() - pending.startedAt >= 120_000) return response.status(401).json({ error: 'ADMIN_GENERAL_REAUTH_FAILED' })
+      if (!pending.confirmedAt) return response.status(202).json({ waiting: true })
+      delete session.removalChallenge
+    } else {
+      if (session.provider !== 'alfresco-basic' || typeof password !== 'string' || !password || password.length > 512) {
+        return response.status(400).json({ error: 'ADMIN_GENERAL_REAUTH_REQUIRED' })
+      }
+      const basic = 'Basic ' + Buffer.from(session.alfresco.id + ':' + password).toString('base64')
+      const identity = await getAlfrescoIdentity(config.alfrescoTarget, basic)
+      if (!sameRemovalIdentity(session, identity) || !await verifyAdminGeneralIdentity(config, identity)) {
+        return response.status(401).json({ error: 'ADMIN_GENERAL_REAUTH_FAILED' })
+      }
+    }
+    const assessment = await adminGeneralServiceFor(request).officeRemovalStatus(request.params.code)
+    if (listAdminGeneralInFlight().length) {
+      assessment.allowed = false
+      assessment.blockers = [...new Set([...(assessment.blockers || []), 'ADMIN_GENERAL_PENDING_OPERATIONS_EXIST'])]
+    }
+    if (!assessment.allowed) return response.status(409).json({ error: assessment.blockers?.[0] || 'ADMIN_GENERAL_OFFICE_RETIREMENT_BLOCKED', assessment })
+    const grant = issueAdminOfficeRemovalAuthorization({ sessionId: request.session.id, userId: session.alfresco.id,
+      officeId: assessment.office.id, officeCode: assessment.office.code, operationId,
+      assessmentFingerprint: adminOfficeRemovalAssessmentFingerprint(assessment) })
+    return response.json(grant)
+  } catch (error) {
+    return response.status(error.status || 503).json({ error: error.status === 401 || error.status === 403 ? 'ADMIN_GENERAL_REAUTH_FAILED' : error.code || 'ADMIN_GENERAL_REAUTH_UNAVAILABLE' })
+  }
+})
+app.delete(officeManagementPath, requireSession, requireCsrf, requireAdminGeneral, requireAdminGeneralWrite,
+  trackAdminGeneralOperation('RETIRE_OFFICE'), async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const { authorizationToken, operationId } = request.body || {}
+    try {
+      if (!authorizationToken || typeof operationId !== 'string') {
+        return response.status(403).json({ error: 'ADMIN_GENERAL_REAUTH_REQUIRED' })
+      }
+      const assessment = await adminGeneralServiceFor(request).officeRemovalStatus(request.params.code)
+      const otherOperations = listAdminGeneralInFlight().filter(item => item.operationId !== operationId)
+      if (otherOperations.length) {
+        assessment.allowed = false
+        assessment.blockers = [...new Set([...(assessment.blockers || []), 'ADMIN_GENERAL_PENDING_OPERATIONS_EXIST'])]
+      }
+      const binding = { sessionId: request.session.id, userId: request.session.alfresco.id,
+        officeId: assessment.office?.id, officeCode: assessment.office?.code, operationId,
+        assessmentFingerprint: adminOfficeRemovalAssessmentFingerprint(assessment) }
+      if (!consumeAdminOfficeRemovalAuthorization(authorizationToken, binding) || !assessment.allowed) {
+        return response.status(409).json({ error: assessment.allowed ? 'ADMIN_GENERAL_REAUTH_REQUIRED' : assessment.blockers?.[0] || 'ADMIN_GENERAL_OFFICE_RETIREMENT_BLOCKED', assessment })
+      }
+      await revalidateAdminGeneralSession(config, request.session)
+      const office = await adminGeneralServiceFor(request).retireOffice(request.params.code, request.session.alfresco.id, {
+        operationId,
+        validateAssessment: current => adminGeneralWriteReady(config) &&
+          adminOfficeRemovalAssessmentFingerprint(current) === binding.assessmentFingerprint,
+      })
+      return response.json({ office, retired: true })
+    } catch (error) {
+      return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_OFFICE_RETIREMENT_FAILED', ...(error.code === 'ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN' ? { uncertain: true } : {}) })
+    } finally { releaseAdminGeneralInFlight(request) }
+  })
 app.get(officeManagementPath + '/structure', requireSession, requireAdminGeneral,
   officeManagementResponse(async (_service, request) => {
     const code = request.params.code.toUpperCase()
     const mapped = Object.keys(config.groupMappings.dependencies).some(key => key.toUpperCase() === code)
-    if (!mapped && !(await adminGeneralServiceFor(request).listOffices()).some(office => office.codigoOficina.toUpperCase() === code)) {
+    const { offices, retired } = await _service.administrativeCatalog()
+    if (retired.has(code) || (!mapped && !offices.some(office => office.codigoOficina.toUpperCase() === code))) {
       throw Object.assign(new Error('ADMIN_GENERAL_OFFICE_NOT_FOUND'), { code: 'ADMIN_GENERAL_OFFICE_NOT_FOUND', status: 404 })
     }
     if (mapped) {
@@ -808,9 +1059,9 @@ app.get('/api/admin/general/directory', requireSession, requireAdminGeneral, asy
     return response.status(400).json({ error: 'ADMIN_GENERAL_QUERY_INVALID' })
   }
   try {
-    const persistedOffices = await adminGeneralServiceFor(request).listOffices()
+    const { offices: persistedOffices, retired } = await adminGeneralServiceFor(request).administrativeCatalog()
     return response.json(await readAdminGeneralDirectory({ directory: hierarchyDirectory, hierarchyReadService,
-      persistedOffices, officeGroupIds: config.officeGroupIds, search: request.query.search || '' }))
+      retired, persistedOffices, officeGroupIds: config.officeGroupIds, search: request.query.search || '' }))
   } catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_DIRECTORY_UNAVAILABLE' }) }
 })
 
@@ -1011,6 +1262,12 @@ function requireDeliveryLock(request, response, next) {
     }
   })
 
+  function validUnitCode(value, dependency) {
+    if (typeof value !== 'string') return false
+    const code = value.trim().toUpperCase()
+    return /^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*$/.test(code) && !code.startsWith(dependency.toUpperCase() + '-')
+  }
+
   function requireOfficeHierarchy(request, response) {
     if (request.session.authorizationStatus !== 'active' || request.session.functionalRole !== 'direccion' ||
         !request.session.capabilities?.includes('documents:write') || !request.session.dependency) {
@@ -1048,7 +1305,7 @@ function requireDeliveryLock(request, response, next) {
           !auditContainer.allowableOperations?.includes('create')) {
         return response.status(403).json({ error: 'HIERARCHY_PILOT_CREATE_PERMISSION_REQUIRED' })
       }
-      const pending = await readPendingHierarchyOperations(hierarchyAuditRepository, 'DSA')
+      const pending = await readPendingHierarchyOperations(hierarchyAuditRepository, request.session.dependency)
       const leasePending = hierarchyPilotPendingOperation(config)
       if (leasePending && leasePending.operationId !== request.body?.operationId ||
           pending.some(item => item.operationId !== request.body?.operationId)) {
@@ -1127,7 +1384,7 @@ function requireDeliveryLock(request, response, next) {
           try {
             const [container, auditContainer, pending, unitPermissions] = await Promise.all([
               hierarchyRepository.getContainer(), hierarchyAuditRepository.getContainer(),
-              readPendingHierarchyOperations(hierarchyAuditRepository, 'DSA'),
+              readPendingHierarchyOperations(hierarchyAuditRepository, dependency),
               Promise.all(hierarchy.units.map(unit => hierarchyRepository.getUnitAllowableOperations(unit.id, dependency))),
             ])
             writeReady = container.allowableOperations?.includes('create') &&
@@ -1137,10 +1394,21 @@ function requireDeliveryLock(request, response, next) {
             unitsAllowUpdate = unitPermissions.length > 0 && unitPermissions.every(operations => operations.includes('update'))
           } catch { writeReady = false }
         }
+        let unassignedMembers = []
+        if (config.adminGeneral.documentRootId && config.hierarchyService.username && config.hierarchyService.password) {
+          const authorization = 'Basic ' + Buffer.from(config.hierarchyService.username + ':' + config.hierarchyService.password).toString('base64')
+          try {
+            const roster = await createAdminGeneralService({ settings: config, authorization })
+              .unassignedOfficeMembers(directoryDependency, director.id)
+            const assigned = new Set([...hierarchy.assignments.map(a => a.userId), ...hierarchy.recipients.map(p => p.id)])
+            unassignedMembers = roster.filter(person => !assigned.has(person.id))
+          } catch { unassignedMembers = null }
+        }
         return response.json({
           dependency,
           director,
           ...hierarchy,
+          unassignedMembers,
           pendingHeadChanges,
           pendingSpecialistReassignments,
           capabilities: {
@@ -1211,6 +1479,8 @@ function requireDeliveryLock(request, response, next) {
     }
     const actorId = request.session.alfresco?.id || request.session.user?.id || ''
     try {
+      if (config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' &&
+          !validUnitCode(request.body.code, dependency)) return response.status(400).json({ error: 'HIERARCHY_UNIT_CODE_INVALID' })
       const result = await hierarchyUnitEditService.editUnit({
         unitId: request.params.unitId,
         name: request.body.name,
@@ -1252,10 +1522,14 @@ function requireDeliveryLock(request, response, next) {
     if (!dependencyKey) return response.status(403).json({ error: 'HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE' })
     const actorId = request.session.alfresco?.id || request.session.user?.id || ''
     try {
+      if (config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' && request.body?.code &&
+          !validUnitCode(request.body.code, dependencyKey)) return response.status(400).json({ error: 'HIERARCHY_UNIT_CODE_INVALID' })
       const result = await hierarchyUnitCreationService.createUnit({
         operationId: request.body?.operationId,
         name: request.body?.name,
-        code: request.body?.code,
+        code: config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' && !request.body?.code
+          ? 'U' + crypto.createHash('sha256').update(String(request.body?.operationId)).digest('hex').slice(0, 12).toUpperCase()
+          : request.body?.code,
         description: request.body?.description,
         dependency: dependencyKey,
         actorId,
@@ -1272,6 +1546,19 @@ function requireDeliveryLock(request, response, next) {
       })
     }
   })
+
+  async function checkNewHierarchyCandidate(session, userId, dependency, role) {
+    const candidate = await hierarchyDirectory.validateAssignmentCandidate(userId, { dependency, role, firstAssignment: true })
+    if (!candidate.requiresFirstAssignment) return
+    const records = await dispatchRepository.allRecords(session)
+    const open = recipient => !['ATENDIDO', 'ANULADO', 'CERRADO'].includes(recipient.status)
+    if (records.some(record => (record.senderUserId === userId &&
+        (!record.recipients?.length || record.recipients.some(open))) ||
+        record.recipients?.some(recipient => recipient.userId === userId && open(recipient)))) {
+      throw Object.assign(new Error('HIERARCHY_USER_HAS_ACTIVE_RESPONSIBILITIES'),
+        { code: 'HIERARCHY_USER_HAS_ACTIVE_RESPONSIBILITIES', status: 409 })
+    }
+  }
 
   app.post('/api/hierarchy/units/:unitId/head', requireSession, requireCsrf, requireInstitutionalIdentity, serializeInstitutionalWrite, requireHierarchyPilot('assignHeads', hierarchyHeadWritesAvailable), async (request, response) => {
     if (!requireOfficeHierarchy(request, response)) return
@@ -1292,6 +1579,7 @@ function requireDeliveryLock(request, response, next) {
     if (!dependencyKey) return response.status(403).json({ error: 'HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE' })
     const actorId = request.session.alfresco?.id || request.session.user?.id || ''
     try {
+      await checkNewHierarchyCandidate(request.session, request.body?.userId, dependencyKey, 'jefe-unidad')
       await hierarchyHeadChangeService.assertNoPendingChange({ dependency: dependencyKey, unitId: request.params.unitId })
       const result = await hierarchyHeadAssignmentService.assignHead({
         operationId: request.body?.operationId,
@@ -1332,6 +1620,7 @@ function requireDeliveryLock(request, response, next) {
     if (!dependencyKey) return response.status(403).json({ error: 'HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE' })
     const actorId = request.session.alfresco?.id || request.session.user?.id || ''
     try {
+      await checkNewHierarchyCandidate(request.session, request.body?.userId, dependencyKey, 'especialista')
       await hierarchySpecialistReassignmentService.assertNoPendingReassignment({ dependency: dependencyKey, userId: request.body?.userId })
       const result = await hierarchySpecialistAssignmentService.assignSpecialist({
         operationId: request.body?.operationId,
@@ -2097,7 +2386,10 @@ function isAllowedAlfrescoRequest(request) {
     }
     return true
   }
-  if (request.method === 'GET' && isGroupMembersRequest) return true
+  if (request.method === 'GET' && isGroupMembersRequest) {
+    const group = decodeURIComponent(path.split('/').at(-2))
+    return group === config.officeGroupIds?.[request.session.dependency]
+  }
   if (request.method === 'POST' && isSearchRequest) return true
   if (request.method === 'POST' && /\/nodes\/[^/]+\/children$/.test(path)) {
     const nodeId = path.match(/\/nodes\/([^/]+)\/children$/)?.[1]

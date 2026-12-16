@@ -1,3 +1,4 @@
+import { institutionalAcknowledgements } from './institutionalPolicy.js'
 import { parseAssignments, maxAssignmentBytes, projections } from './alfrescoDispatchRepository.js'
 import { closureSourceHash } from './ordinaryClosureContract.js'
 import { evidenceHash } from './closureEvidenceContract.js'
@@ -31,8 +32,10 @@ function closureDocumentSnapshot(node) {
 export function assertClosureWritesEnabled(settings) {
   const c = settings.documentClosure
   if (settings.documentWriteTrial) fail('CLOSURE_DOCUMENT_TRIAL_RESTRICTED')
-  if (c?.writesEnabled !== true || c.environment !== 'dev' || settings.dispatchPilot?.environment !== 'dev' || c.expectedTarget !== settings.alfrescoTarget ||
-      c.acknowledgement !== 'owner-authorized-dev-scoped-document-closure') fail('CLOSURE_WRITES_DISABLED')
+  const acknowledgement = { dev: 'owner-authorized-dev-scoped-document-closure',
+    institutional: institutionalAcknowledgements.closure }[settings.dispatchPilot?.environment]
+  if (c?.writesEnabled !== true || !acknowledgement || c.environment !== settings.dispatchPilot.environment ||
+      c.expectedTarget !== settings.alfrescoTarget || c.acknowledgement !== acknowledgement) fail('CLOSURE_WRITES_DISABLED')
   validatePilotEnvironment(settings, 'close')
   if (!pilotLeaseIsHeld(settings)) fail('CLOSURE_EXCLUSIVE_WRITER_NOT_CONFIRMED')
 }

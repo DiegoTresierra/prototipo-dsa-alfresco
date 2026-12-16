@@ -1,3 +1,4 @@
+import { institutionalAcknowledgements, institutionalMode, institutionalTargetApproved } from './institutionalPolicy.js'
 import path from 'node:path'
 import { responseTimesAlfrescoConfigurationReady } from './responseTimesAlfrescoRepository.js'
 import { acquireRecoverablePilotLease } from './recoverablePilotLease.js'
@@ -34,9 +35,10 @@ export function setResponseTimesPilotPendingOperation(settings, operation) {
 export function acquireResponseTimesPilotLease(settings) {
   const pilot = settings.responseTimes
   if (!pilot.singleInstancePilotEnabled || !pilot.writesEnabled) return () => {}
-  if (!responseTimesAlfrescoConfigurationReady(settings) || !pilot.username ||
+  const institutional = institutionalMode(settings)
+  if ((institutional && !institutionalTargetApproved(settings)) || !responseTimesAlfrescoConfigurationReady(settings) || !pilot.username ||
       pilot.pilotExpectedTarget !== settings.alfrescoTarget ||
-      pilot.pilotAcknowledgement !== RESPONSE_TIMES_PILOT_ACKNOWLEDGEMENT || pilot.externalWritersDisabled !== true) {
+      pilot.pilotAcknowledgement !== (institutional ? institutionalAcknowledgements.responseTimes : RESPONSE_TIMES_PILOT_ACKNOWLEDGEMENT) || pilot.externalWritersDisabled !== true) {
     fail('RESPONSE_TIMES_PILOT_CONFIGURATION_REQUIRED')
   }
   let target
@@ -62,7 +64,7 @@ export function acquireResponseTimesPilotLease(settings) {
   }
   catch (error) { fail('RESPONSE_TIMES_PILOT_LEASE_UNAVAILABLE', 503, error.code) }
   activeLeases.set(path.resolve(leasePath), lease)
-  console.info('[response-times-pilot]', JSON.stringify({ enabled: true, dependencies: ['DTI', 'DSA'], concurrency: 'single-process-single-host', target: target.origin }))
+  console.info('[response-times-pilot]', JSON.stringify({ enabled: true, dependencies: Object.keys(settings.officeInboxNodeIds || {}), concurrency: 'single-process-single-host', target: target.origin }))
   return () => {
     if (activeLeases.get(path.resolve(leasePath)) === lease) activeLeases.delete(path.resolve(leasePath))
     lease.release()

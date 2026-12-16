@@ -5,7 +5,7 @@ function failure(code, status = 503) {
 const normalized = value => String(value || '').trim().toUpperCase()
 
 /** Read-only projection over the configured office groups and persisted hierarchy. */
-export async function readAdminGeneralDirectory({ directory, hierarchyReadService, search = '', persistedOffices = [], officeGroupIds = {} }) {
+export async function readAdminGeneralDirectory({ directory, hierarchyReadService, search = '', retired = new Set(), persistedOffices = [], officeGroupIds = {} }) {
   if (!directory || !hierarchyReadService) throw failure('ADMIN_GENERAL_DIRECTORY_UNAVAILABLE')
   const catalog = await directory.listDependencyCatalog()
   const offices = []
@@ -14,6 +14,7 @@ export async function readAdminGeneralDirectory({ directory, hierarchyReadServic
 
   for (const office of catalog) {
     const code = normalized(office.id)
+    if (retired.has(code)) continue
     const hierarchy = await hierarchyReadService.readDependency(code.toLowerCase())
     const persisted = persistedByCode.get(code)
     const assignmentsByUser = new Map(hierarchy.assignments.map(assignment => [assignment.userId, assignment]))

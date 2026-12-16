@@ -1,3 +1,4 @@
+import { officeCode, officeKey } from './officeScope.js'
 import { createHash } from 'node:crypto'
 import { validateReviewEmission } from './responseReview.js'
 
@@ -11,7 +12,7 @@ export function validateProposalJournal(operations, documentId) {
   for (const o of operations) {
     const allowedKeys = o?.action === 'EMIT' ? [...keys, 'emission', 'emissionOptions'] : keys
     if (!o || Object.keys(o).length !== allowedKeys.length || Object.keys(o).some((k) => !allowedKeys.includes(k)) || o.schemaVersion !== 1 ||
-        ![o.id, o.requestKey, o.actorUserId, o.processId].every(text) || !['dti', 'dsa'].includes(o.dependency) ||
+        ![o.id, o.requestKey, o.actorUserId, o.processId].every(text) || !officeKey(o.dependency) ||
         !['CREATE', 'REVISE', 'SUBMIT', 'OBSERVE', 'ELEVATE', 'RETURN', 'APPROVE', 'EMIT'].includes(o.action) || !/^[a-f0-9]{64}$/.test(o.payloadHash) || !Number.isSafeInteger(o.expectedRevision) || o.expectedRevision < 0 ||
         !['PREPARED', 'PDF_VERIFIED', 'RELATED', 'EMISSION_FOUND', 'COMMITTED', 'UNCERTAIN'].includes(o.phase) || typeof o.at !== 'string' || !Number.isFinite(Date.parse(o.at)) ||
         o.proposalDocumentId !== null && (!text(o.proposalDocumentId) || o.proposalDocumentId === documentId) ||
@@ -29,7 +30,7 @@ export function validateProposalJournal(operations, documentId) {
       const options = o.emissionOptions
       if (!options || Object.keys(options).sort().join(',') !== 'documentPeriod,priority,receiptCategory,recipientDependency' ||
           typeof options.documentPeriod !== 'string' || !options.documentPeriod.trim() || options.documentPeriod.length > 40 ||
-          !['Normal', 'Alta', 'Urgente'].includes(options.priority) || !['DTI', 'DSA'].includes(options.recipientDependency) || options.recipientDependency === o.dependency.toUpperCase() ||
+          !['Normal', 'Alta', 'Urgente'].includes(options.priority) || !officeCode(options.recipientDependency) || options.recipientDependency === o.dependency.toUpperCase() ||
           !['por-atender', 'por-conocimiento'].includes(options.receiptCategory)) fail()
       if (o.emission !== null) {
         validateReviewEmission(o.emission)

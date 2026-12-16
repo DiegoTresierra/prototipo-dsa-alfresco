@@ -1,10 +1,11 @@
+import { officeKey } from './officeScope.js'
 import { validateOrdinaryClosures, closureSourceHash } from './ordinaryClosureContract.js'
 
 // Pure diagnostic, not an authorization or a retry policy. Envelope must be parsed already.
 // NOT_EXECUTED requires positive, durable transport proof from a future trusted reader.
 export function assessClosureRecovery({ envelope, intent, dispatchProof }) {
   const result = (state, reason) => ({ state, reason, mayAutomaticallyWrite: false, institutionalDecision: false })
-  if (!intent || !envelope || intent.documentId !== envelope.documentId || !['dsa', 'dti'].includes(intent.dependency) ||
+  if (!intent || !envelope || intent.documentId !== envelope.documentId || !officeKey(intent.dependency) ||
       !/^[a-f0-9]{64}$/.test(intent.operationId) || !/^[a-f0-9]{64}$/.test(intent.payloadHash) ||
       !/^[a-f0-9]{64}$/.test(intent.sourceHash) || !Number.isSafeInteger(intent.expectedEnvelopeRevision) || intent.expectedEnvelopeRevision < 0) {
     return result('CONFLICT', 'INVALID_RECOVERY_BINDING')

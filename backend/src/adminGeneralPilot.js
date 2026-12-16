@@ -1,3 +1,4 @@
+import { institutionalAcknowledgements, institutionalMode, institutionalTargetApproved } from './institutionalPolicy.js'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -14,9 +15,17 @@ export function adminGeneralPilotConfigurationReady(settings, environment = proc
     const target = new URL(settings.alfrescoTarget)
     const lease = path.resolve(pilot.leasePath || '')
     const commonRoot = path.resolve(environment.ADMIN_GENERAL_SHARED_LOCK_ROOT || '')
+    const institutional = institutionalMode(settings)
+    const allowed = institutional
+      ? institutionalTargetApproved(settings) && pilot.acknowledgement === institutionalAcknowledgements.administration &&
+        Boolean(pilot.pilotUserId && /^GROUP_[A-Za-z0-9_-]+$/.test(pilot.administratorsGroupId)) &&
+        path.isAbsolute(environment.ADMIN_GENERAL_SHARED_LOCK_ROOT || '') &&
+        ![settings.hierarchyPilot?.leasePath, settings.responseTimes?.pilotLeasePath, settings.dispatchPilot.leasePath,
+          settings.officialEmission?.leasePath].some(other => other && path.resolve(other) === lease)
+      : target.hostname === 'alfresco-dev.uandina.edu.pe' && pilot.acknowledgement === ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT
     return pilot.writesEnabled === true && pilot.expectedTarget === settings.alfrescoTarget &&
-      pilot.acknowledgement === ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT && pilot.noExternalWritersConfirmed === true &&
-      target.protocol === 'https:' && target.hostname === 'alfresco-dev.uandina.edu.pe' &&
+      allowed && pilot.noExternalWritersConfirmed === true &&
+      target.protocol === 'https:' &&
       !target.username && !target.password && !target.search && !target.hash && target.pathname === '/' &&
       uuid.test(pilot.officesContainerNodeId || '') && uuid.test(pilot.auditContainerNodeId || '') &&
       pilot.officesContainerNodeId.toLowerCase() !== pilot.auditContainerNodeId.toLowerCase() &&
@@ -35,6 +44,10 @@ export function adminGeneralPilotLeaseIsHeld(settings) {
 export function setAdminGeneralPilotPendingOperation(settings, operation) {
   const lease = held.get(path.resolve(settings?.adminGeneral?.leasePath || ''))
   if (!lease?.isHeld()) throw Object.assign(new Error('ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE'), { code: 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE', status: 503 })
+  const pending = lease.owner.pendingOperation
+  if (operation && pending && (pending.action !== operation.action || pending.operationId !== operation.operationId)) {
+    throw Object.assign(new Error('ADMIN_GENERAL_OPERATION_PENDING'), { code: 'ADMIN_GENERAL_OPERATION_PENDING', status: 409 })
+  }
   try {
     lease.update({ pendingOperation: operation ? {
       operationId: operation.operationId,
@@ -137,9 +150,62 @@ export function inspectAdminGeneralPilotLeaseOwner(settings, { hostname = os.hos
   if (probe.state !== 'exited') {
     throw Object.assign(new Error('ADMIN_GENERAL_LEGACY_OWNER_NOT_VERIFIED'), { code: 'LEASE_OWNER_IDENTITY_UNVERIFIABLE', status: 409 })
   }
-  return { state: 'STALE', fingerprint: ownerFingerprint(owner) }
+  return { state: 'STALE', fingerprint: ownerFingerprint(owner),
+    pendingRegistrationId: owner.scope === 'admin-general' && owner.pendingOperation?.action === 'CREATE_LOCAL_USER'
+      ? owner.pendingOperation.operationId : null }
+
 }
 
 export function adminGeneralWriteReady(settings) {
   return adminGeneralPilotConfigurationReady(settings) && adminGeneralPilotLeaseIsHeld(settings)
+}
+
+// An interrupted user registration may only acquire a restricted audit recovery lease.
+// It is invisible to normal writers until the complete audit is verified again.
+const recoveringUsers = new Set()
+export async function resumeLocalRegistration(settings, environment, service, actor, { probeProcess = probeLocalProcess } = {}) {
+  const deny = () => { throw Object.assign(new Error('ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW'),
+    { status: 409, code: 'ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW' }) }
+  if (!adminGeneralPilotConfigurationReady(settings, environment) || actor !== settings.adminGeneral.pilotUserId ||
+      !actor || settings.dispatchPilot?.environment !== 'dev') deny()
+  const leasePath = path.resolve(settings.adminGeneral.leasePath)
+  if (held.has(leasePath) || recoveringUsers.has(leasePath)) deny()
+  recoveringUsers.add(leasePath)
+  let recovery
+  try {
+    const snapshot = inspectAdminGeneralPilotLeaseOwner(settings, { probeProcess })
+    if (snapshot.state !== 'STALE') deny()
+    const owner = JSON.parse(fs.readFileSync(leasePath, 'utf8'))
+    const pending = owner.pendingOperation
+    if (owner.hostname !== os.hostname() || owner.scope !== 'admin-general' || owner.leaseVersion !== 2 ||
+        ownerFingerprint(owner) !== snapshot.fingerprint || pending?.action !== 'CREATE_LOCAL_USER' || !pending.operationId) deny()
+    const verify = async () => {
+      const assessment = await service.assessLegacyLeaseRecovery()
+      if (!assessment.auditReadComplete || assessment.ambiguousOperationCount ||
+          (!assessment.safeToRecover && (assessment.pendingOperationCount !== 1 ||
+            assessment.pendingOperations[0]?.operationId !== pending.operationId ||
+            assessment.pendingOperations[0]?.action !== 'CREAR_USUARIO_LOCAL'))) deny()
+      return assessment
+    }
+    // The original pending lease stays in place and blocks ordinary writers throughout.
+    // A separate exclusive lease serializes only the two idempotent audit appends.
+    recovery = acquireRecoverablePilotLease({ leasePath: leasePath + '.registration-recovery',
+      scope: 'admin-general-registration', requireOperationTracking: true, probeProcess })
+    const ownsRecovery = () => recovery.isHeld() && !held.has(leasePath) &&
+      ownerFingerprint(JSON.parse(fs.readFileSync(leasePath, 'utf8'))) === snapshot.fingerprint
+    if (!ownsRecovery()) deny()
+    await verify()
+    await service.reconcileGeneralMembership(pending.operationId, actor, ownsRecovery)
+    const assessment = await verify()
+    if (!assessment.safeToRecover || !ownsRecovery() ||
+        inspectAdminGeneralPilotLeaseOwner(settings, { probeProcess }).fingerprint !== snapshot.fingerprint) deny()
+    fs.renameSync(leasePath, leasePath + '.stale-' + owner.pid + '-' + crypto.randomUUID() + '.bak')
+    const release = recoverAdminGeneralPilotLease(settings, environment, {
+      ...assessment, ownerSnapshot: inspectAdminGeneralPilotLeaseOwner(settings, { probeProcess }),
+    }, { probeProcess })
+    return { assessment, release }
+  } finally {
+    recovery?.release()
+    recoveringUsers.delete(leasePath)
+  }
 }

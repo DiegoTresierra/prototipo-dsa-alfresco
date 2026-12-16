@@ -1,3 +1,4 @@
+import { officeCode } from './officeScope.js'
 import { buildAlfrescoUrl } from './alfrescoClient.js'
 import { continuousEmissionProfile } from './documentWriteAcceptance.js'
 import { revalidateInstitutionalIdentity } from './institutionalIdentity.js'
@@ -11,7 +12,7 @@ async function* institutionalReceipts(settings, session, fetchImpl, { includeClo
   if (settings.dispatchPilot?.writeProfile !== continuousEmissionProfile || settings.dispatchPersistence !== 'alfresco' || settings.documentWriteTrial ||
       !session.capabilities?.includes('documents:read') || !['direccion', 'jefe-unidad', 'especialista'].includes(session.functionalRole)) return
   const dependency = String(session.dependency).toUpperCase()
-  if (!['DTI', 'DSA'].includes(dependency)) return
+  if (!officeCode(dependency)) return
   const offices = settings.officeInboxNodeIds || {}
   const office = offices[dependency] || {}
   const counts = Object.values(offices).flatMap(folders => Object.values(folders))

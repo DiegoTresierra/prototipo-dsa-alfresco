@@ -1,0 +1,30 @@
+﻿dialog.admin-office-removal {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  border: 0;
+  border-radius: 16px;
+  background: white;
+  color: #192d45;
+  padding: clamp(16px, 4vw, 26px);
+  box-shadow: 0 24px 80px #10294240;
+}
+.admin-office-removal::backdrop { background: #0b1d35a3; }
+.admin-office-removal form { display: grid; gap: 16px; overflow-wrap: anywhere; }
+.admin-office-removal header, .admin-office-removal footer { display: flex; align-items: center; gap: 12px; }
+.admin-office-removal header svg { color: #b42318; width: 24px; height: 24px; }
+.admin-office-removal h2 { font-size: 20px; margin: 0; }
+.admin-office-removal header button { margin-left: auto; background: transparent; border: 0; font-size: 26px; cursor: pointer; }
+.admin-office-removal dl { margin: 0; background: #f4f7fb; padding: 12px; border-radius: 10px; }
+.admin-office-removal dl div { display: grid; grid-template-columns: 35% 1fr; padding: 4px; font-size: 14px; }
+.admin-office-removal dd { margin: 0; font-weight: 600; }
+.admin-office-removal p { margin: 0; line-height: 1.5; color: #425570; }
+.admin-office-removal ul { margin: 0; padding-left: 20px; color: #a51c15; }
+.admin-office-removal footer { flex-wrap: wrap; justify-content: flex-end; }
+.admin-office-removal button[type=submit] { border: 0; border-radius: 8px; background: #b42318; color: white; padding: 12px 18px; font-weight: 600; cursor: pointer; }
+.admin-office-removal button[type=submit]:hover { background: #8c1911; }
+.admin-office-removal button:disabled { opacity: .6; cursor: wait; }

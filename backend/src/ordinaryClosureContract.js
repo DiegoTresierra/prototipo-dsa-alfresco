@@ -1,3 +1,4 @@
+import { officeKey } from './officeScope.js'
 import { evidenceHash } from './closureEvidenceContract.js'
 const fail = () => { throw Object.assign(new Error('CLOSURE_INVALID_PROCESS_CONTRACT'), { status: 422 }) }
 const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === keys.length && Object.keys(v).every(k => keys.includes(k))
@@ -28,7 +29,7 @@ export function validateOrdinaryClosures(envelope) {
     if (!exact(o, ['schemaVersion', 'executionMode', 'id', 'processId', 'documentId', 'dependency', 'actorUserId', 'requestKey', 'reason', 'expectedEnvelopeRevision', 'phase', 'at', 'payloadHash', 'sourceHash', 'evaluationHash', ...(o?.placement === undefined ? [] : ['placement'])]) ||
         (o.placement !== undefined && (o.executionMode !== 'ALFRESCO' || !validPlacement(o.placement))) ||
         !mode(o) || ![o.documentId, o.actorUserId, o.requestKey].every(text) || o.documentId !== envelope.documentId ||
-        !['dsa', 'dti'].includes(o.dependency) || typeof o.reason !== 'string' || !o.reason.trim() || o.reason.length > 2000 ||
+        !officeKey(o.dependency) || typeof o.reason !== 'string' || !o.reason.trim() || o.reason.length > 2000 ||
         !Number.isSafeInteger(o.expectedEnvelopeRevision) || o.expectedEnvelopeRevision < 0 || o.expectedEnvelopeRevision >= envelope.revision ||
         !['PREPARED', 'COMMITTED'].includes(o.phase) || !time(o.at) || ![o.payloadHash, o.sourceHash, o.evaluationHash].every(hash) ||
         o.id !== closureOperationId(o.documentId, o.actorUserId, o.requestKey) || ops.has(o.id) ||
@@ -37,7 +38,7 @@ export function validateOrdinaryClosures(envelope) {
   }
   for (const p of envelope.closureProcesses) {
     if (!exact(p, ['schemaVersion', 'executionMode', 'id', 'documentId', 'dependency', 'state', 'authority', 'at', 'reason', 'sourceEnvelopeRevision', 'committedEnvelopeRevision', 'evidence', 'events']) ||
-        !mode(p) || p.documentId !== envelope.documentId || !['dsa', 'dti'].includes(p.dependency) || deps.has(p.dependency) ||
+        !mode(p) || p.documentId !== envelope.documentId || !officeKey(p.dependency) || deps.has(p.dependency) ||
         p.id !== closureProcessId(p.documentId, p.dependency) || p.state !== 'CERRADA' || !time(p.at) ||
         !Number.isSafeInteger(p.sourceEnvelopeRevision) || p.sourceEnvelopeRevision < 0 || p.committedEnvelopeRevision !== p.sourceEnvelopeRevision + 2 ||
         p.committedEnvelopeRevision > envelope.revision || !Array.isArray(p.events) || p.events.length !== 1 ||

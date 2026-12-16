@@ -17,8 +17,8 @@ export function resolveRole(groups = [], groupMappings = {}, userId = null) {
     group.toUpperCase() !== 'GROUP_ALFRESCO_ADMINISTRATORS'))
   const mappedDependencies = matchingKeys(normalizedGroups, groupMappings.dependencies)
   const inheritedDependencies = [...normalizedGroups].flatMap((group) => {
-    const match = group.match(/^GROUP_GD_(DTI|DSA)_U_[A-Z0-9]+(?:[-_][A-Z0-9]+)*$/)
-    return match ? [match[1]] : []
+    const match = group.match(/^GROUP_GD_([A-Z][A-Z0-9]*)_U_[A-Z0-9]+(?:[-_][A-Z0-9]+)*$/)
+    return match && Object.hasOwn(groupMappings.dependencies || {}, match[1]) && !groupMappings.dynamicGroups?.includes(match[1]) ? [match[1]] : []
   })
   const dependencies = [...new Set([...mappedDependencies, ...inheritedDependencies])]
   const functions = matchingKeys(normalizedGroups, groupMappings.functions)

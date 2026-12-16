@@ -1,3 +1,5 @@
+import { institutionalAcknowledgements } from './institutionalPolicy.js'
+import { officeCode } from './officeScope.js'
 import { assertDescriptiveModel, descriptiveMetadata, emissionDate, verifyDescriptiveMetadata } from './emissionDescriptiveMetadata.js'
 import fs from 'node:fs'
 import { createAlfrescoNumberedIssuer, createInstitutionalEmissionReader, enumerateIssuedRecords, numberingSeriesKey, nextOfficialNumber } from './alfrescoNumbering.js'
@@ -32,7 +34,7 @@ function emissionForm(file, name, properties) {
   return form
 }
 export const officialEmissionAck = 'owner-authorized-dev-scoped-official-emission'
-export const officialInstitutionalEmissionAck = 'exclusive-writer-institutional-official-emission'
+export const officialInstitutionalEmissionAck = institutionalAcknowledgements.emission
 export const officialEmissionMetadataWarnings = Object.freeze(['DOCUMENT_PRIORITY_NOT_PERSISTED', 'ACADEMIC_PERIOD_NOT_PERSISTED'])
 export const officialEmissionName = (actorId, requestKey) => `emission-${sha256(stableJson({ actorId, requestKey }))}.pdf`
 export const reviewedEmissionKey = (originalId, processId, approvalEventId) => `review-${sha256(stableJson([originalId, processId, approvalEventId]))}`
@@ -235,7 +237,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     assertWriter()
     const sourceDependency = String(session?.dependency || '').toUpperCase()
     if (session?.authorizationStatus !== 'active' || session.functionalRole !== 'direccion' ||
-        !['DTI', 'DSA'].includes(sourceDependency) || !session.authorization || !session.alfresco?.id ||
+        !officeCode(sourceDependency) || !session.authorization || !session.alfresco?.id ||
         isServiceIdentity(settings, session.alfresco.id) ||
         !session.capabilities?.includes('documents:read') || !session.capabilities.includes('documents:write')) {
       throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
@@ -428,7 +430,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     assertWriter()
     const sourceDependency = String(session?.dependency || '').toUpperCase()
     if (session?.authorizationStatus !== 'active' || session.functionalRole !== 'direccion' ||
-        !['DTI', 'DSA'].includes(sourceDependency) || !session.authorization || !session.alfresco?.id ||
+        !officeCode(sourceDependency) || !session.authorization || !session.alfresco?.id ||
         isServiceIdentity(settings, session.alfresco.id) ||
         !session.capabilities?.includes('documents:read') || !session.capabilities.includes('documents:write')) {
       throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
@@ -583,7 +585,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     if (serviceMe?.id !== service.username || serviceMe.enabled !== true || serviceMe.capabilities?.isAdmin !== false ||
         ['admin', 'administrator'].includes(service.username.toLowerCase())) throw fail('OFFICIAL_SERVICE_IDENTITY_REJECTED', 403)
     const dependency = String(session.dependency || '').toUpperCase()
-    if (identity.authorizationStatus !== 'active' || identity.dependency !== dependency || !['DTI', 'DSA'].includes(dependency)) throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
+    if (identity.authorizationStatus !== 'active' || identity.dependency !== dependency || !officeCode(dependency)) throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
     if (input.documentType === 'RESOLUCION' && identity.functionalRole !== 'direccion') {
       throw fail('OFFICIAL_DOCUMENT_TYPE_AUTHORITY_REQUIRED', 403)
     }
@@ -600,7 +602,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     const recipientFolder = settings.officeInboxNodeIds?.[recipientDependency]?.[category === 'por-atender' ? 'porAtender' : 'porConocimiento']
     const recipientGroup = settings.officeGroupIds?.[recipientDependency]
     const distributing = recipientDependency !== ''
-    if (!folder || distributing && (!['DTI', 'DSA'].includes(recipientDependency) || recipientDependency === dependency || !['por-atender', 'por-conocimiento'].includes(category) || !recipientFolder || !recipientGroup) || !distributing && category) throw fail('DIRECTOR_RECIPIENT_NOT_ALLOWED', 403)
+    if (!folder || distributing && (!officeCode(recipientDependency) || recipientDependency === dependency || !['por-atender', 'por-conocimiento'].includes(category) || !recipientFolder || !recipientGroup) || !distributing && category) throw fail('DIRECTOR_RECIPIENT_NOT_ALLOWED', 403)
     // Non-Direction own emission does not authorize bypassing the response review circuit.
     if (identity.functionalRole !== 'direccion' && distributing) throw fail('DOCUMENT_DISTRIBUTION_AUTHORITY_PENDING', 403)
     const selection = hasIndividualSelection
