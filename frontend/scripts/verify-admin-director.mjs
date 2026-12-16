@@ -394,6 +394,47 @@ async function run() {
   await until(()=>button('Editar mi organigrama') && !button('Editar mi organigrama').disabled,'edit hierarchy')
   button('Editar mi organigrama').click()
   await until(()=>document.querySelectorAll('select option[value="new-person"]').length===2,'both assignment selectors')
+  let activationCalls = 0, firstOperation
+  let activationOffice = {...office,id:'activation-node',oficinaActiva:false,directorOficina:'director'}
+  window.fetch = async (url, options = {}) => {
+    if (url.endsWith('/provision')) {
+      const { operationId } = JSON.parse(options.body)
+      activationCalls++
+      if (activationCalls === 1) {
+        firstOperation = operationId
+        return Response.json({error:'OFFICE_ACL_INVALID'}, {status:409})
+      }
+      check(operationId===firstOperation,'reuse activation operation')
+      activationOffice = {...activationOffice,oficinaActiva:true}
+      return Response.json(activationOffice)
+    }
+    if (url.includes('/members')) return Response.json({members:[],count:0})
+    if (url.endsWith('/structure')) return Response.json({units:[],assignments:[]})
+    throw Error('unexpected activation request')
+  }
+  const renderActivation = () => root.render(<AdminOfficeManagement offices={[activationOffice]} directory={[]} canActivate
+    onMembershipSaved={renderActivation} />)
+  renderActivation()
+  await until(()=>query('.admin-office-actions button'),'activation entry')
+  query('.admin-office-actions button').click()
+  const activation = () => query('.admin-office-activation-action button')
+  const confirmActivation = () => query('.admin-office-activation-confirmation[open]')
+  await until(activation,'enable office')
+  activation().click()
+  await until(confirmActivation,'activation confirmation')
+  confirmActivation().querySelector('.button-secondary').click()
+  await until(()=>!confirmActivation(),'activation cancellation')
+  check(activationCalls===0,'cancel leaves office unchanged')
+  activation().click()
+  await until(confirmActivation,'activation confirmation after cancel')
+  confirmActivation().querySelector('.button-primary').click()
+  await until(()=>query('.admin-office-detail-modal [role=alert]')?.textContent.includes('permisos'),'activation error')
+  check(query('.admin-office-detail-modal__status').textContent==='Inactiva' && activationCalls===1,'remains inactive')
+  activation().click()
+  await until(confirmActivation,'activation retry confirmation')
+  confirmActivation().querySelector('.button-primary').click()
+  await until(()=>query('.admin-office-detail-modal__status')?.textContent==='Activa' && !activation(),'activation refresh')
+  check(activationCalls===2,'two explicit activation attempts')
 }
 run().then(() => document.title = 'passed').catch(error => document.title = 'failed '+error.message)
 `

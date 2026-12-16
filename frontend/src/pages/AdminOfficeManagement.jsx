@@ -7,6 +7,13 @@ import { apiFetch } from '../api/client'
 const tabs = ['Información general', 'Estructura organizacional', 'Integrantes']
 const errors = {
   ADMIN_GENERAL_OPERATION_PENDING: 'Espera a que finalice la otra operación administrativa.',
+  ADMIN_GENERAL_PROVISIONING_NOT_READY: 'No están disponibles las dependencias necesarias para habilitar la oficina. Revisa Ajustes.',
+  ADMIN_GENERAL_OFFICE_NOT_OPERATIONAL: 'Verifica que la oficina tenga un Director asignado, un grupo autorizado y permisos de actualización.',
+  OFFICE_DIRECTOR_INVALID: 'La cuenta del Director debe estar activa y ser apta para Dirección.',
+  OFFICE_DIRECTOR_MEMBERSHIP_INVALID: 'Revisa la pertenencia del Director a la oficina y al grupo Dirección.',
+  OFFICE_ACL_INVALID: 'Los permisos de las carpetas requieren revisión. Consulta el historial antes de reintentar.',
+  OFFICE_PERMISSION_REQUIRED: 'Alfresco no concedió los permisos requeridos sobre las carpetas.',
+  ADMIN_GENERAL_OFFICE_FOLDER_INVALID: 'La estructura documental presenta un conflicto. Revisa el historial.',
   ADMIN_GENERAL_OFFICE_OUTCOME_UNKNOWN: 'El retiro requiere revisión. Consulta el historial antes de continuar.',
   ADMIN_GENERAL_REAUTH_LIMIT: 'Se alcanzó el límite de intentos. Espera un minuto.',
   ADMIN_GENERAL_PENDING_DOCUMENTS_EXIST: 'Hay documentos pendientes de atención.',
@@ -57,7 +64,7 @@ const directorName = office => office.directorOficina
   : 'Sin Director asignado'
 const assignmentRole = item => item.role || (item.laneId === 'jefes' ? 'jefe-unidad' : 'especialista')
 const roleLabel = role => ({ 'jefe-unidad': 'Jefatura', especialista: 'Especialista' })[role] || role
-const officeStatus = office => office.id ? (office.oficinaActiva ? 'Activa' : !office.directorOficina ? 'Inactiva · pendiente de Director' : 'Inactiva') : 'Pendiente de vinculación'
+const officeStatus = office => office.id ? (office.oficinaActiva ? 'Activa' : !office.directorOficina ? 'Inactiva · Pendiente de Director' : 'Inactiva') : 'Pendiente de vinculación'
 
 async function officeRequest(code, resource, options) {
   const response = await apiFetch('/api/admin/general/offices/' + encodeURIComponent(code) + (resource ? '/' + resource : ''), { credentials: 'include', ...options })
@@ -252,19 +259,28 @@ export function OfficeDetail({ onLinkOffice, writeReason, office, csrfToken, can
   const directorButton = useRef(null)
   const directorIntent = useRef(null)
   const provisionKey = useRef(null)
+  const provisioning = useRef(false)
+  const [confirmActivation, setConfirmActivation] = useState(false)
   async function provision() {
-    if (saving) return
+    if (saving || provisioning.current || !canActivate || !office.id ||
+        !office.directorOficina || office.oficinaActiva || !office.allowableOperations?.includes('update')) return
+    provisioning.current = true
+    setConfirmActivation(false)
     setSaving(true)
     setError('')
     provisionKey.current ??= crypto.randomUUID()
     try {
-      await officeRequest(code, 'provision', { method: 'POST',
+      const verified = await officeRequest(code, 'provision', { method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken || '' },
         body: JSON.stringify({ operationId: provisionKey.current }) })
+      if (verified.id !== office.id || verified.oficinaActiva !== true) {
+        throw new Error('No se pudo confirmar el estado de la oficina. Revisa el historial y reintenta la misma operación.')
+      }
+      provisionKey.current = null
       await onSaved()
       await loadDetailData()
     } catch (reason) { setError(reason.message) }
-    finally { setSaving(false) }
+    finally { provisioning.current = false; setSaving(false) }
   }
 
   async function refreshMembers() {
@@ -311,7 +327,7 @@ export function OfficeDetail({ onLinkOffice, writeReason, office, csrfToken, can
   const updateReason = writeReason || (!office.allowableOperations?.includes('update') ? 'Falta permiso para actualizar esta oficina.' : '')
   const hasEditChanges = isEditing && ['nombreOficina', 'descripcionOficina'].some(key => (officeDraft[key] || '') !== (office[key] || ''))
   function requestClose() {
-    if (directorDialog || adding || removing || saving || savingOffice) return
+    if (directorDialog || confirmActivation || adding || removing || saving || savingOffice) return
     if (hasEditChanges && !window.confirm('Hay cambios sin guardar. ¿Deseas cerrar y descartarlos?')) return
     onClose()
   }
@@ -330,8 +346,12 @@ export function OfficeDetail({ onLinkOffice, writeReason, office, csrfToken, can
         <button ref={closeButtonRef} className="admin-office-detail-modal__close" type="button" aria-label="Cerrar detalle de oficina" onClick={requestClose}><Icon name="close" /></button>
       </header>
       {office.id && !office.oficinaActiva && directorId &&
-        <button type="button" className="button-primary" disabled={saving || !canActivate || Boolean(updateReason)}
-          title={updateReason || (!canActivate ? 'Verifica los permisos, el registro y las dependencias de aprovisionamiento en Ajustes.' : undefined)} onClick={provision}>Completar aprovisionamiento</button>}
+        <div className="admin-office-activation-action">
+          <button type="button" className="button-primary" disabled={saving || !canActivate || Boolean(updateReason)}
+            title={updateReason || (!canActivate ? 'Verifica los permisos, el registro y las dependencias de habilitación en Ajustes.' : undefined)}
+            onClick={() => setConfirmActivation(true)}>{saving ? 'Procesando…' : 'Habilitar oficina'}</button>
+        </div>}
+      {confirmActivation && createPortal(<ActivationConfirmation close={() => setConfirmActivation(false)} confirm={provision} />, document.body)}
       <section className="admin-office-summary" aria-label="Resumen de oficina">
         <div><span>Integrantes</span><strong>{countValue(memberRows.length, membersLoading, membersError)}</strong></div>
         <div><span>Unidades organizacionales</span><strong>{countValue(structure?.units.length ?? 0, structureLoading, structureError)}</strong></div>
@@ -701,6 +721,26 @@ function RemovalReview({ office, member, csrfToken, close, onRetired }) {
     <div className="admin-general-page__office-actions"><button type="button" className="button-secondary" disabled={loading} onClick={close}>Cancelar</button>
       <button type="button" className="button-secondary" disabled={loading} onClick={verify}>{loading ? 'Verificando…' : 'Verificar condiciones'}</button>
       {assessment?.allowed && <button type="button" className="button-primary" disabled={loading} onClick={retire}>{loading ? 'Retirando…' : 'Confirmar retiro'}</button>}</div>
+  </dialog>
+}
+
+function ActivationConfirmation({ close, confirm }) {
+  const dialog = useRef(null)
+  useEffect(() => {
+    const element = dialog.current
+    const opener = document.activeElement
+    element.showModal()
+    element.querySelector('button').focus()
+    return () => { element.close(); opener?.focus() }
+  }, [])
+  return <dialog ref={dialog} className="admin-director-modal admin-office-activation-confirmation" aria-labelledby="office-activation-title"
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); close() }}>
+    <header><h2 id="office-activation-title">Habilitar oficina</h2></header>
+    <div className="admin-director-modal__body"><p>¿Deseas habilitar esta oficina para participar en el sistema de gestión documental?</p></div>
+    <footer>
+      <button type="button" className="button-secondary" onClick={close}>Cancelar</button>
+      <button type="button" className="button-primary" onClick={confirm}>Habilitar oficina</button>
+    </footer>
   </dialog>
 }
 
