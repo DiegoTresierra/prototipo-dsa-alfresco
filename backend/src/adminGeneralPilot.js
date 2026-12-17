@@ -14,25 +14,42 @@ export function adminGeneralPilotConfigurationReady(settings, environment = proc
   try {
     const target = new URL(settings.alfrescoTarget)
     const lease = path.resolve(pilot.leasePath || '')
-    const commonRoot = path.resolve(environment.ADMIN_GENERAL_SHARED_LOCK_ROOT || '')
+    const configuredRoot = pilot.lockRoot || environment.ADMIN_GENERAL_SHARED_LOCK_ROOT
+    const commonRoot = path.resolve(configuredRoot || '')
+    const relative = path.relative(commonRoot, lease)
     const institutional = institutionalMode(settings)
     const allowed = institutional
       ? institutionalTargetApproved(settings) && pilot.acknowledgement === institutionalAcknowledgements.administration &&
         Boolean(pilot.pilotUserId && /^GROUP_[A-Za-z0-9_-]+$/.test(pilot.administratorsGroupId)) &&
-        path.isAbsolute(environment.ADMIN_GENERAL_SHARED_LOCK_ROOT || '') &&
+        path.isAbsolute(configuredRoot || '') &&
         ![settings.hierarchyPilot?.leasePath, settings.responseTimes?.pilotLeasePath, settings.dispatchPilot.leasePath,
           settings.officialEmission?.leasePath].some(other => other && path.resolve(other) === lease)
       : target.hostname === 'alfresco-dev.uandina.edu.pe' && pilot.acknowledgement === ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT
-    return pilot.writesEnabled === true && pilot.expectedTarget === settings.alfrescoTarget &&
+    return Boolean(pilot.writesEnabled === true && pilot.expectedTarget === settings.alfrescoTarget &&
       allowed && pilot.noExternalWritersConfirmed === true &&
       target.protocol === 'https:' &&
       !target.username && !target.password && !target.search && !target.hash && target.pathname === '/' &&
       uuid.test(pilot.officesContainerNodeId || '') && uuid.test(pilot.auditContainerNodeId || '') &&
       pilot.officesContainerNodeId.toLowerCase() !== pilot.auditContainerNodeId.toLowerCase() &&
-      path.isAbsolute(pilot.leasePath || '') && commonRoot && lease.startsWith(`${commonRoot}${path.sep}`) &&
+      path.isAbsolute(pilot.leasePath || '') && Boolean(configuredRoot) && relative &&
+      relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative) &&
       Number(environment.WEB_CONCURRENCY || 1) === 1 && !environment.NODE_UNIQUE_ID &&
-      (!environment.NODE_APP_INSTANCE || environment.NODE_APP_INSTANCE === '0')
+      (!environment.NODE_APP_INSTANCE || environment.NODE_APP_INSTANCE === '0'))
   } catch { return false }
+}
+
+export function adminGeneralPilotBlockReason(settings, environment = process.env) {
+  if (!settings.adminGeneral?.writesEnabled || settings.documentWriteTrial ||
+      settings.dispatchPilot?.writeProfile === 'local-readonly') return 'ADMIN_GENERAL_WRITES_DISABLED'
+  if (Number(environment.WEB_CONCURRENCY || 1) !== 1 || environment.NODE_UNIQUE_ID ||
+      (environment.NODE_APP_INSTANCE && environment.NODE_APP_INSTANCE !== '0')) return 'ADMIN_GENERAL_MULTIPLE_WORKERS'
+  if (!adminGeneralPilotConfigurationReady(settings, environment)) return 'ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE'
+  try {
+    const directory = path.dirname(settings.adminGeneral.leasePath)
+    if (!fs.statSync(directory).isDirectory() || directory.startsWith('\\\\')) return 'ADMIN_GENERAL_LEASE_PATH_UNAVAILABLE'
+    fs.accessSync(directory, fs.constants.R_OK | fs.constants.W_OK)
+  } catch { return 'ADMIN_GENERAL_LEASE_PATH_UNAVAILABLE' }
+  return null
 }
 
 export function adminGeneralPilotLeaseIsHeld(settings) {
@@ -69,8 +86,8 @@ export function acquireAdminGeneralPilotLease(settings, environment = process.en
       scope: 'admin-general',
       requireOperationTracking: true,
     })
-  } catch {
-    throw Object.assign(new Error('ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE'), { code: 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE', status: 503 })
+  } catch (error) {
+    throw Object.assign(new Error('ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE'), { code: error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE', status: 503 })
   }
   held.set(leasePath, lease)
   return () => {
@@ -137,17 +154,19 @@ export function inspectAdminGeneralPilotLeaseOwner(settings, { hostname = os.hos
   try { owner = JSON.parse(contents) } catch {
     throw Object.assign(new Error('ADMIN_GENERAL_LEGACY_OWNER_UNVERIFIABLE'), { code: 'ADMIN_GENERAL_LEGACY_OWNER_UNVERIFIABLE', status: 503 })
   }
-  if (!owner || !Number.isSafeInteger(Number(owner.pid)) || Number(owner.pid) <= 0 || typeof owner.startedAt !== 'string') {
+  if (!owner || (owner.scope && owner.scope !== 'admin-general') || !Number.isSafeInteger(Number(owner.pid)) || Number(owner.pid) <= 0 || typeof owner.startedAt !== 'string') {
     throw Object.assign(new Error('ADMIN_GENERAL_LEGACY_OWNER_UNVERIFIABLE'), { code: 'ADMIN_GENERAL_LEGACY_OWNER_UNVERIFIABLE', status: 503 })
   }
   if (owner.hostname && owner.hostname !== hostname) {
     throw Object.assign(new Error('ADMIN_GENERAL_LEGACY_OWNER_NOT_VERIFIED'), { code: 'LEASE_OWNER_HOST_MISMATCH', status: 409 })
   }
   const probe = probeProcess(owner.pid)
-  if (probe.state === 'running') {
+  const reused = probe.state === 'running' && owner.processIdentity?.startToken && probe.identity?.startToken &&
+    owner.processIdentity.startToken !== probe.identity.startToken
+  if (probe.state === 'running' && !reused) {
     throw Object.assign(new Error('ADMIN_GENERAL_LEGACY_OWNER_NOT_VERIFIED'), { code: 'LEASE_OWNER_ACTIVE', status: 409 })
   }
-  if (probe.state !== 'exited') {
+  if (probe.state !== 'exited' && !reused) {
     throw Object.assign(new Error('ADMIN_GENERAL_LEGACY_OWNER_NOT_VERIFIED'), { code: 'LEASE_OWNER_IDENTITY_UNVERIFIABLE', status: 409 })
   }
   return { state: 'STALE', fingerprint: ownerFingerprint(owner),

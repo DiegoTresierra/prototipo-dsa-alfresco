@@ -242,12 +242,14 @@ async function run() {
     if (url.endsWith('/capabilities')) {
       attempts++
       if (attempts === 1) return Response.json({}, {status:503})
-      return Response.json({capabilities:attempts===2 ? {officesRead:true,pilotLeaseReady:false} : permissions})
+      return Response.json({capabilities:recoveries ? permissions : {officesRead:true,pilotLeaseReady:false,auditAppendAllowed:true,writeBlockReason:'ADMIN_GENERAL_RESERVATION_REQUIRED'}})
     }
     if (url.endsWith('/recover-lease') && options.method==='POST' && options.headers['x-csrf-token']==='mock') {
       recoveries++
       return Response.json({recovered:true,capabilities:permissions})
     }
+    if (url.endsWith('/group-status')) return Response.json({exists:false,pendingRegularization:[]})
+    if (url.endsWith('/link-plan')) return Response.json({plan:[]})
     return Response.json({offices:[],events:[],users:[],source:'alfresco'})
   }
   root.render(<AdminGeneralPage session={{csrfToken:'mock',alfresco:{id:'test'},user:{name:'Test'}}} />)
@@ -255,7 +257,8 @@ async function run() {
   await until(() => quick() && query('[role=alert]'),'transient failure')
   check(quick().disabled,'fail closed')
   window.dispatchEvent(new Event('online'))
-  await until(() => !quick().disabled,'recover permissions')
+  await until(() => !quick().disabled,'automatic authenticated recovery')
+  const reserve = () => [...document.querySelectorAll('.admin-general-settings button')].find(item=>item.textContent.includes('reservar escritor'))
   check(recoveries===1,'lease recovery')
   window.dispatchEvent(new Event('focus'))
   await until(() => attempts>=3,'refresh')
@@ -348,7 +351,9 @@ async function run() {
   await until(()=>query('.sidebar__nav') && query('[role=alert]'),'blocked lease')
   const nav = name => [...document.querySelectorAll('.sidebar__nav button')].find(item=>item.textContent.includes(name)).click()
   nav('Ajustes')
-  await until(()=>query('.admin-general-settings .button-primary') && query('[aria-label="Grupo general de usuarios"]'),'maintenance')
+  await until(()=>reserve() && query('[aria-label="Grupo general de usuarios"]'),'maintenance')
+  reserve().click()
+  await until(()=>query('.admin-general-settings .button-primary'),'pending registration')
   check(!completed,'no automatic reconciliation')
   query('.admin-general-settings .button-primary').click()
   await until(()=>completed && query('.admin-general-settings').textContent.includes('Lease adquirido'),'manual recovery')
@@ -439,7 +444,7 @@ async function run() {
 run().then(() => document.title = 'passed').catch(error => document.title = 'failed '+error.message)
 `
 const bundle = await build({ stdin: { contents: fixture, loader: 'jsx', resolveDir: root }, jsx: 'automatic',
-  define: { 'import.meta.env.VITE_INSTITUTION_NAME': '"Test"', 'import.meta.env.VITE_API_BASE_URL': '""', 'process.env.NODE_ENV': '"production"' },
+  define: { 'import.meta.env.DEV': 'false', 'import.meta.env.VITE_INSTITUTION_NAME': '"Test"', 'import.meta.env.VITE_API_BASE_URL': '""', 'process.env.NODE_ENV': '"production"' },
   bundle: true, write: false, outdir: folder, loader: { '.woff2': 'dataurl', '.svg': 'dataurl' } })
 const html = join(folder, 'test.html')
 writeFileSync(html, '<!doctype html><meta charset="utf-8"><title>pending</title><main class="admin-general-page"></main><link rel="stylesheet" href="stdin.css"><script src="stdin.js"></script>')

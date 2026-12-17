@@ -15,7 +15,16 @@ export async function readAdminGeneralDirectory({ directory, hierarchyReadServic
   for (const office of catalog) {
     const code = normalized(office.id)
     if (retired.has(code)) continue
-    const hierarchy = await hierarchyReadService.readDependency(code.toLowerCase())
+    let hierarchy, hierarchyIssue
+    try {
+      hierarchy = await hierarchyReadService.readDependency(code.toLowerCase(), { allowUnverifiedBindings: true })
+      if (hierarchy.unverifiedBindings) hierarchyIssue = 'HIERARCHY_ASSIGNMENT_MEMBERSHIP_INVALID'
+    } catch (error) {
+      if (!['HIERARCHY_REVISION_CONFLICT', 'HIERARCHY_SPECIALIST_MULTIPLE_ACTIVE_UNITS',
+        'HIERARCHY_UNIT_MULTIPLE_ACTIVE_HEADS', 'HIERARCHY_HEAD_MULTIPLE_ACTIVE_UNITS'].includes(error.code)) throw error
+      hierarchyIssue = error.code
+      hierarchy = { units: [], assignments: [], recipients: [] }
+    }
     const persisted = persistedByCode.get(code)
     const assignmentsByUser = new Map(hierarchy.assignments.map(assignment => [assignment.userId, assignment]))
     const directorCandidates = await directory.listCandidates({ dependency: code, role: 'direccion' })
@@ -70,6 +79,8 @@ export async function readAdminGeneralDirectory({ directory, hierarchyReadServic
       persistentId: persisted?.id || null,
       administrativeStatus: persisted ? (persisted.oficinaActiva ? 'ACTIVA' : 'INACTIVA') : 'NO_REGISTRADA',
       directorResolution,
+      hierarchyIssue: hierarchyIssue || null,
+      unverifiedAssignments: hierarchy.unverifiedBindings || 0,
       directors: directorCandidates.map(person => ({ id: person.id, displayName: person.displayName || person.id })),
       units: hierarchy.units.map(unit => ({ id: unit.id, name: unit.name, code: unit.code, description: unit.description, status: unit.status })),
       members,

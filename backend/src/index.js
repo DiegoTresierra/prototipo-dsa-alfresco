@@ -61,7 +61,7 @@ import { resolveAuthenticatedApplicationRole, revalidateAdminGeneralSession, ver
 import { readAdminGeneralDirectory } from './adminGeneralDirectory.js'
 import { createAdminGeneralService } from './adminGeneralService.js'
 import { listAdminGeneralInFlight, trackAdminGeneralInFlight } from './adminGeneralInFlight.js'
-import { resumeLocalRegistration, acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralWriteReady, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
+import { resumeLocalRegistration, adminGeneralPilotBlockReason, adminGeneralWriteReady, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
 import { checkRemovalAttempt, sameRemovalIdentity, validRemovalLogin, adminOfficeRemovalAssessmentFingerprint, consumeAdminOfficeRemovalAuthorization, issueAdminOfficeRemovalAuthorization } from './adminGeneralRemovalReauth.js'
 import { createLeaseLifecycle } from './leaseLifecycle.js'
 import { acquireOptionalPilotLease } from './optionalPilotLease.js'
@@ -69,6 +69,7 @@ import { acquireOptionalPilotLease } from './optionalPilotLease.js'
 import { responsibilityReaders } from './hierarchyResponsibilities.js'
 import { officeMiddleware } from './officeCatalog.js'
 import { officeContext } from './officeScope.js'
+import { createAdminGeneralWriterReservation } from './adminGeneralWriterReservation.js'
 
 const app = express()
 const trial = config.documentWriteTrial
@@ -92,11 +93,24 @@ function shutdownBackend() {
 }
 process.once('SIGINT', shutdownBackend)
 process.once('SIGTERM', shutdownBackend)
-let releaseAdminGeneralLease = () => {}
-if (adminGeneralPilotConfigurationReady(config)) {
-  try { releaseAdminGeneralLease = leaseLifecycle.register(acquireAdminGeneralPilotLease(config)) }
-  catch (error) { console.warn('[admin-general-pilot] writes remain unavailable', { code: error.causeCode || error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE' }) }
+const adminWriterReservation = createAdminGeneralWriterReservation(config.alfrescoTarget, config.adminGeneral.writerKey,
+  { localLeasePath: config.adminGeneral.leasePath })
+let adminRecoveryInProgress = false
+let lastAdminRecoveryError = null
+
+function adminWriterConfigurationError() {
+  return adminGeneralPilotBlockReason(config) ||
+    (!adminWriterReservation.configured ? 'ADMIN_GENERAL_WRITER_KEY_REQUIRED' : null)
 }
+
+async function adminWriterBlockReason(authorization) {
+  const configurationError = adminWriterConfigurationError()
+  if (configurationError) return configurationError
+  if (!adminGeneralWriteReady(config)) return lastAdminRecoveryError || 'ADMIN_GENERAL_RESERVATION_REQUIRED'
+  try { await adminWriterReservation.assertHeld(authorization); return null }
+  catch (error) { return error.code || 'ADMIN_GENERAL_RESERVATION_UNAVAILABLE' }
+}
+
 const trialTransport = trial && documentTrialTransport(trial, config.alfrescoTarget, globalThis.fetch)
 if (trialTransport) {
   globalThis.fetch = trialTransport.read
@@ -470,15 +484,17 @@ async function getConfiguredRecipients(_session, { requireInbox = true } = {}) {
 async function requireAdminGeneral(request, response, next) {
   try {
     await revalidateAdminGeneralSession(config, request.session)
+    request.adminWriteBlockReason = await adminWriterBlockReason(request.session.authorization)
     return next()
   } catch (error) {
     return response.status(error.status || 403).json({ error: error.code || 'ADMIN_GENERAL_FORBIDDEN' })
   }
 }
 
-function requireAdminGeneralWrite(_request, response, next) {
+async function requireAdminGeneralWrite(request, response, next) {
+  const error = await adminWriterBlockReason(request.session.authorization)
   if (listAdminGeneralInFlight().length) return response.status(409).json({ error: 'ADMIN_GENERAL_OPERATION_PENDING' })
-  if (!adminGeneralWriteReady(config)) return response.status(503).json({ error: 'ADMIN_GENERAL_WRITES_NOT_READY' })
+  if (error) return response.status(503).json({ error })
   return next()
 }
 
@@ -493,9 +509,9 @@ function trackAdminGeneralOperation(action) {
     const operationId = typeof candidate === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(candidate)
       ? candidate : crypto.randomUUID()
     let journaled = false
-    request.beforeAdminWrite = () => {
-      if (!adminGeneralWriteReady(config)) throw Object.assign(new Error('ADMIN_GENERAL_WRITES_NOT_READY'),
-        { code: 'ADMIN_GENERAL_WRITES_NOT_READY', status: 503 })
+    request.beforeAdminWrite = async () => {
+      const code = await adminWriterBlockReason(request.session.authorization)
+      if (code) throw Object.assign(new Error(code), { code, status: 503 })
       if (!journaled) {
         setAdminGeneralPilotPendingOperation(config, { operationId, action })
         journaled = true
@@ -514,15 +530,16 @@ function trackAdminGeneralOperation(action) {
   }
 }
 
-function adminGeneralServiceFor(request) {
+function adminGeneralServiceFor(request, { writeBlockReason = request.adminWriteBlockReason, beforeWrite = request.beforeAdminWrite } = {}) {
   let closureReady = false
   try {
     assertClosureWritesEnabled(config)
     closureReady = true
   } catch { /* Keep administration available for inspection and recovery. */ }
   return createAdminGeneralService({ settings: config, authorization: request.session.authorization,
-    beforeWrite: request.beforeAdminWrite,
-    writesReady: adminGeneralWriteReady(config),
+    beforeWrite: beforeWrite || (() => { throw Object.assign(new Error('ADMIN_GENERAL_WRITES_NOT_READY'), { code: 'ADMIN_GENERAL_WRITES_NOT_READY', status: 503 }) }),
+    writeBlockReason,
+    writesReady: writeBlockReason === null && adminGeneralWriteReady(config),
     provisioningReady: Boolean(config.adminGeneral.documentRootId && continuous && pilotLeaseIsHeld(config) &&
       config.hierarchyPilot.dependency.toUpperCase() === 'REGISTERED' && hierarchyPilotLeaseIsHeld(config) &&
       hierarchyUnitWritesAvailable && hierarchyHeadWritesAvailable && hierarchySpecialistWritesAvailable &&
@@ -792,7 +809,9 @@ app.get('/api/documents/recipient-directory', requireSession, requireInstitution
 
 app.get('/api/admin/general/capabilities', requireSession, requireAdminGeneral, async (request, response) => {
   response.set('Cache-Control', 'no-store')
-  try { return response.json({ role: 'admin-general', capabilities: await adminGeneralServiceFor(request).capabilities() }) }
+  try {
+    return response.json({ role: 'admin-general', capabilities: await adminGeneralServiceFor(request).capabilities() })
+  }
   catch (error) { return response.status(error.status || 503).json({ error: error.code || 'ADMIN_GENERAL_CAPABILITIES_UNAVAILABLE' }) }
 })
 
@@ -831,34 +850,61 @@ app.get('/api/admin/general/audit', requireSession, requireAdminGeneral, async (
 
 app.post('/api/admin/general/pilot/recover-lease', requireSession, requireCsrf, requireAdminGeneral, async (request, response) => {
   response.set('Cache-Control', 'no-store')
-  if (!adminGeneralPilotConfigurationReady(config)) return response.status(503).json({ error: 'ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE' })
+  const configurationError = adminWriterConfigurationError()
+  if (configurationError) return response.status(503).json({ error: configurationError })
+  if (adminRecoveryInProgress) return response.status(409).json({ error: 'ADMIN_GENERAL_RESERVATION_BUSY' })
+  adminRecoveryInProgress = true
+  const authorization = request.session.authorization
+  const beforeWrite = () => adminWriterReservation.assertHeld(authorization)
+  const readyCapabilities = () => adminGeneralServiceFor(request, { writeBlockReason: null }).capabilities()
+  const recoveryRequired = (assessment) => {
+    throw Object.assign(new Error('ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW'), {
+      code: 'ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW', status: 409, assessment,
+    })
+  }
   try {
-    if (adminGeneralWriteReady(config)) {
-      return response.json({ recovered: true, capabilities: await adminGeneralServiceFor(request).capabilities() })
+    const service = adminGeneralServiceFor(request, { beforeWrite })
+    if (await adminWriterBlockReason(authorization) === null) {
+      return response.json({ recovered: true, capabilities: await readyCapabilities() })
     }
-    if (request.body?.reconcileRegistration === true) {
-      const service = adminGeneralServiceFor(request)
-      const recovery = await resumeLocalRegistration(config, process.env, service, request.session.alfresco.id)
-      releaseAdminGeneralLease = leaseLifecycle.register(recovery.release)
-      return response.json({ recovered: true, assessment: recovery.assessment, capabilities: await adminGeneralServiceFor(request).capabilities() })
+    // A lost reservation cannot be reacquired by a running local writer.
+    if (adminGeneralWriteReady(config)) await beforeWrite()
+    if (!(await service.capabilities()).auditAppendAllowed) {
+      return response.status(403).json({ error: 'ADMIN_GENERAL_AUDIT_CREATE_FORBIDDEN' })
     }
     const ownerSnapshot = inspectAdminGeneralPilotLeaseOwner(config)
-    const auditAssessment = await adminGeneralServiceFor(request).assessLegacyLeaseRecovery()
-    const pending = auditAssessment.pendingOperations[0]
-    const canReconcileRegistration = Boolean(ownerSnapshot.pendingRegistrationId && config.dispatchPilot.environment === 'dev' &&
-      auditAssessment.auditReadComplete && !auditAssessment.ambiguousOperationCount &&
-      (auditAssessment.safeToRecover || (auditAssessment.pendingOperationCount === 1 &&
-        pending?.operationId === ownerSnapshot.pendingRegistrationId && pending.action === 'CREAR_USUARIO_LOCAL' &&
-        pending.officeCode === 'SIN_DEPENDENCIA' && pending.userState === 'USER_ACTIVE' &&
-        pending.membershipState === 'MEMBERSHIP_PRESENT')))
-    const assessment = { ...auditAssessment, ownerState: ownerSnapshot.state, canReconcileRegistration }
-    if (ownerSnapshot.pendingRegistrationId || !assessment.safeToRecover) return response.status(409).json({ error: 'ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW', assessment })
-    releaseAdminGeneralLease = leaseLifecycle.register(recoverAdminGeneralPilotLease(config, process.env, { ...assessment, ownerSnapshot }))
-    const capabilities = await adminGeneralServiceFor(request).capabilities()
+    const reconcileRegistration = request.body?.reconcileRegistration === true
+    let assessment
+    const verify = async () => {
+      const auditAssessment = await service.assessLegacyLeaseRecovery()
+      const pending = auditAssessment.pendingOperations[0]
+      const canReconcileRegistration = Boolean(ownerSnapshot.pendingRegistrationId && config.dispatchPilot.environment === 'dev' &&
+        auditAssessment.auditReadComplete && !auditAssessment.ambiguousOperationCount &&
+        (auditAssessment.safeToRecover || (auditAssessment.pendingOperationCount === 1 &&
+          pending?.operationId === ownerSnapshot.pendingRegistrationId && pending.action === 'CREAR_USUARIO_LOCAL' &&
+          pending.officeCode === 'SIN_DEPENDENCIA' && pending.userState === 'USER_ACTIVE' && pending.membershipState === 'MEMBERSHIP_PRESENT')))
+      assessment = { ...auditAssessment, ownerState: ownerSnapshot.state, canReconcileRegistration }
+      if (reconcileRegistration ? !canReconcileRegistration : ownerSnapshot.pendingRegistrationId || !assessment.safeToRecover) {
+        recoveryRequired(assessment)
+      }
+    }
+    await adminWriterReservation.acquire(authorization, verify)
+    if (reconcileRegistration) {
+      const { release } = await resumeLocalRegistration(config, process.env, service, request.session.alfresco.id)
+      leaseLifecycle.register(release)
+      assessment = await service.assessLegacyLeaseRecovery()
+    } else {
+      leaseLifecycle.register(recoverAdminGeneralPilotLease(config, process.env, { ...assessment, ownerSnapshot }))
+    }
+    lastAdminRecoveryError = null
+    const capabilities = await readyCapabilities()
     return response.json({ recovered: capabilities.pilotLeaseReady === true, assessment, capabilities })
   } catch (error) {
-    const code = error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE'
-    return response.status(error.status || 503).json({ error: code })
+    lastAdminRecoveryError = error.code || 'ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE'
+    return response.status(error.status || 503).json({ error: lastAdminRecoveryError,
+      ...(error.assessment ? { assessment: error.assessment } : {}) })
+  } finally {
+    adminRecoveryInProgress = false
   }
 })
 

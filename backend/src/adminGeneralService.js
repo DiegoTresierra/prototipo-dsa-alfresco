@@ -41,7 +41,7 @@ function mapOffice(entry, parentId) {
 }
 
 export function createAdminGeneralService({ settings, authorization, fetchImpl = globalThis.fetch, writesReady = false,
-  readAssignments, readUnits, readDispatches, beforeWrite, provisioningReady = false }) {
+  readAssignments, readUnits, readDispatches, beforeWrite, provisioningReady = false, writeBlockReason = 'ADMIN_GENERAL_PILOT_NOT_READY' }) {
   const cfg = settings.adminGeneral || {}
   const officesParentId = cfg.officesContainerNodeId
   const auditParentId = cfg.auditContainerNodeId
@@ -56,7 +56,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
   }
 
   async function request(path, { method = 'GET', body, requestAuthorization = authorization } = {}) {
-    if (method !== 'GET') beforeWrite?.()
+    if (method !== 'GET') await beforeWrite?.()
     let response
     try {
       response = await fetchImpl(`${settings.alfrescoTarget}${path}`, {
@@ -140,7 +140,7 @@ export function createAdminGeneralService({ settings, authorization, fetchImpl =
       officeRetire: writableOffice,
       directorAssign: writableOffice && generalUsersGroupReady && directorRegistryReady,
       auditAppend: ready && auditAppendAllowed,
-      writeBlockReason: ready ? null : 'ADMIN_GENERAL_PILOT_NOT_READY',
+      writeBlockReason: ready ? null : writeBlockReason,
     }
   }
 
