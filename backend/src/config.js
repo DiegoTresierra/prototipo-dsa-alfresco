@@ -1,26 +1,15 @@
 import { parseDocumentWriteTrial } from './documentWriteTrial.js'
 import { continuousEmissionProfile, devAcceptanceAcknowledgement, isBoundedWriteProfile, parseDocumentWriteAcceptance } from './documentWriteAcceptance.js'
 import { parseGroupMappings, distributionGroupIds } from './groupMappings.js'
-import dotenv from 'dotenv'
-import fs from 'node:fs'
+import { loadServerEnvironment } from './serverEnvironment.js'
 import path from 'node:path'
+import os from 'node:os'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const backendRoot = path.join(projectRoot, 'backend')
-const environmentPaths = process.env.ISOLATED_BACKEND_RUNTIME === 'true'
-  ? [path.join(backendRoot, '.env.local')]
-  : process.env.ISOLATED_BACKEND_RUNTIME === 'fixture'
-    ? []
-    : [
-        path.join(backendRoot, '.env.local'),
-        path.join(projectRoot, '.env.local'),
-        path.join(backendRoot, '.env'),
-        path.join(projectRoot, '.env'),
-      ]
-for (const environmentPath of environmentPaths) {
-  if (fs.existsSync(environmentPath)) dotenv.config({ path: environmentPath, override: false })
-}
+loadServerEnvironment(backendRoot, projectRoot)
 // Normalizar rutas de bloqueo antes de validar el entorno.
 // Permite rutas relativas portables dentro de backend/.
 
@@ -160,6 +149,10 @@ if (documentWriteTrial && (process.env.DISPATCH_PILOT_ENVIRONMENT !== 'dev' ||
 if (process.env.DOCUMENT_WRITE_PROFILE === 'institutional' && !path.isAbsolute(process.env.DISPATCH_PILOT_LEASE_PATH || '')) {
   throw new Error('DOCUMENT_INSTITUTIONAL_LEASE_PATH_REQUIRED')
 }
+const adminLeaseRoot = path.resolve(os.homedir(), process.env.ADMIN_GENERAL_SHARED_LOCK_ROOT || '.')
+const adminTargetKey = createHash('sha256').update((process.env.ALFRESCO_TARGET || '').replace(/\/+$/, '')).digest('hex').slice(0, 16)
+const adminLeasePath = path.resolve(adminLeaseRoot, process.env.ADMIN_GENERAL_PILOT_LEASE_PATH || `.gd-admin-general-${adminTargetKey}.lock`)
+
 export const config = {
   documentWriteTrial,
   port: Number(process.env.PORT || 3000),
@@ -241,7 +234,9 @@ export const config = {
     expectedTarget: process.env.ADMIN_GENERAL_PILOT_EXPECTED_TARGET || '',
     acknowledgement: process.env.ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT || '',
     noExternalWritersConfirmed: process.env.ADMIN_GENERAL_PILOT_NO_EXTERNAL_WRITERS_CONFIRMED === 'true',
-    leasePath: process.env.ADMIN_GENERAL_PILOT_LEASE_PATH || path.resolve(projectRoot, '..', '.admin-general-pilot.lock'),
+    lockRoot: adminLeaseRoot,
+    leasePath: adminLeasePath,
+    writerKey: process.env.ADMIN_GENERAL_WRITER_KEY || '',
   },
   hierarchyService: {
     username: process.env.ALFRESCO_HIERARCHY_SERVICE_USERNAME || '',

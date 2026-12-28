@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { resumeLocalRegistration, ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT, acquireAdminGeneralPilotLease, adminGeneralPilotConfigurationReady, adminGeneralPilotLeaseIsHeld, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
+import { resumeLocalRegistration, ADMIN_GENERAL_PILOT_ACKNOWLEDGEMENT, acquireAdminGeneralPilotLease, adminGeneralPilotBlockReason, adminGeneralPilotConfigurationReady, adminGeneralPilotLeaseIsHeld, inspectAdminGeneralPilotLeaseOwner, recoverAdminGeneralPilotLease, setAdminGeneralPilotPendingOperation } from './adminGeneralPilot.js'
 
 test('admin pilot is closed unless DEV target, shared lease root, explicit acknowledgement, and exclusivity are configured', () => {
   const root = path.join(os.tmpdir(), 'uac-admin-general-shared')
@@ -17,6 +17,10 @@ test('admin pilot is closed unless DEV target, shared lease root, explicit ackno
   assert.equal(adminGeneralPilotConfigurationReady(settings, { ...env, ADMIN_GENERAL_SHARED_LOCK_ROOT: '' }), false)
   assert.equal(adminGeneralPilotConfigurationReady({ ...settings, adminGeneral: { ...settings.adminGeneral, noExternalWritersConfirmed: false } }, env), false)
   assert.equal(adminGeneralPilotConfigurationReady({ ...settings, alfrescoTarget: 'https://example.test' }, env), false)
+  assert.equal(adminGeneralPilotBlockReason(settings, env), 'ADMIN_GENERAL_LEASE_PATH_UNAVAILABLE')
+  assert.equal(adminGeneralPilotBlockReason(settings, { ...env, WEB_CONCURRENCY: '2' }), 'ADMIN_GENERAL_MULTIPLE_WORKERS')
+  assert.equal(adminGeneralPilotBlockReason({ ...settings, adminGeneral: { ...settings.adminGeneral, writesEnabled: false } }, env),
+    'ADMIN_GENERAL_WRITES_DISABLED')
   assert.equal(fs.existsSync(root), false)
 })
 

@@ -54,13 +54,14 @@ test('office management renders the searchable table, detail tabs and persisted 
     assert.match(detail, /Sin Director asignado/)
     assert.match(detail, /Asignar Director/)
     const withoutDirector = renderToStaticMarkup(createElement(OfficeDetail, { office: { ...office, oficinaActiva: false }, canActivate: true, canDirectorAssign: true }))
-    assert.doesNotMatch(withoutDirector, /Completar aprovisionamiento/)
+    assert.doesNotMatch(withoutDirector, /Habilitar oficina/)
+    assert.match(withoutDirector, /Inactiva · Pendiente de Director/)
     const pending = renderToStaticMarkup(createElement(OfficeDetail, {
       office: { ...office, directorOficina: 'fixture-director', oficinaActiva: false }, canActivate: true,
     }))
-    assert.match(pending, /Completar aprovisionamiento/)
+    assert.match(pending, /Habilitar oficina/)
     assert.match(pending, /Cambiar Director/)
-    assert.doesNotMatch(detail, /Completar aprovisionamiento/)
+    assert.doesNotMatch(detail, /Habilitar oficina/)
     const chart = renderToStaticMarkup(createElement(OfficeStructure, { office: { directorOficina: 'fixture-director', directorDisplayName: 'Directora de prueba' },
       members: [{ id: 'fixture-head', name: 'Jefatura de prueba' }, { id: 'unassigned', name: 'Sin asignación' }], structure: {
         directors: [{ id: 'fixture-director', displayName: 'Directora de prueba' }], units: [{ id: 'unit', name: 'Unidad de prueba', code: 'U-01' }],

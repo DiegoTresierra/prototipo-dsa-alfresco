@@ -33,7 +33,7 @@ npm --prefix backend run dev
 npm --prefix frontend run dev
 ```
 
-Vite publica bajo la base definida en su configuración y redirige /api al backend local. En despliegue se necesita servir el frontend y mantener el BFF Express con sesiones y cookies; un hosting estático por sí solo no ejecuta el backend. La configuración de GitHub Pages existente requiere revisión: sus comandos npm apuntan a la raíz, pero los paquetes están en backend y frontend.
+El arranque local usa el backend en `127.0.0.1:3096` y Vite en `127.0.0.1:5173`. Vite publica bajo la base del proyecto y reenvía las rutas `/api` a ese backend. En despliegue se necesita servir el frontend y mantener el BFF Express con sesiones y cookies; un hosting estático por sí solo no ejecuta el backend. La configuración de GitHub Pages existente requiere revisión: sus comandos npm apuntan a la raíz, pero los paquetes están en backend y frontend.
 
 Nunca colocar credenciales en variables VITE: se incluyen en el cliente. Ningún secreto, UUID operativo, URL interna o evidencia DEV debe copiarse a documentación compartida.
 

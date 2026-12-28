@@ -47,3 +47,25 @@ test('preserved group cannot restore a retired office to the administrative dire
   assert.deepEqual(result.offices, [])
   assert.deepEqual(result.users, [])
 })
+
+test('unverified or conflicting assignments do not hide the office catalogue or appear as verified relations', async () => {
+  const directory = {
+    listDependencyCatalog: async () => [{ id: 'DSA' }, { id: 'DTI' }, { id: 'NEW' }],
+    listCandidates: async () => [],
+    listDependencyMembers: async dep => dep === 'DSA' ? [{ id: 'unverified' }] : [],
+  }
+  const hierarchyReadService = { readDependency: async (dep, options) => {
+    assert.equal(options.allowUnverifiedBindings, true)
+    if (dep === 'dti') throw Object.assign(new Error(), { code: 'HIERARCHY_UNIT_MULTIPLE_ACTIVE_HEADS' })
+    if (dep === 'dsa') return { units: [], recipients: [], assignments: [], unverifiedBindings: 1 }
+    return { units: [], recipients: [{ id: 'assigned', functionalRole: 'especialista' }],
+      assignments: [{ userId: 'assigned', unitId: 'unit-new', unitName: 'Unidad nueva' }] }
+  } }
+  const result = await readAdminGeneralDirectory({ directory, hierarchyReadService })
+  assert.deepEqual(result.offices.map(office => [office.id, office.hierarchyIssue]), [
+    ['DSA', 'HIERARCHY_ASSIGNMENT_MEMBERSHIP_INVALID'], ['DTI', 'HIERARCHY_UNIT_MULTIPLE_ACTIVE_HEADS'], ['NEW', null],
+  ])
+  assert.equal(result.offices[0].unverifiedAssignments, 1)
+  assert.equal(result.users.find(user => user.id === 'unverified').unit, null)
+  assert.equal(result.users.find(user => user.id === 'assigned').unit.id, 'unit-new')
+})

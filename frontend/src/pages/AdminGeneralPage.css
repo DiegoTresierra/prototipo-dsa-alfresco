@@ -359,3 +359,7 @@ dialog.admin-member-removal { padding: 22px; overflow: auto; gap: 12px; }
   .admin-member-picker footer span { width: 100%; }
   .admin-office-members__toolbar { flex-wrap: wrap; gap: 8px; }
 }
+
+.admin-office-activation-action { display: flex; justify-content: flex-end; }
+dialog.admin-office-activation-confirmation { width: min(480px, calc(100vw - 24px)); }
+.admin-office-activation-confirmation footer { flex-wrap: wrap; justify-content: flex-end; }

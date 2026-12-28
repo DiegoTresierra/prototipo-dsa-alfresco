@@ -561,6 +561,21 @@ test('office creation writes only through the injected Alfresco mock and appends
   assert.equal((await activate()).oficinaActiva, true)
   assert.equal(folders.length, 7)
   assert.equal(groupPosts, 1)
+  const readOnly = runtime()
+  readOnly.dispatchPilot.writeProfile = 'local-readonly'
+  readOnly.documentWriteAcceptance = null
+  const readOnlySnapshot = await installOfficeCatalog(readOnly, api)()
+  await withOfficeScope(readOnlySnapshot, async () => {
+    assert.ok(readOnly.officeInboxNodeIds.NEW.porAtender)
+    assert.equal(readOnly.documentWriteAcceptance, null)
+    const groups = ['GROUP_GD_NEW', 'GROUP_GD_DIRECCION']
+    const user = { id: 'fixture-director-second', enabled: true }
+    assert.equal((await resolveAuthenticatedApplicationRole(readOnly, user, groups, api)).roleId, 'director-new')
+    assert.equal((await resolveAuthenticatedApplicationRole(readOnly, user, [...groups, 'GROUP_GD_DSA'], api)).roleId, null)
+    const reader = createAdminGeneralService({ ...options, settings: readOnly, writesReady: false })
+    assert.ok((await reader.officeMembers('NEW')).members.some(member => member.id === user.id))
+    await assert.rejects(reader.provisionOffice('NEW', { operationId: 'read-only' }, actor), /ADMIN_GENERAL_WRITES_NOT_READY/)
+  })
   const restored = runtime()
   const snapshot = installOfficeCatalog(restored, api)
   await withOfficeScope(await snapshot(), async () => {

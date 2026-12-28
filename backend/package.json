@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test src/*.test.js",
-    "dev": "node --watch-path=src src/index.js",
+    "dev": "node scripts/dev.mjs",
     "start": "node src/index.js",
     "start:institutional": "node scripts/start-institutional.mjs",
     "hierarchy:check": "node scripts/check-hierarchy-service.mjs",

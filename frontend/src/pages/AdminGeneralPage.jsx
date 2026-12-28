@@ -26,6 +26,33 @@ const sections = {
 }
 
 /* eslint-disable react/prop-types */
+const adminWriteMessages = {
+  ADMIN_GENERAL_WRITES_DISABLED: 'Las escrituras administrativas están deshabilitadas en el backend.',
+  ADMIN_GENERAL_MULTIPLE_WORKERS: 'El backend está configurado con varios procesos. La administración requiere un único escritor.',
+  ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE: 'El destino, los contenedores o la confirmación de exclusividad no cumplen la configuración requerida.',
+  ADMIN_GENERAL_LEASE_PATH_UNAVAILABLE: 'La carpeta del lease local no existe o el backend no puede acceder a ella.',
+  ADMIN_GENERAL_WRITER_KEY_REQUIRED: 'Falta configurar la clave del equipo escritor.',
+  ADMIN_GENERAL_RESERVATION_REQUIRED: 'Verifica la auditoría en Ajustes para reservar el escritor en Alfresco.',
+  ADMIN_GENERAL_RESERVATION_OTHER_HOST: 'Otro equipo conserva la reserva en Alfresco. Se requiere un traspaso controlado.',
+  ADMIN_GENERAL_RESERVATION_JOURNAL_MISMATCH: 'La reserva remota corresponde a otro archivo de operaciones. Recupera la ruta configurada antes de continuar.',
+  ADMIN_GENERAL_RESERVATION_ACTIVE: 'Otro proceso conserva la reserva del escritor en Alfresco.',
+  ADMIN_GENERAL_RESERVATION_BUSY: 'Hay una verificación o adquisición de reserva en curso. Vuelve a comprobarla.',
+  ADMIN_GENERAL_RESERVATION_FORBIDDEN: 'La sesión no tiene los permisos requeridos sobre la reserva del escritor en Alfresco.',
+  ADMIN_GENERAL_RESERVATION_UNAVAILABLE: 'No se pudo consultar o adquirir la reserva del escritor en Alfresco.',
+  ADMIN_GENERAL_RESERVATION_UNVERIFIABLE: 'No se pudo verificar la identidad del propietario de la reserva.',
+  ADMIN_GENERAL_RESERVATION_LOST: 'La reserva del escritor cambi?. Las escrituras están bloqueadas.',
+  ADMIN_GENERAL_AUDIT_CREATE_FORBIDDEN: 'Alfresco no permite registrar auditoría con esta sesión.',
+  ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW: 'La auditoría contiene operaciones sin cierre verificable. Revisa el detalle antes de recuperar el lease.',
+  LEASE_OWNER_ACTIVE: 'El lease local pertenece a un proceso activo.',
+  LEASE_OWNER_HOST_MISMATCH: 'El lease local pertenece a otro equipo y requiere revisión.',
+  LEASE_OWNER_IDENTITY_UNVERIFIABLE: 'No se pudo verificar el proceso propietario del lease local.',
+  ADMIN_GENERAL_LEGACY_OWNER_UNVERIFIABLE: 'No se pudo leer o verificar el propietario del lease local.',
+}
+
+const writeBlockMessage = code => adminWriteMessages[code] || 'No se pudo verificar la exclusividad del escritor administrativo.'
+const cannotRecoverUntilConfigured = new Set(['ADMIN_GENERAL_WRITES_DISABLED', 'ADMIN_GENERAL_MULTIPLE_WORKERS',
+  'ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE', 'ADMIN_GENERAL_LEASE_PATH_UNAVAILABLE', 'ADMIN_GENERAL_WRITER_KEY_REQUIRED'])
+
 export function AdminGeneralPage({ session, onLogout }) {
   const [activePanel, setActivePanel] = useState('inicio')
   const [collapsed, setCollapsed] = useState(false)
@@ -69,7 +96,10 @@ export function AdminGeneralPage({ session, onLogout }) {
       if (query.trim()) params.set('search', query.trim())
       const response = await apiFetch(`/api/admin/general/directory${params.size ? `?${params}` : ''}`, { credentials: 'include' })
       const body = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error('No se pudo consultar el directorio institucional.')
+      if (!response.ok) {
+        const code = typeof body.error === 'string' && /^[A-Z0-9_]+$/.test(body.error) ? body.error : null
+        throw new Error('No se pudo consultar el directorio institucional.' + (code ? ' ' + code : ''))
+      }
       if (revision !== directoryRevision.current) return
       setDirectory(body)
       setDirectoryAvailable(body?.source === 'alfresco' && Array.isArray(body.users))
@@ -175,12 +205,8 @@ export function AdminGeneralPage({ session, onLogout }) {
       const body = await response.json().catch(() => ({}))
       if (body.assessment) setLeaseRecovery(body.assessment)
       if (!response.ok) {
-        const messages = {
-          ADMIN_GENERAL_LEGACY_RECOVERY_REQUIRES_REVIEW: 'La auditoría contiene operaciones sin cierre verificable. Revisa el detalle antes de recuperar el lease.',
-          ADMIN_GENERAL_PILOT_LEASE_UNAVAILABLE: 'El lease no se pudo adquirir; puede existir otro escritor activo o no ser verificable.',
-          ADMIN_GENERAL_PILOT_CONFIGURATION_UNAVAILABLE: 'La configuración administrativa no cumple los controles de escritura.',
-        }
-        throw new Error(messages[body.error] || 'No se pudo verificar o recuperar el lease administrativo.')
+        setVerification(value => value + 1)
+        throw new Error(writeBlockMessage(body.error))
       }
       setCapabilities({ role: 'admin-general', capabilities: body.capabilities })
       setVerification(value => value + 1)
@@ -195,8 +221,8 @@ export function AdminGeneralPage({ session, onLogout }) {
     let retry
     let initialized = false
     let failures = 0
-    let recoveryAfter = 0
     let previous
+    let automaticAttempted = false
     const verify = async () => {
       if (checking || signal.aborted) return
       checking = true
@@ -212,19 +238,19 @@ export function AdminGeneralPage({ session, onLogout }) {
           throw Object.assign(new Error(message), { denied: [401, 403].includes(response.status) })
         }
         let current = body.capabilities
-        let registrationPending = false
-        if (current.pilotLeaseReady === false && Date.now() >= recoveryAfter && session.csrfToken) {
-          recoveryAfter = Date.now() + 60000
-          // Only the authenticated recovery endpoint may take a missing or stale lease.
+        if (!automaticAttempted && session.csrfToken && !current.pilotLeaseReady && current.auditAppendAllowed &&
+            current.writeBlockReason === 'ADMIN_GENERAL_RESERVATION_REQUIRED') {
+          automaticAttempted = true
           const recovery = await apiFetch('/api/admin/general/pilot/recover-lease', {
-            signal, credentials: 'include', method: 'POST', body: '{}',
+            signal, credentials: 'include', method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-csrf-token': session.csrfToken },
+            body: JSON.stringify({ reconcileRegistration: false }),
           })
           const result = await recovery.json().catch(() => ({}))
           if (signal.aborted) return
-          registrationPending = result.assessment?.canReconcileRegistration === true
-          setLeaseRecovery(result.assessment || null)
-          if (recovery.ok && result.recovered && result.capabilities) current = result.capabilities
+          if (result.assessment) setLeaseRecovery(result.assessment)
+          if (recovery.ok && result.recovered && result.capabilities?.pilotLeaseReady) current = result.capabilities
+          else if (result.error) current = { ...current, writeBlockReason: result.error }
         }
         const fingerprint = JSON.stringify(current)
         const refresh = !initialized || previous !== fingerprint || failures > 0
@@ -232,8 +258,7 @@ export function AdminGeneralPage({ session, onLogout }) {
         failures = 0
         previous = fingerprint
         setCapabilities({ ...body, capabilities: current })
-        setVerificationError(registrationPending ? 'La cuenta ya pertenece al grupo. En Ajustes, selecciona «Verificar y cerrar incorporación pendiente» para completar la auditoría.' :
-          !current.pilotLeaseReady ? 'Escrituras bloqueadas. Revisa la exclusividad y la auditoría en Ajustes.' :
+        setVerificationError(!current.pilotLeaseReady ? writeBlockMessage(current.writeBlockReason) :
           !current.auditAppendAllowed ? 'Alfresco no permite registrar auditoría con esta sesión.' :
             !current.officesRead ? 'El catálogo de oficinas no está disponible. Puedes consultar Usuarios.' :
             !current.generalUsersGroupReady ? 'No se pudo verificar el grupo general de usuarios.' : '')
@@ -374,6 +399,9 @@ export function AdminGeneralPage({ session, onLogout }) {
           {error && <p className="form-message form-message--error" role="alert">{error}</p>}
           {verificationError && <p role="alert" className="form-message form-message--error">{verificationError}{' '}
             <button type="button" className="button-secondary" onClick={() => setVerification(value => value + 1)}>Volver a verificar</button></p>}
+          {directory?.offices?.some(office => office.hierarchyIssue) && <p role="status">
+            Algunas oficinas tienen asignaciones sin verificar. Sus relaciones no se muestran como válidas.
+          </p>}
           {!error && !verificationError && !capabilities && <p className="form-message" role="status">Verificando autorización…</p>}
           {activePanel === 'inicio' && <div className="admin-general-home">
             <p className="admin-general-home__greeting">Hola, {userName}</p>
@@ -420,8 +448,9 @@ export function AdminGeneralPage({ session, onLogout }) {
               <p><span>Exclusividad administrativa</span><strong>{capabilities.capabilities?.pilotLeaseReady ? 'Lease adquirido' : 'Lease no adquirido'}</strong></p>
               <p><span>Lecturas administrativas</span><strong>{['officesRead', 'usersRead', 'auditRead'].filter(key => capabilities.capabilities?.[key]).length} de 3 disponibles</strong></p>
             </div>
-            {!capabilities.capabilities?.pilotLeaseReady && <button className="button-secondary" disabled={recoveringLease}
-              onClick={() => recoverAdminLease()} type="button">{recoveringLease ? 'Revisando auditoría…' : 'Verificar auditoría y recuperar lease'}</button>}
+            {!!capabilities.capabilities?.writeBlockReason && <p>{writeBlockMessage(capabilities.capabilities.writeBlockReason)}</p>}
+            {!capabilities.capabilities?.pilotLeaseReady && !cannotRecoverUntilConfigured.has(capabilities.capabilities?.writeBlockReason) && <button className="button-secondary" disabled={recoveringLease}
+              onClick={() => recoverAdminLease()} type="button">{recoveringLease ? 'Revisando auditoría…' : 'Verificar auditoría y reservar escritor'}</button>}
             {!capabilities.capabilities?.pilotLeaseReady && leaseRecovery?.canReconcileRegistration &&
               <button className="button-primary" disabled={recoveringLease} onClick={() => recoverAdminLease(true)} type="button">
                 Verificar y cerrar incorporación pendiente</button>}
