@@ -72,7 +72,9 @@ export async function listOfficialRecipientDirectory(dependency = '') {
   const response = await apiFetch('/api/documents/recipient-directory' + query, { credentials: 'include' })
   if (!response.ok) throw new Error('No se pudo consultar el directorio institucional de destinatarios.')
   const body = await response.json()
-  if (dependency ? !Array.isArray(body.principals) || !Array.isArray(body.specialists) : !Array.isArray(body.dependencies)) {
+  if (dependency ? !Array.isArray(body.principals) || !Array.isArray(body.specialists) || !Array.isArray(body.units) ||
+      body.units.some(unit => !unit || typeof unit.id !== 'string' || typeof unit.name !== 'string')
+    : !Array.isArray(body.dependencies) || body.dependencies.some(item => !item || typeof item.id !== 'string' || typeof item.name !== 'string')) {
     throw new Error('El directorio institucional devolvio una respuesta incompleta.')
   }
   return body
