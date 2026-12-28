@@ -16,8 +16,9 @@ const actions = new Set([
   'UNIDAD_CREADA', 'UNIDAD_ACTUALIZADA', 'UNIDAD_EDITADA', 'JEFE_ASIGNADO', 'JEFE_DESACTIVADO',
   'ESPECIALISTA_ASIGNADO', 'ESPECIALISTA_REASIGNADO', 'ASIGNACION_DESACTIVADA',
   'OPERACION_INICIADA', 'OPERACION_COMPLETADA', 'OPERACION_PARCIAL', 'RECONCILIACION_REQUERIDA',
+  'INTEGRANTE_DIRECCION_INCORPORADO', 'INTEGRANTE_DIRECCION_RETIRADO',
 ])
-const operationTypes = new Set(['unidad', 'edicion-unidad', 'asignacion-jefe', 'cambio-jefe', 'asignacion-especialista', 'reasignacion-especialista'])
+const operationTypes = new Set(['unidad', 'edicion-unidad', 'asignacion-jefe', 'cambio-jefe', 'asignacion-especialista', 'reasignacion-especialista', 'integrante-direccion'])
 const sensitiveKey = /(password|token|authorization|secret|credential|ticket|cookie)/i
 
 function failure(code, status = 502, extra = {}) {
@@ -104,6 +105,7 @@ function operationType(event) {
   const before = eventData(event.datosAntesEvento)
   const after = eventData(event.datosDespuesEvento)
   const kind = after.kind || before.kind
+  if (kind === 'integrante-direccion' || ['INTEGRANTE_DIRECCION_INCORPORADO', 'INTEGRANTE_DIRECCION_RETIRADO'].includes(event.accionEvento)) return 'integrante-direccion'
   if (kind === 'edicion-unidad' || event.accionEvento === 'UNIDAD_EDITADA') return 'edicion-unidad'
   if (kind === 'cambio-jefe' || event.accionEvento === 'JEFE_DESACTIVADO' ||
       (event.accionEvento === 'JEFE_ASIGNADO' && event.faseEvento === 'CAMBIO_APLICADO')) return 'cambio-jefe'
@@ -138,6 +140,9 @@ function buildPayload(input) {
   const unitId = optionalText(input.unitId, 'HIERARCHY_AUDIT_UNIT_ID_INVALID', 160)
   const assignmentId = optionalText(input.assignmentId, 'HIERARCHY_AUDIT_ASSIGNMENT_ID_INVALID', 160)
   const userId = optionalText(input.userId, 'HIERARCHY_AUDIT_USER_ID_INVALID', 160)
+  if (['INTEGRANTE_DIRECCION_INCORPORADO', 'INTEGRANTE_DIRECCION_RETIRADO'].includes(action) && !userId) {
+    throw failure('HIERARCHY_AUDIT_USER_ID_REQUIRED', 400)
+  }
   const eventId = operationKey(operationId, phase, action, dependency, unitId, assignmentId, userId)
   const occurredAtProvided = input.occurredAt !== undefined
   const values = {

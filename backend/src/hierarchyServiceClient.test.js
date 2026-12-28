@@ -59,6 +59,44 @@ function response(status, body) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
+test('group management uses the institutional authenticated REST client for create, add and remove', async () => {
+  const calls = []
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(url)
+    calls.push({ path: parsed.pathname, method: options.method || 'GET', body: options.body && JSON.parse(options.body) })
+    if (parsed.pathname.endsWith('/authentication/versions/1/tickets')) return response(201, { entry: { id: 'group-ticket' } })
+    if (parsed.pathname.endsWith('/people/-me-')) return response(200, { entry: { id: settings.hierarchyService.username, enabled: true, capabilities: { isAdmin: false } } })
+    if (options.method === 'POST' && parsed.pathname.endsWith('/groups')) return response(201, { entry: { id: 'GROUP_GD_DSA_APOYO_DIRECCION', displayName: 'Apoyo Dirección DSA' } })
+    if (options.method === 'POST' && parsed.pathname.endsWith('/members')) return response(201, { entry: { id: 'fixture-member' } })
+    if (options.method === 'DELETE' && parsed.pathname.endsWith('/members/fixture-member')) return new Response(null, { status: 204 })
+    return response(404, {})
+  }
+  const client = createHierarchyServiceClient(settings, fetchImpl)
+  assert.equal((await client.createGroup({ id: 'GROUP_GD_DSA_APOYO_DIRECCION', displayName: 'Apoyo Dirección DSA' })).id, 'GROUP_GD_DSA_APOYO_DIRECCION')
+  assert.equal((await client.addGroupMember('GROUP_GD_DSA_APOYO_DIRECCION', 'fixture-member')).id, 'fixture-member')
+  assert.deepEqual(await client.removeGroupMember('GROUP_GD_DSA_APOYO_DIRECCION', 'fixture-member'),
+    { groupId: 'GROUP_GD_DSA_APOYO_DIRECCION', memberId: 'fixture-member', removed: true })
+  const groupCalls = calls.filter(call => call.path === '/alfresco/api/-default-/public/alfresco/versions/1/groups' ||
+    call.path.startsWith('/alfresco/api/-default-/public/alfresco/versions/1/groups/'))
+  assert.deepEqual(groupCalls.map(({ method, path, body }) => ({ method, path, body })), [
+    { method: 'POST', path: '/alfresco/api/-default-/public/alfresco/versions/1/groups', body: { id: 'GROUP_GD_DSA_APOYO_DIRECCION', displayName: 'Apoyo Dirección DSA' } },
+    { method: 'POST', path: '/alfresco/api/-default-/public/alfresco/versions/1/groups/GROUP_GD_DSA_APOYO_DIRECCION/members', body: { id: 'fixture-member', memberType: 'PERSON' } },
+    { method: 'DELETE', path: '/alfresco/api/-default-/public/alfresco/versions/1/groups/GROUP_GD_DSA_APOYO_DIRECCION/members/fixture-member', body: undefined },
+  ])
+})
+
+test('group management preserves Alfresco permission and conflict errors', async () => {
+  for (const [status, code] of [[403, 'HIERARCHY_ALFRESCO_HTTP_403'], [409, 'HIERARCHY_ALFRESCO_HTTP_409']]) {
+    const fetchImpl = async (url) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/authentication/versions/1/tickets')) return response(201, { entry: { id: 'group-ticket-' + status } })
+      if (parsed.pathname.endsWith('/people/-me-')) return response(200, { entry: { id: settings.hierarchyService.username, enabled: true, capabilities: { isAdmin: false } } })
+      return response(status, {})
+    }
+    await assert.rejects(createHierarchyServiceClient(settings, fetchImpl).createGroup({ id: 'GROUP_GD_TEST', displayName: 'Test' }), error => error.code === code && error.status === status)
+  }
+})
+
 function createFetch({ identity = { id: settings.hierarchyService.username, enabled: true, capabilities: { isAdmin: false } }, containerName = 'GD_JERARQUIAS' } = {}) {
   const calls = []
   const fetchImpl = async (url, options = {}) => {

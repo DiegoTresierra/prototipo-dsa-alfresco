@@ -88,6 +88,7 @@ export function createHierarchyServiceClient(settings, fetchImpl = globalThis.fe
       throw failure('HIERARCHY_ALFRESCO_NETWORK_ERROR', 502)
     }
     if (!response.ok) throw failure(`HIERARCHY_ALFRESCO_HTTP_${response.status}`, response.status)
+    if (response.status === 204) return null
     try {
       return await response.json()
     } catch {
@@ -185,6 +186,37 @@ export function createHierarchyServiceClient(settings, fetchImpl = globalThis.fe
     const payload = await getWithAuthorizationRetry(`${corePath}/groups/${encodeURIComponent(groupId)}`)
     if (payload?.entry?.id !== groupId) throw failure('HIERARCHY_GROUP_RESPONSE_INVALID', 502)
     return payload.entry
+  }
+
+  async function createGroup({ id, displayName, parentIds = [] } = {}) {
+    if (!groupIdPattern.test(id || '') || typeof displayName !== 'string' || !displayName.trim() ||
+        !Array.isArray(parentIds) || parentIds.some(parent => !groupIdPattern.test(parent))) {
+      throw failure('HIERARCHY_GROUP_INPUT_INVALID', 400)
+    }
+    const payload = await getWithAuthorizationRetry(`${corePath}/groups`, { method: 'POST',
+      body: { id, displayName: displayName.trim(), ...(parentIds.length ? { parentIds } : {}) } })
+    if (payload?.entry?.id !== id) throw failure('HIERARCHY_GROUP_RESPONSE_INVALID', 502)
+    return payload.entry
+  }
+
+  async function addGroupMember(groupId, memberId, memberType = 'PERSON') {
+    if (!groupIdPattern.test(groupId || '') || typeof memberId !== 'string' || !memberId.trim() ||
+        !['PERSON', 'GROUP'].includes(memberType) || memberType === 'GROUP' && !groupIdPattern.test(memberId)) {
+      throw failure('HIERARCHY_GROUP_MEMBER_INPUT_INVALID', 400)
+    }
+    const payload = await getWithAuthorizationRetry(`${corePath}/groups/${encodeURIComponent(groupId)}/members`, {
+      method: 'POST', body: { id: memberId, memberType },
+    })
+    if (payload?.entry?.id !== memberId) throw failure('HIERARCHY_GROUP_MEMBER_RESPONSE_INVALID', 502)
+    return payload.entry
+  }
+
+  async function removeGroupMember(groupId, memberId) {
+    if (!groupIdPattern.test(groupId || '') || typeof memberId !== 'string' || !memberId.trim()) {
+      throw failure('HIERARCHY_GROUP_MEMBER_INPUT_INVALID', 400)
+    }
+    await getWithAuthorizationRetry(`${corePath}/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' })
+    return { groupId, memberId, removed: true }
   }
 
   async function listGroupAuthorities(groupId) {
@@ -446,7 +478,7 @@ export function createHierarchyServiceClient(settings, fetchImpl = globalThis.fe
   }
 
   return {
-    getAuthorization, getPerson, getPersonGroups, getGroupDetails, getGroupMembers, getInstitutionalGroupMembers,
+    getAuthorization, getPerson, getPersonGroups, getGroupDetails, createGroup, getGroupMembers, addGroupMember, removeGroupMember, getInstitutionalGroupMembers,
     listGroupAuthorities, inspectType,
     inspectGroupHierarchy, getNode, listNodeChildren, createChild, updateNode, runReadOnlyDiagnostics,
   }

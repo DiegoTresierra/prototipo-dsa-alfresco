@@ -48,6 +48,7 @@ import { createHierarchyHeadAssignmentService } from './hierarchyHeadAssignmentS
 import { createHierarchySpecialistAssignmentService } from './hierarchySpecialistAssignmentService.js'
 import { createHierarchyHeadChangeService } from './hierarchyHeadChangeService.js'
 import { createHierarchySpecialistReassignmentService } from './hierarchySpecialistReassignmentService.js'
+import { createDirectionMembersService } from './directionMembersService.js'
 import { createResponseTimesService, responseTimesDependency, responseTimesReadAllowed, responseTimesWriteAllowed } from './responseTimesService.js'
 import { createResponseTimesAlfrescoRepository, responseTimesAlfrescoConfigurationReady } from './responseTimesAlfrescoRepository.js'
 import { acquireResponseTimesPilotLease, responseTimesPilotLeaseIsHeld, setResponseTimesPilotPendingOperation } from './responseTimesPilot.js'
@@ -156,6 +157,28 @@ const hierarchyRepository = createHierarchyRepository(config, {
   validateAssignmentCandidate: hierarchyDirectory.validateAssignmentCandidate,
 })
 const hierarchyAuditRepository = createHierarchyAuditRepository(config, { allowWrites: () => hierarchyAnyWritesAvailable && hierarchyPilotLeaseIsHeld(config) })
+const directionMembersService = createDirectionMembersService({
+  settings: config,
+  auditRepository: hierarchyAuditRepository,
+  resolveOffice: async code => officeContext()?.registry?.get(code) || null,
+  listAvailableUsers: async code => {
+    const serviceAuthorization = 'Basic ' + Buffer.from(`${config.hierarchyService.username}:${config.hierarchyService.password}`).toString('base64')
+    const office = officeContext()?.registry?.get(code)
+    if (!office) return []
+    return createAdminGeneralService({ settings: config, authorization: serviceAuthorization })
+      .unassignedOfficeMembers(code, office.directorOficina)
+  },
+  isDirector: async (actorId, office) => Boolean(actorId && office?.directorOficina === actorId && office.oficinaActiva),
+  hasIncompatibleAssignment: async (userId, dependency) => {
+    const { assignments } = await hierarchyRepository.listAssignments({ includeInactive: false })
+    if (assignments.some(item => item.userId === userId)) return true
+    const groups = await hierarchyDirectory.getConfiguredGroupsForPerson(userId, Object.values(config.groupMappings.functions || {}).flat())
+    return Object.values(config.groupMappings.functions || {}).flat().some(group => groups.includes(group))
+  },
+  writesEnabled: () => hierarchyAnyWritesAvailable && hierarchyPilotLeaseIsHeld(config) &&
+    config.hierarchyService.directionMembersWritesEnabled === true,
+})
+app.locals.directionMembersService = directionMembersService
 const hierarchyAuditReadService = createHierarchyAuditReadService(hierarchyAuditRepository)
 const hierarchyUnitCreationService = createHierarchyUnitCreationService({
   repository: hierarchyRepository,
@@ -1399,6 +1422,47 @@ function requireDeliveryLock(request, response, next) {
         ...(error.operationStatus ? { operationStatus: error.operationStatus } : {}),
       })
     }
+  })
+
+  const directionMembersActor = request => request.session.alfresco?.id || ''
+  const directionMembersDependency = request => Object.keys(config.groupMappings.dependencies || {})
+    .find(code => code.toLowerCase() === String(request.session.dependency || '').toLowerCase())
+  const directionMembersError = (response, error, fallback) => response.status(error.status || 503).json({
+    error: error.code || fallback,
+    ...(error.partialCommit ? { operationStatus: 'PARCIAL', operationId: error.operationId } : {}),
+  })
+  app.get('/api/hierarchy/direction-members', requireSession, requireInstitutionalIdentity, async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!requireOfficeHierarchy(request, response)) return
+    const dependency = directionMembersDependency(request)
+    if (!dependency) return response.status(403).json({ error: 'HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE' })
+    try { return response.json({ members: await app.locals.directionMembersService.list(dependency, directionMembersActor(request)) }) }
+    catch (error) { return directionMembersError(response, error, 'DIRECTION_MEMBERS_READ_FAILED') }
+  })
+  app.get('/api/hierarchy/direction-members/available', requireSession, requireInstitutionalIdentity, async (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!requireOfficeHierarchy(request, response)) return
+    const dependency = directionMembersDependency(request)
+    if (!dependency) return response.status(403).json({ error: 'HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE' })
+    try { return response.json({ users: await app.locals.directionMembersService.available(dependency, directionMembersActor(request)) }) }
+    catch (error) { return directionMembersError(response, error, 'DIRECTION_MEMBERS_DIRECTORY_FAILED') }
+  })
+  app.post('/api/hierarchy/direction-members', requireSession, requireCsrf, requireInstitutionalIdentity, serializeInstitutionalWrite, async (request, response) => {
+    if (!requireOfficeHierarchy(request, response)) return
+    if (!request.body || Object.keys(request.body).some(key => !['userId', 'operationId'].includes(key))) return response.status(400).json({ error: 'DIRECTION_MEMBERS_REQUEST_INVALID' })
+    const dependency = directionMembersDependency(request)
+    if (!dependency) return response.status(403).json({ error: 'HIERARCHY_DEPENDENCY_MAPPING_UNAVAILABLE' })
+    try { return response.status(201).json(await app.locals.directionMembersService.add(dependency, request.body.userId, directionMembersActor(request), request.body.operationId)) }
+    catch (error) { return directionMembersError(response, error, 'DIRECTION_MEMBERS_ADD_FAILED') }
+  })
+  app.delete('/api/hierarchy/direction-members/:userId', requireSession, requireCsrf, requireInstitutionalIdentity, serializeInstitutionalWrite, async (request, response) => {
+    if (!requireOfficeHierarchy(request, response)) return
+    const dependency = directionMembersDependency(request)
+    if (!dependency || !/^[A-Za-z0-9._-]{1,160}$/.test(request.params.userId || '')) return response.status(400).json({ error: 'DIRECTION_MEMBERS_REQUEST_INVALID' })
+    const operationId = request.body?.operationId
+    if (Object.keys(request.body || {}).some(key => key !== 'operationId')) return response.status(400).json({ error: 'DIRECTION_MEMBERS_REQUEST_INVALID' })
+    try { return response.json(await app.locals.directionMembersService.remove(dependency, request.params.userId, directionMembersActor(request), operationId)) }
+    catch (error) { return directionMembersError(response, error, 'DIRECTION_MEMBERS_REMOVE_FAILED') }
   })
 
   app.get('/api/hierarchy', requireSession, requireInstitutionalIdentity, async (request, response) => {

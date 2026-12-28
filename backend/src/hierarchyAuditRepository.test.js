@@ -213,3 +213,32 @@ test('audit reads need no laboratory folder and never enable administrative writ
   await assert.rejects(repo.createEvent(event()), /HIERARCHY_AUDIT_CONTAINER_CONFIGURATION_INVALID/)
   assert.ok(fake.calls.every(call => call.method === 'GET' || call.method === 'POST' && call.pathname.endsWith('/tickets')))
 })
+
+test('writes and reads direction member add, removal, partial and reconciliation events with the existing schema', async () => {
+  const fake = fakeAlfresco()
+  const repo = repository(fake)
+  const common = { operationId: 'direction-member-op-1', dependency: 'DSA', actorId: 'director-dsa',
+    userId: 'office-user-7', beforeData: { kind: 'integrante-direccion', member: false },
+    afterData: { kind: 'integrante-direccion', member: true } }
+  const started = await repo.createEvent({ ...common, phase: 'INICIADA', action: 'INTEGRANTE_DIRECCION_INCORPORADO' })
+  const completed = await repo.createEvent({ ...common, phase: 'COMPLETADA', action: 'INTEGRANTE_DIRECCION_INCORPORADO' })
+  const partial = await repo.createEvent({ ...common, phase: 'PARCIAL', action: 'INTEGRANTE_DIRECCION_RETIRADO', errorCode: 'MEMBERSHIP_OUTCOME_UNKNOWN' })
+  const reconciliation = await repo.createEvent({ ...common, phase: 'RECONCILIACION', action: 'INTEGRANTE_DIRECCION_RETIRADO' })
+  assert.equal(started.actorEvento, 'director-dsa')
+  assert.equal(completed.idUsuarioEvento, 'office-user-7')
+  assert.equal(partial.codigoErrorEvento, 'MEMBERSHIP_OUTCOME_UNKNOWN')
+  assert.equal(reconciliation.dependenciaEvento, 'DSA')
+  const result = await repo.listEvents({ dependency: 'DSA', operationId: common.operationId,
+    operationType: 'integrante-direccion', page: 1, pageSize: 10 })
+  assert.equal(result.pagination.totalItems, 4)
+  assert.ok(result.events.every(item => item.operationType === 'integrante-direccion'))
+})
+
+test('direction member audit actions require an affected user and reject unknown actions', async () => {
+  const fake = fakeAlfresco()
+  const repo = repository(fake)
+  await assert.rejects(repo.createEvent(event({ action: 'INTEGRANTE_DIRECCION_INCORPORADO', userId: '' })), /HIERARCHY_AUDIT_USER_ID_REQUIRED/)
+  await assert.rejects(repo.createEvent(event({ action: 'INTEGRANTE_DIRECCION_RETIRADO', userId: null })), /HIERARCHY_AUDIT_USER_ID_REQUIRED/)
+  await assert.rejects(repo.createEvent(event({ action: 'INTEGRANTE_DIRECCION_TRANSFERIDO' })), /HIERARCHY_AUDIT_ACTION_INVALID/)
+  assert.equal(fake.calls.length, 0)
+})
