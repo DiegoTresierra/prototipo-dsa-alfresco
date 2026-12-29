@@ -289,6 +289,9 @@ test('one inbox snapshot scans six folders once, deduplicates UUID and uses comp
   state.calls.length = 0
   const snapshot = await repo.loadInbox(director)
   assert.equal(snapshot.dispatches.length, 1)
+  assert.equal(snapshot.dispatches[0].history.length, 1)
+  assert.equal(snapshot.dispatches[0].history[0].action, 'DISPATCH_CREATED')
+  assert.equal(snapshot.dispatches[0].history[0].actorUserId, director.alfresco.id)
   assert.equal(snapshot.sentDispatches.length, 1)
   assert.equal(snapshot.actorNodes.size, 1)
   const children = state.calls.filter((call) => call.pathname.endsWith('/children'))

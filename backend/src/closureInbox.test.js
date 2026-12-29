@@ -32,7 +32,7 @@ function fixture() {
     for (const f of memberships) folders.get(f).push(id)
     return e
   }
-  const state = { deny: null, failPage: false, uncertain: false, closed: false }
+  const state = { deny: null, failPage: false, uncertain: false, closed: false, mutateOnce: false, closureAuditEvents: [] }
   async function fetch(url, options) {
     const u = new URL(url); assert.equal(u.hostname, 'closure-inbox.invalid'); assert.equal(options.method, 'GET')
     assert.equal(options.headers.Authorization, session.authorization); calls.push(u.pathname)
@@ -41,6 +41,7 @@ function fixture() {
     if (state.deny === id) return Response.json({}, { status: 403 })
     if (!child) return Response.json({ entry: nodes.get(id) })
     const skip = Number(u.searchParams.get('skipCount')), all = folders.get(id) || []
+    if (state.mutateOnce && skip === 1) { state.mutateOnce = false; add('arrived-during-pagination') }
     if (state.failPage && skip > 0) throw new Error('simulated timeout')
     const entries = all.slice(skip, skip + 1).map(id => ({ entry: { id, association: { assocType: 'cm:contains', isPrimary: false } } }))
     return Response.json({ list: { entries, pagination: { skipCount: skip, count: entries.length, totalItems: all.length, hasMoreItems: skip + entries.length < all.length } } })
@@ -52,7 +53,7 @@ function fixture() {
     return { evaluation: evaluateClosure({ envelope, scope: { type: 'dependency', dependency: person.dependency.toLowerCase() },
       evidence: { originalRead: true, institutionalScope: true, projections: true }, evaluatedAt: '2026-11-23T16:00:00Z' }),
     sourcePropertiesHash: evidenceHash(state.staleSnapshot ? { changed: true } : nodes.get(id).properties),
-    writesEnabled: false, canClose: false, closed: state.closed,
+    writesEnabled: false, canClose: false, closed: state.closed, closureAuditEvents: state.closureAuditEvents,
     ...(state.closed ? { closedAt: '2026-11-23T16:00:00Z', closedBy: 'direction-fixture', closureProcessId: 'closure-fixture',
       closureReceipt: { schemaVersion: 2, executionMode: 'ALFRESCO', documentId: id, dependency: person.dependency.toLowerCase(),
         at: '2026-11-23T16:00:00Z', actorUserId: 'direction-fixture', processId: 'closure-fixture', operationId: 'operation-fixture' } } : {}) }
@@ -93,10 +94,36 @@ test('shared UUID has an independent DSA and DTI intervention key and obligation
   const dti = (await f.read()).documents[0].closure
   assert.equal(dti.key, 'shared:dti'); assert.equal(dti.compliance, 'BLOCKED')
 })
+test('document trace comes from the original assignment envelope and includes authorized related dependencies', async () => {
+  const f = fixture(); f.add('shared-trace')
+  const node = f.nodes.get('shared-trace')
+  const envelope = JSON.parse(node.properties['gd:asignaciones'])
+  const dispatch = envelope.dispatches[0]
+  dispatch.senderDependency = 'dti'
+  dispatch.recipients.forEach(assignment => { assignment.dependency = 'dti'; assignment.senderDependency = 'dti' })
+  envelope.history[0].actorUserId = dispatch.senderUserId
+  node.properties['gd:asignaciones'] = JSON.stringify(envelope)
+  const result = await f.read()
+  const event = result.documents[0].closure.documentTimeline[0]
+  assert.equal(event.action, 'DISPATCH_CREATED')
+  assert.equal(event.dependency, 'dti')
+  assert.equal(event.at, dispatch.createdAt)
+  assert.deepEqual(event.recipients.map(person => person.dependency), ['dti', 'dti'])
+})
 test('closed intervention is distinguishable and never re-enabled', async () => {
   const f = fixture(); f.add('closed'); f.state.closed = true
   const r = await f.read(); assert.equal(r.documents[0].closure.closed, true); assert.equal(r.documents[0].closure.canClose, false)
   assert.equal(r.documents[0].closure.category, 'CERRADAS')
+  assert.equal(r.documents[0].closure.documentTimeline.at(-1).action, 'CLOSE_INTERVENTION')
+})
+test('verified closure request and outcome records are included in the document trace', async () => {
+  const f = fixture(); f.add('closure-audit')
+  f.state.closureAuditEvents = [
+    { id: 'op:request', action: 'CLOSURE_REQUESTED', actorUserId: 'director', dependency: 'dsa', at: '2026-11-23T15:00:00.000Z', observation: 'Solicitud registrada' },
+    { id: 'op:result', action: 'CLOSURE_APPROVED', actorUserId: 'director', dependency: 'dsa', at: '2026-11-23T16:00:00.000Z', observation: '' },
+  ]
+  const result = await f.read()
+  assert.deepEqual(result.documents[0].closure.documentTimeline.map(event => event.action).slice(-2), ['CLOSURE_REQUESTED', 'CLOSURE_APPROVED'])
 })
 test('evaluation timeout becomes explicit indeterminate row, not success or empty inbox', async () => {
   const f = fixture(); f.add('uncertain'); f.state.uncertain = true
@@ -119,6 +146,13 @@ test('attended obligations, simulation, response existence and pending operation
 test('later page timeout rejects the entire discovery instead of a partial empty result', async () => {
   const f = fixture(); f.add('first'); f.add('second'); f.state.failPage = true
   await assert.rejects(f.read(), /CLOSURE_INBOX_UNAVAILABLE/)
+})
+test('folder changes between offset pages restart enumeration and return every page', async () => {
+  const f = fixture(); f.add('first'); f.add('second'); f.state.mutateOnce = true
+  const result = await f.read()
+  assert.deepEqual(new Set(result.documents.map(item => item.id)), new Set(['first', 'second', 'arrived-during-pagination']))
+  assert.equal(result.complete, true)
+  assert.ok(f.calls.filter(path => path.endsWith('/children')).length > 3)
 })
 test('denied node produces a partial warning without displaying its metadata', async () => {
   const f = fixture(); f.add('denied'); f.state.deny = 'denied'

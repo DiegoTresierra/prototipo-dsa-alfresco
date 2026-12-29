@@ -92,6 +92,8 @@ test('DTI official emitter reads DSA attention from the repository in a separate
   const after = await emissions()
   const visible = after.dispatchRecords[0]
   assert.equal(visible.documentId, originalId)
+  assert.equal(visible.history.length, 2)
+  assert.equal(visible.history.some(event => event.action === 'ASSIGNMENT_ATTENDED' && event.actorUserId === 'staff'), true)
   assert.equal(visible.recipients.find(a => a.id === chosen.id).status, 'ATENDIDO')
   assert.equal(visible.recipients.find(a => a.id === chosen.id).attendedByUserId, 'staff')
   assert.ok(visible.recipients.find(a => a.id === chosen.id).attendedAt)

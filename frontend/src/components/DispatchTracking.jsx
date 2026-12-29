@@ -5,9 +5,11 @@ import { DeliveryDeadlineCells } from './DeliveryDeadlineCells'
 import { DirectorWorkload } from './DirectorWorkload'
 import { PanelPage } from './PanelPage'
 import { Icon } from './Icon'
-import { formatDocumentDate } from '../utils/documentFormat'
+import { formatDocumentDate, formatDocumentTimestamp } from '../utils/documentFormat'
 import { dispatchTrackingRows } from '../utils/dispatchTracking'
 import { responsibleColor } from '../utils/responsibleColors'
+import { getClosureEvaluation } from '../api/alfresco'
+import { trackingClosure } from '../utils/trackingClosure'
 
 function AssignmentTable({ rows, openDocument, showAssignmentMetadata = false, openDetails }) {
   const now = useDeadlineClock()
@@ -47,6 +49,7 @@ export function DispatchAssignmentDetails({ rows }) {
 
 export function DispatchTracking({ title, description, documents, dispatchRecords, error, loading }) {
   const [selectedDocument, setSelectedDocument] = useState(null)
+  const [detailState, setDetailState] = useState({ loading: false, closure: null, error: '' })
   const [selectedId, setSelectedId] = useState('')
   const [tab, setTab] = useState('document')
   const tabId = useId()
@@ -66,6 +69,56 @@ export function DispatchTracking({ title, description, documents, dispatchRecord
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
   }, [selectedDocument])
+  useEffect(() => {
+    if (!selectedDocument) return undefined
+    let active = true
+    const documentId = selectedDocument.documentId
+    setDetailState({ documentId, loading: true, closure: null, error: false })
+    getClosureEvaluation(documentId).then(closure => {
+      if (active) setDetailState({ documentId, loading: false, closure, error: false })
+    }).catch(error => {
+      if (!active) return
+      console.warn('[Seguimiento] No se pudo consultar el cierre', error.message)
+      setDetailState({ documentId, loading: false, closure: null, error: true })
+    })
+    return () => { active = false }
+  }, [selectedDocument])
+  const document = documents.find(item => item.id === selectedDocument?.documentId)
+  const documentRecords = dispatchRecords.filter(record => record.persistence === 'alfresco' && record.documentId === selectedDocument?.documentId)
+  const historyById = new Map()
+  for (const record of documentRecords) for (const event of record.history || []) {
+    const previous = historyById.get(event.id)
+    if (!previous || event.dispatchId === record.id) historyById.set(event.id, { ...event, record })
+  }
+  const timeline = [...historyById.values()]
+  if (document?.emissionDate) timeline.push({ id: `emission:${document.id}`, action: 'DOCUMENT_EMITTED', at: document.emissionDate,
+    actorUserId: document.documentIdentity?.officialIssuer?.userId || document.createdByUserId || '', record: { senderDependency: document.emittedOrigin?.dependency || '' } })
+  timeline.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0))
+  const detail = detailState.documentId === selectedDocument?.documentId ? detailState : { loading: true }
+  const persistedTimeline = detail.closure?.documentTimeline || []
+  const timelineById = new Map(timeline.map(event => [event.id, event]))
+  for (const event of persistedTimeline) timelineById.set(event.id, { ...event, record: { senderDependency: event.dependency, recipients: event.recipients || [], instruction: event.observation || '' } })
+  const allAssignments = documentRecords.flatMap(record => record.recipients || [])
+  const currentResponsibles = [...new Map(allAssignments.filter(item => ['ASIGNADO', 'DESPACHADO'].includes(item.status)).map(item => [item.userId, item])).values()]
+  const currentResponsibleIds = new Set(currentResponsibles.map(item => item.userId))
+  const previousResponsibles = [...new Map(allAssignments.filter(item => ['ATENDIDO', 'ANULADO'].includes(item.status) && !currentResponsibleIds.has(item.userId))
+    .map(item => [item.userId, item])).values()]
+  const currentDependencies = [...new Set(currentResponsibles.map(item => item.dependency).filter(Boolean))]
+  const { closed, inProcess, closures, finalClosure } = trackingClosure(document || { id: selectedDocument?.documentId }, allAssignments, detail.closure)
+  const displayedTimeline = [...timelineById.values()].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0))
+  if (finalClosure) {
+    const index = displayedTimeline.findIndex(event => event.action === 'CLOSE_INTERVENTION' &&
+      event.at === finalClosure.at && event.record.senderDependency?.toLowerCase() === finalClosure.dependency.toLowerCase())
+    const existing = index < 0 ? null : displayedTimeline.splice(index, 1)[0]
+    displayedTimeline.push({ ...existing, id: existing?.id || 'document-closed', action: 'DOCUMENT_CLOSED',
+      at: finalClosure.at, actorUserId: finalClosure.actorUserId || existing?.actorUserId,
+      record: existing?.record || { senderDependency: finalClosure.dependency } })
+  }
+  const documentState = closed ? 'Documento cerrado' : inProcess ? 'Documento en proceso' : 'Estado pendiente de verificación'
+  const originDependency = document?.emittedOrigin?.dependency || document?.documentIdentity?.originalDependency || ''
+  const recipientDependency = document?.recipientDependencyId || ''
+  const currentDependencyLabel = currentDependencies.length ? currentDependencies.map(value => value.toUpperCase()).join(', ') : 'No verificada'
+  const timelineAction = event => ({ DOCUMENT_EMITTED: 'Documento emitido', DISPATCH_CREATED: 'Documento derivado o asignado', ASSIGNMENT_ATTENDED: 'Encargo atendido', RESPONSE_LINKED: 'Respuesta vinculada', DOCUMENT_RESPONSE_LINKED: 'Documento de respuesta vinculado', CLOSURE_REQUESTED: 'Cierre solicitado', CLOSURE_APPROVED: 'Cierre aprobado', CLOSURE_ABORTED: 'Solicitud de cierre no aprobada', CLOSE_INTERVENTION: 'Cierre formal registrado', DOCUMENT_CLOSED: 'Documento cerrado' }[event.action] || event.action)
   return <PanelPage title={title} description={description}>
     <div className="tracking-tabs" role="tablist" aria-label="Vistas de seguimiento" onKeyDown={navigateTabs}>
       {tabs.map(([id, label]) => <button key={id} type="button" role="tab" id={tabId + id}
@@ -87,10 +140,27 @@ export function DispatchTracking({ title, description, documents, dispatchRecord
     </div>
     {selectedDocument && <div className="tracking-modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedDocument(null) }}>
       <section aria-labelledby="tracking-modal-title" aria-modal="true" className="tracking-modal" role="dialog">
-        <header className="tracking-modal__header"><div><h2 id="tracking-modal-title">Detalle del documento</h2><p>{selectedDocument.documentName}</p></div>
+        <header className="tracking-modal__header"><div><h2 id="tracking-modal-title">Seguimiento del documento</h2><p>{document?.documentNumber || document?.subject || document?.attachmentName || selectedDocument.documentName}</p></div>
           <button aria-label="Cerrar" className="tracking-modal__close" onClick={() => setSelectedDocument(null)} type="button"><Icon name="close" size={18} /></button>
         </header>
-        <div className="tracking-modal__body" />
+        <div className="tracking-modal__body">
+          <div className={`tracking-status ${closed ? 'is-closed' : inProcess ? 'is-open' : 'is-pending'}`}>{documentState}</div>
+          <dl className="tracking-document-facts"><div><dt>Asunto</dt><dd>{document?.subject || 'No registrado'}</dd></div><div><dt>Dependencia emisora</dt><dd>{originDependency || 'No verificada'}</dd></div><div><dt>Dependencia destinataria</dt><dd>{recipientDependency || document?.recipientName || 'No registrada'}</dd></div><div><dt>Dependencia actual</dt><dd>{currentDependencyLabel}</dd></div><div><dt>Estado documental</dt><dd>{documentState}</dd></div><div><dt>Responsables actuales</dt><dd>{currentResponsibles.length ? currentResponsibles.map(person => `${person.displayName || person.userId}${person.unit?.name ? ` · ${person.unit.name}` : ''}`).join('; ') : 'No hay responsables activos verificados'}</dd></div><div><dt>Responsables anteriores</dt><dd>{previousResponsibles.length ? previousResponsibles.map(person => `${person.displayName || person.userId}${person.dependency ? ` · ${person.dependency.toUpperCase()}` : ''}`).join('; ') : 'No hay responsables anteriores registrados'}</dd></div></dl>
+          {closed && <p className="tracking-closure-fact">Cierre definitivo acreditado{closures.length ? ` · ${closures.map(item => `${item.dependency.toUpperCase()} ${formatDocumentTimestamp(item.at)}`).join('; ')}` : ''}</p>}
+          <h3>Recorrido documental</h3>
+          {detail.loading && !closed && <p role="status">Consultando el estado de cierre…</p>}
+          {detail.error && <p className="form-message" role="status">{closed
+            ? 'El cierre est? acreditado. No se pudo actualizar su registro en esta consulta.'
+            : 'No se pudo actualizar la verificaci?n del cierre. Vuelve a abrir el detalle para reintentar.'}</p>}
+          {!detail.loading && detail.closure?.uncertain && !closed && <p className="form-message" role="status">El registro de cierre requiere verificación adicional.</p>}
+          {!detail.loading && !displayedTimeline.length && <p role="status">No hay eventos de recorrido disponibles para este documento.</p>}
+          {displayedTimeline.length > 0 && <ol className="tracking-timeline">{displayedTimeline.map(event => {
+            const assignments = event.recipients?.length ? event.recipients : (event.record.recipients || []).filter(assignment => event.assignmentIds?.includes(assignment.id))
+            const target = assignments.map(assignment => `${assignment.displayName || assignment.userId}${assignment.dependency ? ` · ${assignment.dependency.toUpperCase()}` : ''}`).join('; ')
+            const closureEvent = event.action.startsWith('CLOSURE_') || ['CLOSE_INTERVENTION', 'DOCUMENT_CLOSED'].includes(event.action)
+            return <li key={event.id}><strong>{timelineAction(event)}</strong><p>Usuario: {event.actorDisplayName || event.actorUserId || 'No registrado'}</p><p>{closureEvent ? 'Dependencia' : 'Dependencia de origen'}: {event.record.senderDependency?.toUpperCase() || 'No registrada'}</p>{target && <p>Destinatario: {target}</p>}{event.relatedDocumentId && <p>Documento relacionado: {event.relatedDocumentId}</p>}<time>{formatDocumentTimestamp(event.at)}</time>{event.instruction && <p>Observación: {event.instruction}</p>}</li>
+          })}</ol>}
+        </div>
         <footer><button className="button-secondary" onClick={() => setSelectedDocument(null)} type="button">Cerrar</button></footer>
       </section>
     </div>}

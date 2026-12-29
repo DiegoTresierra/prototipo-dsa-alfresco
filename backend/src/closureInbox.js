@@ -13,6 +13,32 @@ export function closureCategory(result) {
       result.evaluation.knowledgeSummary?.exclusivelyKnowledge === false) return 'APTAS'
   return 'PENDIENTES'
 }
+export function documentTimeline(envelope, closure) {
+  const assignments = new Map(envelope.dispatches.flatMap(dispatch => dispatch.recipients.map(assignment => [assignment.id, { ...assignment, dispatch }])))
+  const dispatches = new Map(envelope.dispatches.map(dispatch => [dispatch.id, dispatch]))
+  const responses = new Map((envelope.responses || []).map(response => [response.documentId, response]))
+  const events = envelope.history.map(event => {
+    const dispatch = dispatches.get(event.dispatchId)
+    const response = responses.get(event.responseDocumentId)
+    const recipients = (event.assignmentIds || []).map(id => assignments.get(id)).filter(Boolean).map(assignment => ({
+      userId: assignment.userId, displayName: assignment.displayName || '', dependency: assignment.dependency,
+    }))
+    const actorAssignment = (event.assignmentIds || []).map(id => assignments.get(id)).find(assignment => assignment?.userId === event.actorUserId)
+    return { id: event.id, action: event.action, actorUserId: event.actorUserId, actorDisplayName: actorAssignment?.displayName || '', dependency: dispatch?.senderDependency || response?.emitterDependency || '',
+      recipients, at: event.at, observation: dispatch?.instruction || '', ...(event.responseDocumentId ? { relatedDocumentId: event.responseDocumentId } : {}) }
+  })
+  for (const process of envelope.closureProcesses || []) {
+    if (process.executionMode !== 'ALFRESCO' || process.state !== 'CERRADA') continue
+    const event = process.events?.[0]
+    if (event) events.push({ id: event.id, action: 'CLOSE_INTERVENTION', actorUserId: event.actorUserId,
+      dependency: process.dependency, recipients: [], at: event.at, observation: process.reason || '' })
+  }
+  for (const event of closure.closureAuditEvents || []) events.push(event)
+  const receipt = closure.closureReceipt
+  if (closure.closed === true && receipt && !events.some(event => event.action === 'CLOSE_INTERVENTION' && event.dependency === receipt.dependency && event.at === closure.closedAt)) events.push({ id: `closure:${receipt.operationId}`, action: 'CLOSE_INTERVENTION',
+    actorUserId: closure.closedBy, dependency: receipt.dependency, recipients: [], at: closure.closedAt, observation: '' })
+  return events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+}
 // Direct actor-ACL-filtered enumeration, never an indexed search or an Emitidos alias.
 // evaluate is the SAME protected service used by the existing single-document GET.
 export async function listClosureInbox(settings, session, evaluate, fetchImpl = globalThis.fetch) {
@@ -31,21 +57,40 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
   }
   const memberships = new Map()
   for (const folder of new Set(Object.values(folders).filter(v => typeof v === 'string' && v))) {
-    let skip = 0, total
-    for (;;) {
-      const list = (await get(`/nodes/${encodeURIComponent(folder)}/children?where=%28assocType%3D%27cm%3Acontains%27%29&include=association&maxItems=100&skipCount=${skip}`)).list
-      const p = list?.pagination
-      if (!Array.isArray(list?.entries) || list.entries.length > 100 || p?.skipCount !== skip || p.count !== list.entries.length ||
-          !Number.isSafeInteger(p.totalItems) || p.totalItems < 0 || typeof p.hasMoreItems !== 'boolean' || total !== undefined && total !== p.totalItems) fail('CLOSURE_INBOX_INVALID_PAGINATION')
-      total = p.totalItems
-      for (const { entry } of list.entries) {
-        if (!entry?.id || typeof entry.id !== 'string' || entry.association?.assocType !== 'cm:contains') fail('CLOSURE_INBOX_INVALID_RESPONSE')
-        if (!memberships.has(entry.id)) memberships.set(entry.id, new Set())
-        memberships.get(entry.id).add(folder)
+    // Alfresco's collection is not a snapshot. A concurrent filing can change
+    // totalItems between offset pages and make a valid inbox look malformed.
+    // Retry the full enumeration in that case; never return a partial page set.
+    let folderIds
+    for (let attempt = 0; attempt < 3 && !folderIds; attempt++) {
+      let skip = 0, total, restart = false
+      const ids = []
+      while (!restart) {
+        const list = (await get(`/nodes/${encodeURIComponent(folder)}/children?where=%28assocType%3D%27cm%3Acontains%27%29&include=association&maxItems=100&skipCount=${skip}`)).list
+        const p = list?.pagination
+        if (!Array.isArray(list?.entries) || list.entries.length > 100 || p?.skipCount !== skip || p.count !== list.entries.length ||
+            !Number.isSafeInteger(p.totalItems) || p.totalItems < 0 || typeof p.hasMoreItems !== 'boolean') fail('CLOSURE_INBOX_INVALID_PAGINATION')
+        if (total !== undefined && total !== p.totalItems) { restart = true; break }
+        total = p.totalItems
+        for (const { entry } of list.entries) {
+          if (!entry?.id || typeof entry.id !== 'string' || entry.association?.assocType !== 'cm:contains') fail('CLOSURE_INBOX_INVALID_RESPONSE')
+          ids.push(entry.id)
+        }
+        skip += list.entries.length
+        if (skip > total || p.hasMoreItems !== (skip < total) || !list.entries.length && p.hasMoreItems) {
+          restart = true
+          break
+        }
+        if (!p.hasMoreItems) {
+          if (skip !== total) restart = true
+          else folderIds = ids
+          break
+        }
       }
-      skip += list.entries.length
-      if (skip > total || p.hasMoreItems !== (skip < total) || !list.entries.length && p.hasMoreItems) fail('CLOSURE_INBOX_INVALID_PAGINATION')
-      if (!p.hasMoreItems) break
+    }
+    if (!folderIds) fail('CLOSURE_INBOX_INVALID_PAGINATION', 503)
+    for (const id of new Set(folderIds)) {
+      if (!memberships.has(id)) memberships.set(id, new Set())
+      memberships.get(id).add(folder)
     }
   }
   const documents = [], documentErrors = []
@@ -55,9 +100,9 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
     catch (e) { documentErrors.push({ documentId: id, error: e.message }); continue }
     if (node?.id !== id) fail('CLOSURE_INBOX_INVALID_RESPONSE')
     if (node.isFile !== true || node.nodeType !== 'cm:content' || node.content?.mimeType !== 'application/pdf') continue
-    let result
+    let result, envelope
     try {
-      const envelope = parseAssignments(node.properties?.['gd:asignaciones'], id)
+      envelope = parseAssignments(node.properties?.['gd:asignaciones'], id)
       const own = envelope.dispatches.some(d => d.recipients.some(a => a.dependency === dependency)) ||
         envelope.reviewProcesses?.some(p => p.dependency === dependency) || envelope.closureProcesses?.some(p => p.dependency === dependency) ||
         envelope.closureEvidence?.classifications?.some(c => c.dependency === dependency)
@@ -74,10 +119,12 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
         closed: false, canClose: false, writesEnabled: false, evaluationFailed: true }
     }
     const value = result.evaluation
+    const trace = envelope ? documentTimeline(envelope, result) : []
     // Expose the evaluated summary without the raw envelope or other actors' intent payloads.
     const properties = { ...node.properties }
     delete properties['gd:asignaciones']
     documents.push({ ...node, properties, closure: { ...result, category: closureCategory(result), key: `${id}:${dependency}`, dependency,
+      documentTimeline: trace,
       responsibleUserIds: (() => { try { return [...new Set(parseAssignments(node.properties?.['gd:asignaciones'], id).dispatches
         .flatMap(d => d.recipients).filter(a => a.dependency === dependency).map(a => a.userId))] } catch { return [] } })(),
       // This metadata snapshot is for display only; actions must obtain a fresh evaluation.

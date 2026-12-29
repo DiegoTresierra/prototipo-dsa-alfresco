@@ -6,7 +6,7 @@ import { createAlfrescoOrdinaryClosureEngine } from './ordinaryClosureEngine.js'
 import { closureFolders, createClosurePlacement } from './closurePlacement.js'
 import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
 import { independentClosureRepository } from './independentClosureRepository.js'
-import { listClosureInbox } from './closureInbox.js'
+import { documentTimeline, listClosureInbox } from './closureInbox.js'
 import { evidenceHash } from './closureEvidenceContract.js'
 import { continuousEmissionProfile } from './documentWriteAcceptance.js'
 export function installClosureRoutes(app, settings, { repository, requireSession, requireCsrf, fetchImpl = (...args) => globalThis.fetch(...args) }) {
@@ -17,7 +17,7 @@ export function installClosureRoutes(app, settings, { repository, requireSession
   const placement = createClosurePlacement(settings, fetchImpl)
   const engine = createAlfrescoOrdinaryClosureEngine(settings, { store, fetchImpl, institutionalProvider: provider, placement, beforePrepare: (id, envelope, dependency) => assertObligationWriteAllowed(settings, id, envelope, dependency, fetchImpl) })
   const error = (response, e) => response.status(e.status || 503).json({ error: /^[A-Z_]+$/.test(e.message) ? e.message : 'CLOSURE_UNAVAILABLE', uncertain: e.message === 'CLOSURE_RESULT_UNCERTAIN' })
-  async function evaluate(documentId, session) {
+  async function evaluate(documentId, session, includeTimeline = false) {
       const scope = { type: 'dependency', dependency: String(session.dependency).toLowerCase() }
       const evaluation = await preflight({ documentId, scope }, session)
       const sessionStore = store.forSession(session)
@@ -43,6 +43,14 @@ export function installClosureRoutes(app, settings, { repository, requireSession
       })
       const uncertain = Boolean(store.hasUncertain(evaluation.documentId) || independent?.state === 'UNCERTAIN' || placementUnverified)
       const verifiedClosure = closed && !uncertain && !pending.some(o => o.dependency === scope.dependency)
+      const closureAuditEvents = independent?.prepared ? [
+        { id: `${independent.prepared.operationId}:request`, action: 'CLOSURE_REQUESTED', actorUserId: independent.prepared.actorUserId,
+          dependency: independent.prepared.dependency, at: independent.prepared.at, observation: independent.prepared.reason },
+        ...(independent.outcome ? [{ id: `${independent.prepared.operationId}:result`,
+          action: independent.outcome.state === 'COMMITTED' ? 'CLOSURE_APPROVED' : 'CLOSURE_ABORTED', actorUserId: independent.prepared.actorUserId,
+          dependency: independent.prepared.dependency, at: independent.outcome.at,
+          observation: independent.outcome.state === 'ABORTED' ? independent.outcome.evidence : '' }] : []),
+      ] : []
       const closureOperationState = verifiedClosure ? 'COMMITTED' : uncertain ? 'UNCERTAIN' : pending.length ? 'PREPARED' : independent?.state || 'NO_RECORD_OBSERVED'
       const eligible = enabled && closureOperationState === 'NO_RECORD_OBSERVED' && evaluation.preliminaryCompliance === 'MET' && !evaluation.blockingReasons.length && !evaluation.knowledgeSummary.exclusivelyKnowledge
       let placementBlockReason = null
@@ -50,14 +58,28 @@ export function installClosureRoutes(app, settings, { repository, requireSession
         try { await placement.prepare(documentId, scope.dependency, current.envelope, session) }
         catch (error) { placementBlockReason = /^CLOSURE_[A-Z_]+$/.test(error.message) ? error.message : 'CLOSURE_PLACEMENT_UNAVAILABLE' }
       }
-      return { evaluation, closureOperationState, placementBlockReason, sourcePropertiesHash: evidenceHash(current.node.properties || {}),
+      const result = { evaluation, closureOperationState, placementBlockReason, sourcePropertiesHash: evidenceHash(current.node.properties || {}),
         writesEnabled: enabled, writeBlockReason, uncertain, closed: Boolean(verifiedClosure), closedAt: verifiedClosure ? closed.at : null,
         closedBy: verifiedClosure ? closed.authority.userId : null, closureProcessId: verifiedClosure ? closed.id : null,
         closureReceipt: verifiedClosure ? { schemaVersion: 2, executionMode: 'ALFRESCO', processId: closed.id, documentId: closed.documentId,
           dependency: closed.dependency, actorUserId: closed.authority.userId, at: closed.at, operationId: closed.events[0].operationId } : null,
-        canClose: eligible && !placementBlockReason,
+        canClose: eligible && !placementBlockReason, closureAuditEvents,
         resolutionReason: independent?.state === 'ABORTED' ? independent.outcome.evidence : null,
         pendingOperation: own ? { requestKey: own.requestKey, reason: own.reason, expectedEnvelopeRevision: own.expectedEnvelopeRevision } : null }
+      if (!includeTimeline) return result
+      const { envelope } = current
+      const assignments = envelope.dispatches.flatMap(dispatch => dispatch.recipients)
+      return { ...result, documentTimeline: documentTimeline(envelope, result),
+        trackingScope: {
+          dependencies: [...new Set([
+            ...assignments.filter(a => a.status !== 'ANULADO').map(a => a.dependency),
+            ...(envelope.closureEvidence?.classifications || []).map(item => item.dependency),
+            ...(envelope.reviewProcesses || []).map(item => item.dependency),
+            ...(envelope.closureProcesses || []).filter(item => item.executionMode === 'ALFRESCO').map(item => item.dependency),
+            ...(verifiedClosure ? [scope.dependency] : []),
+          ])],
+          activeDependencies: [...new Set(assignments.filter(a => ['ASIGNADO', 'DESPACHADO'].includes(a.status)).map(a => a.dependency))],
+        } }
   }
   app.get('/api/documents/closure', requireSession, async (request, response) => {
     response.set('Cache-Control', 'no-store')
@@ -65,7 +87,7 @@ export function installClosureRoutes(app, settings, { repository, requireSession
       if (request.session.functionalRole !== 'direccion' || repository.kind !== 'alfresco') throw Object.assign(new Error('CLOSURE_DIRECTION_REQUIRED'), { status: 403 })
       if (!Object.keys(request.query).length) return response.json(await listClosureInbox(settings, request.session, evaluate, fetchImpl))
       if (Object.keys(request.query).join(',') !== 'documentId') throw Object.assign(new Error('CLOSURE_INVALID_REQUEST'), { status: 400 })
-      return response.json(await evaluate(request.query.documentId, request.session))
+      return response.json(await evaluate(request.query.documentId, request.session, true))
     } catch (e) { return error(response, e) }
   })
   app.post(['/api/documents/closure', '/api/documents/closure/reconcile'], requireSession, requireCsrf, async (request, response) => {

@@ -757,7 +757,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         if (includeReceivedAssignmentState && [receiptFolder, office.cerrados].some(folder => folder && institutionalMemberships.get(id)?.has(folder))) {
           receiptEnvelopes.set(id, value.envelope)
         }
-        return value.envelope.dispatches
+        return value.envelope.dispatches.map(record => ({ ...record, history: value.envelope.history }))
       } catch (error) {
         if (error.message === 'DISPATCH_NODE_READ_DENIED' || error.upstreamStatus === 404) {
           const verified = verifiedReceipts.get(id)
@@ -771,7 +771,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
                   if (receipt.folderId === receiptFolder) actorReceipts.add(id)
                   receiptEnvelopes.set(id, receipt.envelope)
                 }
-                return receipt.envelope.dispatches
+                return receipt.envelope.dispatches.map(record => ({ ...record, history: receipt.envelope.history }))
               }
             } catch {
               discoveryCoverage.discoveryFailures++

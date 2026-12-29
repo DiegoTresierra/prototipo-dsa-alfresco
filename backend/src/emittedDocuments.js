@@ -84,7 +84,7 @@ export async function listInstitutionalEmitted(settings, session, fetchImpl = gl
               const filed = new Set(envelope.closureOperations?.filter(operation => operation.phase === 'COMMITTED' && operation.placement)
                 .map(operation => operation.processId))
               const closedInterventions = (envelope.closureProcesses || []).filter(process => process.executionMode === 'ALFRESCO' && filed.has(process.id))
-                .map(process => ({ dependency: process.dependency, at: process.at }))
+                .map(process => ({ dependency: process.dependency, at: process.at, actorUserId: process.authority.userId }))
               if (closedInterventions.length) document.closedInterventions = closedInterventions
             }
             const actor = session.alfresco.id
@@ -94,7 +94,7 @@ export async function listInstitutionalEmitted(settings, session, fetchImpl = gl
             for (const record of envelope.dispatches) {
               const ownScope = record.senderDependency === dependency.toLowerCase() &&
                 (session.functionalRole === 'direccion' || record.senderUserId === actor)
-              if (ownScope || attributableEmission) dispatchRecords.push({ ...record, persistence: 'alfresco' })
+              if (ownScope || attributableEmission) dispatchRecords.push({ ...record, history: envelope.history, persistence: 'alfresco' })
             }
           } catch {
             assignmentErrors.push({ documentId: node.id, error: 'EMITTED_ASSIGNMENTS_UNVERIFIABLE' })
