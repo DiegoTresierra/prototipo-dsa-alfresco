@@ -232,6 +232,7 @@ test('HTTP evaluation, explicit confirmation and reconciliation require session,
   assert.equal(x.state.puts, 0)
   assert.deepEqual(x.state.associationCalls, [])
   const { scope, ...body } = x.input
+  body.finalResponse = { message: 'Respuesta final', documentIds: [], messages: [] }
   assert.equal((await fetch(base, { method: 'POST', headers: { ...headers, 'x-csrf-token': 'bad' }, body: JSON.stringify(body) })).status, 403)
   x.f.settings.documentClosure.writesEnabled = false
   assert.equal((await fetch(base, { method: 'POST', headers, body: JSON.stringify(body) })).status, 503)
@@ -243,6 +244,9 @@ test('HTTP evaluation, explicit confirmation and reconciliation require session,
   delete x.f.settings.documentWriteTrial
   x.f.settings.documentClosure.writesEnabled = true
   assert.equal((await fetch(base, { method: 'POST', headers, body: JSON.stringify({ ...body, scope: { type: 'dependency', dependency: 'dti' } }) })).status, 400)
+  const { finalResponse, ...incomplete } = body
+  assert.equal((await fetch(base, { method: 'POST', headers, body: JSON.stringify(incomplete) })).status, 422)
+  assert.equal(x.state.puts, 0)
   x.state.associationFault = 'DELETE'
   assert.equal((await fetch(base, { method: 'POST', headers, body: JSON.stringify(body) })).status, 502)
   const prepared = await (await fetch(base + `?documentId=${originalId}`, { headers })).json()

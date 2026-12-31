@@ -5,7 +5,7 @@ import { ResponseComposer } from './ResponseComposer'
 import { ResponseProposals } from './ResponseProposals'
 
 /* eslint-disable react/prop-types */
-export function RelatedResponses({ documentId, canIssue = false, canLink = false, csrfToken, onChanged, onEmit, showOriginals = false }) {
+export function RelatedResponses({ documentId, canIssue = false, canLink = false, csrfToken, onChanged, onEmit, showOriginals = false, showProposals = true }) {
   const [result, setResult] = useState(null)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -16,10 +16,10 @@ export function RelatedResponses({ documentId, canIssue = false, canLink = false
     try { setResult(await getLinkedResponses(documentId)) } catch (error) { setMessage(error.message) } finally { setBusy(false) }
   }
   return <section className="dispatch-summary">
-    <ResponseProposals key={documentId} documentId={documentId} csrfToken={csrfToken} />
+    {showProposals && <ResponseProposals key={documentId} documentId={documentId} csrfToken={csrfToken} />}
     {(canIssue || canLink) && <ResponseComposer documentId={documentId} csrfToken={csrfToken} canLink={canLink} onEmit={canIssue ? onEmit : undefined} onLinked={(result) => { onChanged?.(result); load() }} />}
     <button type="button" className="button-secondary" disabled={busy} onClick={load}>Consultar respuestas relacionadas</button>
-    {showOriginals && <button type="button" disabled={busy} onClick={async () => {
+    {showOriginals && <button type="button" className="button-secondary" disabled={busy} onClick={async () => {
       setBusy(true); setMessage('')
       try { setOriginals(await getResponseOriginals(documentId)) } catch (e) { setMessage(e.message) } finally { setBusy(false) }
     }}>Consultar originales respondidos</button>}
@@ -29,6 +29,11 @@ export function RelatedResponses({ documentId, canIssue = false, canLink = false
     </div>}
     {message && <p role="alert">{message}</p>}
     {result && <div><p>{result.summary.attended} obligaciones atendidas · {result.summary.pending} pendientes. El cierre formal es independiente.</p>
+      {result.finalResponses?.map(r => <section key={r.dependency}>
+        <h4>Respuesta final de {r.dependency.toUpperCase()}</h4>
+        {r.message && <p>{r.message}</p>}
+        {r.messages.map((message, index) => <p key={index}>{message}</p>)}
+      </section>)}
       {!result.responses.length && <p>No hay respuestas vinculadas.</p>}
       {result.responses.map((response) => <div key={response.documentId}><p>Respuesta {response.documentId} · Emisor institucional {response.emitterDependency?.toUpperCase()} · Usuario {response.emittedByUserId}</p>{response.available ? <button type="button" className="button-secondary" onClick={() => setPreview(response.node)}>Ver respuesta</button> : <p role="alert">Respuesta no disponible con los permisos actuales o relación no verificable.</p>}</div>)}
     </div>}

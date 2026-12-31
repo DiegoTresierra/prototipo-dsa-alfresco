@@ -8,6 +8,7 @@ import { identityResponse } from './testFixtures/institutionalIdentity.js'
 
 test('legacy creation cannot bypass official emission; recovery only associates an authorized original without ACL changes', async (t) => {
   Object.assign(process.env, {
+    ALFRESCO_DOCUMENT_ROOT_NODE_ID: '', ALFRESCO_OFFICES_PARENT_ID: '',
     DISPATCH_PERSISTENCE: 'alfresco', DISPATCH_ALFRESCO_WRITES_ENABLED: 'false', OFFICIAL_EMISSION_WRITES_ENABLED: 'false',
     DIRECTOR_DELIVERY_RETRY_WRITES_ENABLED: 'true',
     DOCUMENT_WRITE_PROFILE: 'institutional',
@@ -27,7 +28,6 @@ test('legacy creation cannot bypass official emission; recovery only associates 
   })
   const { server } = await import('./index.js')
   const { config } = await import('./config.js')
-  config.adminGeneral = { ...config.adminGeneral, officesContainerNodeId: '' }
   const { createSession } = await import('./sessionStore.js')
   if (!server.listening) await once(server, 'listening')
   const realFetch = globalThis.fetch
@@ -73,7 +73,8 @@ test('legacy creation cannot bypass official emission; recovery only associates 
   const base = 'http://127.0.0.1:' + server.address().port
   const options = () => ({ method: 'POST', headers: { ...(source === 'DTI' ? dti : dsa), 'X-UAC-Recipient-Dependency': destination, 'X-UAC-Receipt-Category': 'por-atender' }, body: JSON.stringify({ nodeId: 'pdf-node' }) })
   const retry = () => realFetch(base + '/api/documents/retry-director-delivery', options())
-  assert.equal((await realFetch(base + '/api/documents/send-to-director', options())).status, 403)
+  const blocked = await realFetch(base + '/api/documents/send-to-director', options())
+  assert.equal(blocked.status, 403, await blocked.text())
   assert.equal(calls.length, 0, 'no new PDF or service write when official emission is disabled')
   config.directorDeliveryRetryWritesEnabled = false
   const disabled = await retry()

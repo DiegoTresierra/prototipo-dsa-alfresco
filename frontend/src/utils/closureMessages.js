@@ -1,5 +1,6 @@
 export function closureReasonMessage(code) {
   const messages = {
+    RESPONSE_APPROVAL_PENDING: 'Falta aprobar una respuesta de un encargo.',
     CLOSURE_REGISTER_CONFIGURATION_REQUIRED: 'Falta configurar el registro de cierre independiente.',
     CLOSURE_FOLDERS_NOT_CONFIGURED: 'Falta acreditar las carpetas de recepción y Cerrados de esta dependencia.',
     CLOSURE_SECONDARY_RECEIPT_REQUIRED: 'La recepción debe estar acreditada como asociación secundaria.',

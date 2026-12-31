@@ -3,6 +3,12 @@
 Guía principal del evaluador, evidencias, motor simulado y adaptador Alfresco. La política
 funcional es preliminar; la aprobación institucional está pendiente.
 
+## Flujo vigente de revisión
+
+El cierre nuevo por API exige una respuesta final explícita de Dirección. Puede incluir un mensaje propio o un documento propio vinculado y una selección de mensajes aprobados y documentos vigentes. La selección forma parte de la intención de cierre y su conciliación. Los cierres históricos siguen siendo legibles. Una propuesta activa de un encargo exigible bloquea el cierre hasta su aprobación. La atención directa sin encargos requiere recepción verificada en Por atender, sin clasificación de conocimiento ni conflicto con otras clasificaciones. Se mantienen las comprobaciones de autoridad, ubicación y revisión documental.
+
+Véase [Atención y respuestas](ATTENTION_FLOW.md). Las secciones de diseño preliminar que siguen describen también etapas previas del piloto.
+
 ## Estado operativo
 
 La bandeja «Aprobar cierres» usa `GET /api/documents/closure` sin parámetros para descubrir intervenciones por dependencia. Enumera por GET las bandejas institucionales configuradas, incluidas asociaciones secundarias `cm:contains`, pagina y deduplica UUID/ámbito. Cada fila reutiliza la evaluación protegida existente. Muestra cumplimiento, pendientes, responsables, cierres ya registrados y errores indeterminados; un PDF en Emitidos sin intervención no se convierte automáticamente en candidato. Una lectura denegada genera advertencia parcial y no publica los metadatos del nodo. Un fallo de paginación rechaza la consulta; no representa bandeja vacía.

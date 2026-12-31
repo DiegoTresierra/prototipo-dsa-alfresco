@@ -86,7 +86,11 @@ export function evaluateClosure({ envelope, scope, evidence = {}, evaluatedAt })
     reasons.add('KNOWLEDGE_CLASSIFICATION_UNVERIFIED'); missing.add('knowledgeClassification'); policies.add('KNOWLEDGE_ONLY_POLICY_PENDING')
   }
   if (!summary.total && !(knowledgeClassified && knowledgeSummary.exclusivelyKnowledge)) {
-    reasons.add('NO_CLASSIFIED_OBLIGATIONS'); policies.add('NO_ASSIGNMENTS_POLICY_PENDING')
+    if (scope.type === 'dependency' && evidence.directAttention === true && !knowledgeClassified && !evidence.knowledgeOnly) {
+      fulfilled.push('DIRECTOR_PERSONAL_ATTENTION')
+    } else {
+      reasons.add('NO_CLASSIFIED_OBLIGATIONS'); policies.add('NO_ASSIGNMENTS_POLICY_PENDING')
+    }
   }
   for (const key of ['originalRead', 'institutionalScope', 'projections']) {
     if (evidence[key] === true) verified.push(key)
@@ -95,8 +99,8 @@ export function evaluateClosure({ envelope, scope, evidence = {}, evaluatedAt })
   const processes = (envelope.reviewProcesses || []).filter(p => scope.type === 'document' || p.dependency === scope.dependency)
   for (const p of processes) {
     if (evidence.proposals?.[p.id] !== true) { missing.add('proposalEvidence'); reasons.add('PROPOSAL_EVIDENCE_INCOMPLETE') }
-    // Valid attendance is sufficient for ordinary closure; no universal PDF requirement.
-    // Proposal integrity still matters, but its state never completes an assignment.
+    if (p.assignmentId && assignments.some(a => a.id === p.assignmentId && a.status !== 'ANULADO') &&
+        !['APROBADA', 'EMITIDA'].includes(p.state)) reasons.add('RESPONSE_APPROVAL_PENDING')
   }
   const responses = [...(envelope.responses || []).filter(r => scope.type === 'document' || r.emitterDependency === scope.dependency),
     ...assignments.flatMap(a => a.responses || [])]
@@ -107,7 +111,7 @@ export function evaluateClosure({ envelope, scope, evidence = {}, evaluatedAt })
   if ((envelope.reviewOperations || []).some(o => (scope.type === 'document' || o.dependency === scope.dependency) && o.phase !== 'COMMITTED')) reasons.add('RECONCILIATION_REQUIRED')
   if (summary.exigible > 0 && !summary.pending && !summary.unverifiedCancelled) fulfilled.push('ALL_EXIGIBLE_ASSIGNMENTS_ATTENDED')
   if (summary.total > 0 && summary.validCancelled === summary.total) fulfilled.push('ALL_ASSIGNMENTS_VALIDLY_CANCELLED')
-  const blocked = evidenceIssues.some(issue => issue.blocked === true) || ['OBLIGATIONS_PENDING', 'CANCELLATION_AUTHORITY_REJECTED', 'PROJECTION_MISMATCH', 'ORIGIN_ASSIGNMENT_INCONSISTENT',
+  const blocked = evidenceIssues.some(issue => issue.blocked === true) || ['RESPONSE_APPROVAL_PENDING', 'OBLIGATIONS_PENDING', 'CANCELLATION_AUTHORITY_REJECTED', 'PROJECTION_MISMATCH', 'ORIGIN_ASSIGNMENT_INCONSISTENT',
     'RECONCILIATION_REQUIRED', 'KNOWLEDGE_CONFIRMATIONS_PENDING', 'KNOWLEDGE_CONFIRMATION_INCONSISTENT', 'KNOWLEDGE_CLASSIFICATION_CONFLICT', 'INTEGRAL_CLOSURE_DISABLED'].some(c => reasons.has(c))
   return { schemaVersion: 1, documentId: envelope.documentId, scope, envelopeRevision: envelope.revision, summary, knowledgeSummary,
     policy: closurePolicy,

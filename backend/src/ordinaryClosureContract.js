@@ -1,3 +1,4 @@
+import { validFinalResponse } from './finalResponse.js'
 import { officeKey } from './officeScope.js'
 import { evidenceHash } from './closureEvidenceContract.js'
 const fail = () => { throw Object.assign(new Error('CLOSURE_INVALID_PROCESS_CONTRACT'), { status: 422 }) }
@@ -8,7 +9,7 @@ const time = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) && Numb
 const mode = v => v.schemaVersion === 1 && v.executionMode === 'SIMULATED' || v.schemaVersion === 2 && v.executionMode === 'ALFRESCO'
 export const closureOperationId = (documentId, actorUserId, requestKey) => evidenceHash(['CLOSE_INTERVENTION', documentId, actorUserId, requestKey])
 export const closureProcessId = (documentId, dependency) => evidenceHash(['DEPENDENCY_CLOSURE', documentId, dependency])
-export const closureIntentHash = o => evidenceHash([o.documentId, o.dependency, o.actorUserId, o.requestKey, o.reason, o.expectedEnvelopeRevision])
+export const closureIntentHash = o => evidenceHash([o.documentId, o.dependency, o.actorUserId, o.requestKey, o.reason, o.expectedEnvelopeRevision, ...(o.finalResponse ? [o.finalResponse] : [])])
 export function closureSourceHash(envelope) {
   const { revision, closureProcesses, closureOperations, ...source } = envelope
   return evidenceHash(source)
@@ -26,7 +27,8 @@ export function validateOrdinaryClosures(envelope) {
   const ops = new Map(), deps = new Set()
   const assignments = new Map(envelope.dispatches.flatMap(d => d.recipients).map(a => [a.id, a]))
   for (const o of envelope.closureOperations) {
-    if (!exact(o, ['schemaVersion', 'executionMode', 'id', 'processId', 'documentId', 'dependency', 'actorUserId', 'requestKey', 'reason', 'expectedEnvelopeRevision', 'phase', 'at', 'payloadHash', 'sourceHash', 'evaluationHash', ...(o?.placement === undefined ? [] : ['placement'])]) ||
+    if (!exact(o, ['schemaVersion', 'executionMode', 'id', 'processId', 'documentId', 'dependency', 'actorUserId', 'requestKey', 'reason', 'expectedEnvelopeRevision', 'phase', 'at', 'payloadHash', 'sourceHash', 'evaluationHash', ...(o?.finalResponse === undefined ? [] : ['finalResponse']), ...(o?.placement === undefined ? [] : ['placement'])]) ||
+        (o.finalResponse !== undefined && !validFinalResponse(o.finalResponse)) ||
         (o.placement !== undefined && (o.executionMode !== 'ALFRESCO' || !validPlacement(o.placement))) ||
         !mode(o) || ![o.documentId, o.actorUserId, o.requestKey].every(text) || o.documentId !== envelope.documentId ||
         !officeKey(o.dependency) || typeof o.reason !== 'string' || !o.reason.trim() || o.reason.length > 2000 ||

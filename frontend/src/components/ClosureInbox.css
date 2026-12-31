@@ -1,0 +1,38 @@
+.closure-toolbar, .closure-sections, .closure-sections button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.closure-toolbar { justify-content: space-between; margin: 20px 0 16px; gap: 16px; }
+.closure-toolbar input, .closure-sections button {
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  padding: 10px 14px;
+  background: var(--color-background, white);
+  color: inherit;
+  font: inherit;
+}
+.closure-toolbar input { width: min(100%, 300px); }
+.closure-sections button { cursor: pointer; font-weight: 600; }
+.closure-sections button:hover { border-color: #346599; }
+.closure-sections button[aria-pressed=true] { background: #243f63; color: white; border-color: #243f63; }
+.closure-sections span { border-radius: 16px; background: #e6eef8; color: #243f63; padding: 1px 8px; font-size: .86em; }
+.closure-inbox td small { display: block; margin-top: 5px; color: #58697b; }
+.closure-inbox td:first-child { min-width: 210px; max-width: 420px; overflow-wrap: anywhere; }
+.closure-status { display: inline-block; font-size: .9em; font-weight: 600; border-radius: 6px; padding: 6px 10px; background: #edf3fb; color: #21466c; }
+.closure-empty { padding: 42px 14px; text-align: center; border: 1px dashed var(--color-border); border-radius: 10px; }
+.assignment-dialog__work .dispatch-summary, .assignment-dialog__work section[aria-label="Propuestas de respuesta"] {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-background, white);
+}
+.assignment-dialog__work .dispatch-summary p { margin: 6px 0; line-height: 1.45; }
+.assignment-dialog__work .dispatch-summary button { white-space: normal; }
+.assignment-dialog__work button:not([disabled]) { cursor: pointer; }
+.assignment-dialog__work .form-field select { width: 100%; min-width: 0; }
+.assignment-dialog__work .dispatch-summary > div { min-width: 0; }
+.assignment-dialog__work .dispatch-summary label { margin-block: 6px; }

@@ -24,11 +24,14 @@ async function proposalInput(request, requestBody, submit = false) {
   if (submit) {
     if (found.some(key => !['documentId', 'assignmentId', 'description', 'file'].includes(key)) ||
         !validId(input.documentId) || !validId(input.assignmentId) || typeof input.description !== 'string' ||
-        !input.description.trim() || input.description.length > 4000 ||
+        (!input.description.trim() && !input.file) || input.description.length > 4000 ||
         (input.file !== undefined && (!(input.file instanceof Blob) || input.file.type !== 'application/pdf' || !input.file.size || input.file.size > maxUpload))) fail('PROPOSAL_INVALID_INPUT')
     const description = input.description.trim()
     return { documentId: input.documentId, assignmentId: input.assignmentId, description, title: 'Respuesta del encargo',
       expectedRevision: 0, file: input.file ? Buffer.from(await input.file.arrayBuffer()) : textProposalPdf(description) }
+  }
+  if (input.action === 'REVISE' && !input.file && typeof input.description === 'string' && input.description.trim() && input.description.length <= 4000) {
+    input.file = new Blob([textProposalPdf(input.description.trim())], { type: 'application/pdf' })
   }
   if (typeof input.expectedRevision !== 'string' || !/^\d{1,10}$/.test(input.expectedRevision) ||
       !(input.file instanceof Blob) || input.file.type !== 'application/pdf' || input.file.size > maxUpload ||

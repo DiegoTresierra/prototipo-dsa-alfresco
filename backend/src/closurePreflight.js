@@ -87,12 +87,17 @@ export function createClosurePreflight(settings, { fetchImpl = (...args) => glob
         responsesVerified &&= found
       } catch { responsesVerified = false }
     }
+    const directAttention = scope.type === 'dependency' && identity.functionalRole === 'direccion' &&
+      identity.dependency.toLowerCase() === scope.dependency && !knowledgeOnly && Boolean(folders.porAtender) &&
+      !envelope.closureEvidence?.classifications?.length &&
+      !envelope.dispatches.some(d => d.recipients.some(a => a.dependency === scope.dependency)) &&
+      (receipt ? receipt.folderId === folders.porAtender : await belongsToFolder(documentId, [folders.porAtender], session.authorization, get))
     const evaluatedAt = clock().toISOString()
     const closureEvidence = await readClosureEvidence({ envelope, scope, session, settings, get, fetchImpl, institutionalProvider, checkedAt: evaluatedAt })
     const finalNode = (await get(originalPath, { query: '?include=properties', authorization: receipt?.authorization })).entry
     if (finalNode?.id !== documentId || JSON.stringify(finalNode.properties) !== JSON.stringify(node.properties)) fail('CLOSURE_SNAPSHOT_CHANGED', 409)
     // A verified reference never attests sufficiency or an official emission receipt.
     return evaluateClosure({ envelope, scope, evaluatedAt, evidence: {
-      originalRead: true, institutionalScope: true, projections: consistent, proposals, responsesVerified, knowledgeOnly, ...closureEvidence } })
+      originalRead: true, institutionalScope: true, projections: consistent, proposals, responsesVerified, knowledgeOnly, directAttention, ...closureEvidence } })
   }
 }

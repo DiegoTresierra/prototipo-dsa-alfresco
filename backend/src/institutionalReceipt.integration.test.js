@@ -226,9 +226,13 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI'], ['TST', ena
       assert.deepEqual(f.children.get(settings.officeInboxNodeIds[destination].emitidos), [responseId])
     }
     const replyLink = { documentId, responseDocumentId: responseId, requestKey: 'link-reply' }
-    await repository.linkResponse(replyLink, receiver)
-    await repository.linkResponse(replyLink, receiver)
-    assert.equal((await repository.relatedResponses(documentId, receiver)).responses[0].available, true)
+    if (third) {
+      await assert.rejects(repository.linkResponse(replyLink, receiver), /RESPONSE_NOT_AVAILABLE/)
+    } else {
+      await repository.linkResponse(replyLink, receiver)
+      await repository.linkResponse(replyLink, receiver)
+      assert.equal((await repository.relatedResponses(documentId, receiver)).responses[0].available, true)
+    }
     const attendance = { documentId, assignmentId: delegated.recipients[0].id, requestKey: 'attend', responseDocumentId: null }
     await assert.rejects(repository.attendAssignment(attendance, stranger), { status: 403 })
     assert.deepEqual((await reopened.loadInbox(specialist)).dispatches.map(record => record.id), [delegated.id])
@@ -252,7 +256,7 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI'], ['TST', ena
     const closedOriginal = await readOriginal()
     assert.equal(closedOriginal.id, documentId)
     assert.equal(closedOriginal.parentId, parentId)
-    assert.deepEqual(closedOriginal.closedInterventions, [{ dependency: scope, at: process.at }])
+    assert.deepEqual(closedOriginal.closedInterventions, [{ dependency: scope, at: process.at, actorUserId: receiver.alfresco.id }])
     const closedEnvelope = JSON.parse(f.nodes.get(documentId).properties['gd:asignaciones'])
     for (const key of ['dispatches', 'history', 'responses']) assert.deepEqual(closedEnvelope[key], envelope[key])
     assert.deepEqual(f.nodes.get(documentId).permissions, permissions)

@@ -1,7 +1,7 @@
 import { fixture } from './proposals.js'
 import { createResponseReviewDecisions } from '../responseReviewDecisions.js'
 
-export async function setup(role = 'especialista', { seedProposal = true } = {}) {
+export async function setup(role = 'especialista', { seedProposal = true, direct = false } = {}) {
   const f = fixture()
   f.actor.functionalRole = role; f.session.functionalRole = role
   f.settings.groupMappings.dependencies.DTI = 'GROUP_DTI'
@@ -20,6 +20,13 @@ export async function setup(role = 'especialista', { seedProposal = true } = {})
   const dispatches = [{ ...common, id: 'dispatch', requestKey: 'dispatch-key', priority: 'Normal', status: 'ASIGNADO', recipients }]
   const history = [{ id: 'dispatch-created', action: 'DISPATCH_CREATED', actorUserId: 'direction', at, dispatchId: 'dispatch', assignmentIds: recipients.map((r) => r.id) },
     { id: 'attended', action: 'ASSIGNMENT_ATTENDED', actorUserId: 'other', at, dispatchId: 'dispatch', assignmentIds: ['other-assignment'], requestKey: 'attended-key' }]
+  if (role === 'especialista' && !direct) {
+    const parent = { ...common, id: 'head-assignment', dispatchId: 'parent', userId: 'head', functionalRole: 'jefe-unidad', dependency: 'dsa', status: 'ASIGNADO' }
+    dispatches.push({ ...dispatches[0], id: 'parent', requestKey: 'parent-key', recipients: [parent] })
+    history.unshift({ id: 'parent-created', action: 'DISPATCH_CREATED', actorUserId: 'direction', at, dispatchId: 'parent', assignmentIds: [parent.id] })
+    for (const item of [dispatches[0], ...recipients]) Object.assign(item, { senderUserId: 'head', senderRole: 'jefe-unidad', originAssignmentId: parent.id })
+    history[1].actorUserId = 'head'
+  }
   f.state.original.properties['gd:asignaciones'] = JSON.stringify({ ...f.envelope(), dispatches, history })
   f.input.assignmentId = 'author-assignment'
   const proposal = seedProposal ? await f.adapter().execute(f.input, f.session) : null

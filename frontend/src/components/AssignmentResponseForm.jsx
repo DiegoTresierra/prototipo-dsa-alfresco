@@ -1,3 +1,5 @@
+import { emitOfficialDocument, getNodeContent, linkAssignmentResponse, listDocumentTypes, listResponseCandidates } from '../api/alfresco'
+import { getDocumentCycleYear } from '../utils/documentCycle'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { apiFetch } from '../api/client'
 import { Icon } from './Icon'
@@ -40,13 +42,19 @@ function withLocalTimeout(run) {
 }
 
 /* eslint-disable react/prop-types */
-export function AssignmentResponseForm({ actorId, documentId, assignment, csrfToken }) {
+export function AssignmentResponseForm({ actorId, documentId, assignment, csrfToken, canLink }) {
   const id = useId()
   const chooser = useRef(null)
   const working = useRef(false)
   const edited = useRef(false)
   const statusCheck = useRef(0)
   const [text, setText] = useState('')
+  const [documentMode, setDocumentMode] = useState(false)
+  const [existingId, setExistingId] = useState('')
+  const [candidates, setCandidates] = useState([])
+  const [types, setTypes] = useState([])
+  const [documentType, setDocumentType] = useState('')
+  const [title, setTitle] = useState('')
   const [file, setFile] = useState(null)
   const [validating, setValidating] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -55,7 +63,7 @@ export function AssignmentResponseForm({ actorId, documentId, assignment, csrfTo
   const [busy, setBusy] = useState(false)
   const [receipt, setReceipt] = useState(null)
   const [error, setError] = useState('')
-  const toHead = assignment.functionalRole === 'especialista'
+  const toHead = assignment.senderRole ? assignment.senderRole === 'jefe-unidad' : assignment.functionalRole === 'especialista'
   const destination = toHead ? 'Jefatura' : 'Dirección'
   const reviewerRole = toHead ? 'jefe-unidad' : 'direccion'
   const assignmentId = assignment.id
@@ -70,7 +78,7 @@ export function AssignmentResponseForm({ actorId, documentId, assignment, csrfTo
       if (!r.ok) throw new Error('Read unavailable')
       const verified = responseStatus(await r.json(), reviewerRole)
       if (check !== statusCheck.current) return null
-      if (verified.outcome === 'AVAILABLE' || verified.receipt) {
+      if (verified.outcome === 'AVAILABLE' && !saved?.official || verified.receipt) {
         if (saved) await withLocalTimeout(() => releaseAssignmentResponse(actorId, saved)).catch(() => {})
         if (check !== statusCheck.current) return null
         setAttempt(null)
@@ -80,7 +88,7 @@ export function AssignmentResponseForm({ actorId, documentId, assignment, csrfTo
         setError('')
         if (notify) window.dispatchEvent(new Event('uac:alfresco-document-created'))
       }
-      setStatus(verified)
+      setStatus(saved?.official && verified.outcome === 'AVAILABLE' ? { ...verified, outcome: 'PENDING' } : verified)
       return verified
     } catch {
       if (check === statusCheck.current) setStatus(unavailable)
@@ -101,7 +109,33 @@ export function AssignmentResponseForm({ actorId, documentId, assignment, csrfTo
     return () => { active = false; invalidateStatus() }
   }, [actorId, documentId, assignmentId, verifyStatus, invalidateStatus])
 
-  const { editable, canSend, canResume } = responseControls({ status, busy, validating, receipt, attempt, csrfToken, text })
+  const { editable: canEdit, canSend: allowed, canResume } = responseControls({ status, busy, validating, receipt, attempt, csrfToken, text, file })
+
+  const editable = canEdit && !attempt
+  const canSend = allowed && (!file || Boolean(existingId || (title.trim() && documentType)))
+  async function showDocuments() {
+    setDocumentMode(true)
+    setError('')
+    listDocumentTypes().then(setTypes).catch(e => setError(e.message))
+    listResponseCandidates().then(result => setCandidates(result.documents.filter(n => n.id !== documentId))).catch(e => setError(e.message))
+  }
+
+  async function pickExisting(id) {
+    setConfirming(false)
+    setFile(null)
+    setExistingId(id)
+    if (!id) return
+    setValidating(true)
+    try {
+      const blob = await getNodeContent(id)
+      const selected = new File([blob], candidates.find(n => n.id === id).name, { type: 'application/pdf' })
+      const invalid = await validatePdf(selected)
+      if (invalid) throw new Error(invalid)
+      setFile(selected)
+      setError('')
+    } catch (e) { setExistingId(''); setError(e.message) }
+    finally { setValidating(false) }
+  }
 
   async function selectFile(event) {
     const selected = event.target.files?.[0]
@@ -113,7 +147,7 @@ export function AssignmentResponseForm({ actorId, documentId, assignment, csrfTo
     try {
       const invalid = await validatePdf(selected)
       setError(invalid)
-      if (!invalid) setFile(selected)
+      if (!invalid) { setFile(selected); setExistingId(''); setTitle(selected.name.replace(/\.pdf$/i, '')) }
     } catch { setError('No se pudo validar el archivo.') }
     finally { setValidating(false) }
   }
@@ -127,10 +161,15 @@ export function AssignmentResponseForm({ actorId, documentId, assignment, csrfTo
     const useRepository = resume && status.outcome === 'RECOVERABLE'
     try {
       if (!resume) {
-        current = { documentId, assignmentId, description: text.trim(), file, requestKey: operationKey() }
+        current = { documentId, assignmentId, description: text.trim(), file, requestKey: operationKey(),
+          ...(file ? { official: { existingId, title: title.trim(), documentType, documentPeriod: getDocumentCycleYear(), priority: 'Normal', requestKey: operationKey() } } : {}) }
         try { await withLocalTimeout(() => reserveAssignmentResponse(actorId, current)) }
         catch {
           const saved = await withLocalTimeout(() => pendingAssignmentResponse(actorId, documentId, assignmentId)).catch(() => current)
+          if (saved === current && current.official) {
+            setError('No se pudo reservar el intento de emisión. Revisa el almacenamiento del navegador.')
+            return
+          }
           // If storage is unavailable, keep the request in memory. Alfresco still enforces the same assignment key.
           if (saved !== current) {
             setAttempt(saved || null)
@@ -139,6 +178,21 @@ export function AssignmentResponseForm({ actorId, documentId, assignment, csrfTo
           }
         }
         setAttempt(current)
+      }
+      if (!useRepository && current.official) {
+        const official = current.official
+        let id = official.existingId
+        try {
+          if (!id) {
+            const emission = await emitOfficialDocument(current.file, official, csrfToken)
+            id = emission.emittedEntry.id
+          }
+          await linkAssignmentResponse({ documentId, assignmentId, responseDocumentId: id, requestKey: current.requestKey }, csrfToken)
+        } catch (e) {
+          setStatus(previous => ({ ...previous, outcome: 'PENDING' }))
+          setError((id ? 'Documento registrado ' + id + '. Falta confirmar el vínculo. ' : '') + e.message)
+          return
+        }
       }
       const headers = { 'X-CSRF-Token': csrfToken }
       let body
@@ -193,17 +247,34 @@ export function AssignmentResponseForm({ actorId, documentId, assignment, csrfTo
     <h3>Respuesta del documento</h3>
     {!receipt && <label className="form-field">
       <span>Respuesta</span>
-      <textarea required rows={5} maxLength={4000} value={text} readOnly={!editable}
+      <textarea required={!file} rows={5} maxLength={4000} value={text} readOnly={!editable}
         aria-describedby={id + '-help'} onChange={event => { edited.current = true; setConfirming(false); setText(event.target.value) }} />
       <small id={id + '-help'}>Escriba la respuesta o describa la atención realizada al documento.</small>
     </label>}
     <input ref={chooser} type="file" accept=".pdf,application/pdf" hidden onChange={selectFile} />
     {!receipt && <div className="assignment-response__attachment">
-      <button className="button-secondary" type="button" disabled={!editable || validating} onClick={() => chooser.current.click()}>
-        <Icon name="file" size={17} />{attachment ? 'Reemplazar PDF' : 'Responder con documento'}
+      <button className="button-secondary" type="button" disabled={!canLink || !editable || validating} onClick={() => documentMode && attachment ? chooser.current.click() : documentMode ? setDocumentMode(false) : showDocuments()}>
+        <Icon name="file" size={17} />{attachment ? 'Reemplazar PDF' : documentMode ? 'Volver a texto' : 'Responder con documento'}
       </button>
+      {documentMode && editable && <>
+        <label className="form-field">Documento propio sin destinatario
+          <select value={existingId} disabled={validating} onChange={e => pickExisting(e.target.value)}>
+            <option value="">Elegir documento emitido</option>
+            {candidates.map(n => <option key={n.id} value={n.id}>{n.properties?.['cm:title'] || n.name}</option>)}
+          </select>
+        </label>
+        {!file && <button type="button" className="button-secondary" onClick={() => chooser.current.click()}>Subir PDF nuevo</button>}
+        {file && !existingId && <>
+          <label className="form-field">Asunto<input required maxLength={200} value={title} onChange={e => { setTitle(e.target.value); setConfirming(false) }} /></label>
+          <label className="form-field">Tipo documental<select required value={documentType} onChange={e => { setDocumentType(e.target.value); setConfirming(false) }}>
+            <option value="">Elegir tipo</option>
+            {types.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+          </select></label>
+          <small>Al confirmar se emitirá el PDF con numeración oficial, prioridad normal y sin destinatario. El encargo quedará como antecedente.</small>
+        </>}
+      </>}
       {attachment ? <><span>{attachment.name} · {sizeLabel(attachment.size)}</span>
-        {editable && <button className="button-secondary" type="button" onClick={() => { edited.current = true; setConfirming(false); setFile(null) }}>Eliminar PDF</button>}</>
+        {editable && <button className="button-secondary" type="button" onClick={() => { edited.current = true; setConfirming(false); setFile(null); setExistingId('') }}>Eliminar PDF</button>}</>
         : <small>PDF opcional · hasta 20 MB</small>}
     </div>}
     {!receipt && status.outcome === 'CHECKING' && <p role="status">Comprobando el estado de la respuesta…</p>}

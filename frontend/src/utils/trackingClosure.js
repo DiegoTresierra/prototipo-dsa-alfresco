@@ -19,7 +19,7 @@ export function trackingClosure(document, assignments, evaluation) {
     : assignments.some(item => ['ASIGNADO', 'DESPACHADO'].includes(item.status))
   const allClosed = dependencies.length > 0 && dependencies.every(dependency => records.has(normalize(dependency)))
   const storedClosed = normalize(document?.status) === 'cerrado'
-  const closed = !active && (storedClosed || allClosed)
+  const closed = !evaluation?.uncertain && !active && (storedClosed || allClosed)
   const closures = [...records.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   return { closed, inProcess: active && !storedClosed && !allClosed, closures, finalClosure: closed ? closures.at(-1) : null }
 }

@@ -85,7 +85,7 @@ export function AttentionActions({ documentId, assignment, csrfToken, canAttend,
       {linked.responses.map((response) => <div key={response.documentId}>
         <p>Respuesta {response.documentId} · Emitida por {response.emitterDependency?.toUpperCase()} · Usuario {response.emittedByUserId}</p>
         {response.available ? <button type="button" className="button-secondary" onClick={() => setPreview(response.node)}>Ver respuesta</button> : <p role="alert">Respuesta no disponible con los permisos actuales o vínculo no verificable.</p>}
-        {active && canAttend && response.available && response.linkedByUserId === assignment.userId && <button type="button" className="button-secondary" disabled={busy || !!attempt} onClick={() => attend(response.documentId)}>Atender usando esta respuesta</button>}
+        {!compact && active && canAttend && response.available && response.linkedByUserId === assignment.userId && <button type="button" className="button-secondary" disabled={busy || !!attempt} onClick={() => attend(response.documentId)}>Atender usando esta respuesta</button>}
       </div>)}
     </div>}
     {preview && <div><button type="button" className="button-secondary" onClick={() => setPreview(null)}>Cerrar respuesta</button><PdfPreview nodeId={preview.id} originalDocumentId={documentId} fileName={preview.name} declaredMimeType={preview.content?.mimeType} /></div>}
@@ -94,7 +94,7 @@ export function AttentionActions({ documentId, assignment, csrfToken, canAttend,
   return <section className={compact ? 'assignment-attention' : 'dispatch-summary'} aria-label="Atención individual">
     {compact ? <>
       {active && proposalAllowed && ['jefe-unidad', 'especialista'].includes(assignment.functionalRole)
-        ? <AssignmentResponseForm key={`${documentId}:${assignment.id}:${assignment.userId}`} actorId={assignment.userId} documentId={documentId} assignment={assignment} csrfToken={csrfToken} />
+        ? <AssignmentResponseForm key={`${documentId}:${assignment.id}:${assignment.userId}`} canLink={canLink} actorId={assignment.userId} documentId={documentId} assignment={assignment} csrfToken={csrfToken} />
         : <p>El envío de una nueva propuesta no está disponible para este encargo.</p>}
       <details className="assignment-attention__history"><summary>Historial de respuestas</summary>{history}</details>
     </> : <>{proposals}{history}</>}

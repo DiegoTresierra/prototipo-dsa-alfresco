@@ -1,6 +1,6 @@
 import { Component, useEffect, useState } from 'react'
 import { PanelPage } from '../components/PanelPage'
-import { PdfPreview } from '../components/PdfPreview'
+import { AssignmentDialog } from '../components/AssignmentDialog'
 import { Icon } from '../components/Icon'
 import { DispatchPanel } from '../components/DispatchPanel'
 import { DispatchAssignmentDetails } from '../components/DispatchTracking'
@@ -14,7 +14,7 @@ import { AttentionActions } from '../components/AttentionActions'
 import { identityForDisplay } from '../utils/documentIdentity'
 import { DocumentIdentityFields, DocumentIdentitySummary } from '../components/DocumentIdentitySummary'
 import { RelatedResponses } from '../components/RelatedResponses'
-import { ProposalReviewInbox } from '../components/ResponseProposals'
+import { ProposalReviewInbox, ResponseProposals } from '../components/ResponseProposals'
 import { ResponseComposer } from '../components/ResponseComposer'
 import { ClosurePanel } from '../components/ClosurePanel'
 
@@ -155,8 +155,34 @@ export function DirectorPage({ title, description, allowAlfresco = false, inbox,
         </table>
       </div>
       <p className="received-inbox__data-note">{isSent ? 'Se muestran las emisiones y los encargos verificables de Alfresco.' : 'Tu selección Para mí se conserva en este navegador. La prioridad se muestra cuando el envío está registrado aquí. La fecha de recepción sigue pendiente de registro.'}</p>
-      {selectedDocument && <PreviewBoundary key={selectedDocument.id} onClose={() => { setSelectedDocumentId(''); setPendingRecipient(null); onDocumentPreviewClose?.() }}><section aria-labelledby="document-preview-title" className="document-preview"><div className="document-preview__header"><div><p className="breadcrumb">Vista previa del documento</p><h2 id="document-preview-title">{selectedDocument.subject || selectedDocument.attachmentName}</h2></div><button className="button-secondary" onClick={() => { setSelectedDocumentId(''); setPendingRecipient(null); onDocumentPreviewClose?.() }} type="button">Cerrar vista previa</button></div><DocumentIdentitySummary identity={identityForDisplay(selectedDocument, selectedDispatch)} dispatch={selectedDispatch} />{isSent && canLinkExisting && selectedDocument.createdByUserId === userId && <ResponseComposer key={`reuse:${selectedDocument.id}`} existingResponseDocumentId={selectedDocument.id} csrfToken={csrfToken} canLink={canLinkExisting} onLinked={() => { window.dispatchEvent(new Event('uac:alfresco-document-created')) }} />}{!dispatchRecords.some((record) => record.documentId === selectedDocument.id && record.recipients?.some((assignment) => assignment.userId === userId)) && <RelatedResponses showOriginals={isSent} key={selectedDocument.id} documentId={selectedDocument.id} canIssue={canIssueResponse} canLink={canLinkResponse} csrfToken={csrfToken} onChanged={onAttentionChanged} onEmit={onEmitResponse} />}{dispatchRecords.filter((record) => record.documentId === selectedDocument.id).flatMap((record) => record.recipients || []).filter((assignment) => assignment.userId === userId).map((assignment) => <AttentionActions key={assignment.id} documentId={selectedDocument.id} assignment={assignment} csrfToken={csrfToken} canAttend={canAttend} canReviewOwnAttention={canReviewOwnAttention} canIssue={canIssueResponse} canLink={canLinkResponse} onChanged={onAttentionChanged} onEmit={onEmitResponse} />)}{selectedDispatch && <div className="dispatch-summary"><strong>Registro del despacho: {selectedDispatch.status}</strong><p><b>Instrucción:</b> {selectedDispatch.instruction}</p><p><b>Fecha:</b> {new Date(selectedDispatch.createdAt).toLocaleString('es-PE')} · <b>Prioridad:</b> {selectedDispatch.priority}</p></div>}{incompleteAssignmentRead && <p role="alert">No se pudo verificar el registro de encargos de este documento.</p>}{selectedAssignments.length > 0 && <DispatchAssignmentDetails rows={selectedAssignments} />}{isSent && !incompleteAssignmentRead && !selectedAssignments.length && <p>Sin encargos verificables en tu ámbito de consulta.</p>}{canDispatch && (!isSent || selectedDocument.documentIdentity?.emissionStatus === 'recorded' && !incompleteAssignmentRead) &&
-          (!writeTrialDocumentId || selectedDocument.id === writeTrialDocumentId) && <DispatchPanel actorId={userId} directory={dispatchDirectory} key={`${selectedDocument.id}:${pendingRecipient?.documentId === selectedDocument.id ? pendingRecipient.recipientId : ''}`} document={selectedDocument} error={recipientsError || inbox.error} loading={recipientsLoading} onDispatch={onDispatch} recipients={recipients} allowedRecipientRoles={recipientRoles} assignedUserIds={documentResponsibilities(visibleRecords, selectedDocument.id, true).map((recipient) => recipient.userId)} initialRecipientIds={pendingRecipient?.documentId === selectedDocument.id ? [pendingRecipient.recipientId] : []} />}{showClosure && <ClosurePanel actorId={userId} key={`closure:${selectedDocument.id}`} documentId={selectedDocument.id} csrfToken={csrfToken} />}<PdfPreview declaredMimeType={selectedDocument.mimeType || selectedDocument.attachmentType} fileName={selectedDocument.attachmentName} nodeId={selectedDocument.id} /></section></PreviewBoundary>}
+      {selectedDocument && <PreviewBoundary key={selectedDocument.id} onClose={() => { setSelectedDocumentId(''); setPendingRecipient(null); onDocumentPreviewClose?.() }}>
+        <AssignmentDialog document={selectedDocument} dispatch={selectedDispatch || {}} onClose={() => {
+          setSelectedDocumentId(''); setPendingRecipient(null); onDocumentPreviewClose?.()
+        }} initialTab={pendingRecipient ? 'derive' : 'respond'}
+          summary={<DocumentIdentitySummary identity={identityForDisplay(selectedDocument, selectedDispatch)} dispatch={selectedDispatch} />}
+          panels={[
+            (!isSent || canLinkExisting && selectedDocument.createdByUserId === userId && !selectedDocument.recipientDependencyId && !selectedDocument.recipientName || selectedAssignments.length > 0) && { key: 'respond', label: 'Responder', icon: 'file', content: <>
+              {isSent && canLinkExisting && selectedDocument.createdByUserId === userId && !selectedDocument.recipientDependencyId && !selectedDocument.recipientName && <ResponseComposer director={showClosure} key={`reuse:${selectedDocument.id}`} existingResponseDocumentId={selectedDocument.id} csrfToken={csrfToken} canLink={canLinkExisting} onLinked={() => { window.dispatchEvent(new Event('uac:alfresco-document-created')) }} />}
+              {!isSent && (canIssueResponse || canLinkResponse) && !selectedAssignments.some(row => row.assignment.userId === userId) &&
+                <ResponseComposer documentId={selectedDocument.id} csrfToken={csrfToken} canLink={canLinkResponse}
+                  onLinked={onAttentionChanged} onEmit={canIssueResponse ? onEmitResponse : undefined} />}
+              {dispatchRecords.filter((record) => record.documentId === selectedDocument.id).flatMap((record) => record.recipients || []).filter((assignment) => assignment.userId === userId).map((assignment) => <AttentionActions key={assignment.id} documentId={selectedDocument.id} assignment={assignment} csrfToken={csrfToken} canAttend={canAttend} canReviewOwnAttention={canReviewOwnAttention} canIssue={canIssueResponse} canLink={canLinkResponse} onChanged={onAttentionChanged} onEmit={onEmitResponse} />)}
+              {showClosure && (!isSent || selectedAssignments.length > 0) && <ClosurePanel autoEvaluate actorId={userId} documentId={selectedDocument.id} csrfToken={csrfToken} onChanged={inbox.refresh} />}
+            </> },
+            canDispatch && { key: 'derive', label: 'Derivar', icon: 'users', content: <>
+              {canDispatch && (!isSent || selectedDocument.documentIdentity?.emissionStatus === 'recorded' && !incompleteAssignmentRead) &&
+          (!writeTrialDocumentId || selectedDocument.id === writeTrialDocumentId) && <DispatchPanel actorId={userId} directory={dispatchDirectory} key={`${selectedDocument.id}:${pendingRecipient?.documentId === selectedDocument.id ? pendingRecipient.recipientId : ''}`} document={selectedDocument} error={recipientsError || inbox.error} loading={recipientsLoading} onDispatch={onDispatch} recipients={recipients} allowedRecipientRoles={recipientRoles} assignedUserIds={documentResponsibilities(visibleRecords, selectedDocument.id, true).map((recipient) => recipient.userId)} initialRecipientIds={pendingRecipient?.documentId === selectedDocument.id ? [pendingRecipient.recipientId] : []} />}
+            </> },
+            showClosure && (!isSent || selectedAssignments.length > 0) && { key: 'review', label: 'Revisar respuestas', icon: 'review', content: <>
+              {selectedAssignments.length > 0 && <DispatchAssignmentDetails rows={selectedAssignments} />}
+              <ResponseProposals autoLoad assignments={selectedAssignments} documentId={selectedDocument.id} csrfToken={csrfToken} />
+            </> },
+            { key: 'history', label: 'Historial', icon: 'archive', content: <>
+              <RelatedResponses showProposals={false} showOriginals={isSent} documentId={selectedDocument.id} csrfToken={csrfToken} />
+              {selectedDispatch && <div className="dispatch-summary"><strong>Registro del despacho: {selectedDispatch.status}</strong><p><b>Instrucción:</b> {selectedDispatch.instruction}</p><p><b>Fecha:</b> {new Date(selectedDispatch.createdAt).toLocaleString('es-PE')} · <b>Prioridad:</b> {selectedDispatch.priority}</p></div>}{incompleteAssignmentRead && <p role="alert">No se pudo verificar el registro de encargos de este documento.</p>}{selectedAssignments.length > 0 && <DispatchAssignmentDetails rows={selectedAssignments} />}{isSent && !incompleteAssignmentRead && !selectedAssignments.length && <p>Sin encargos verificables en tu ámbito de consulta.</p>}
+            </> },
+          ].filter(Boolean)} />
+      </PreviewBoundary>}
     </section>
   )
 }

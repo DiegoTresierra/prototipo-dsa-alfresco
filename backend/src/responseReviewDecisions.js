@@ -43,7 +43,12 @@ async function authorityFor(input, p, context, provider) {
     if (actorId !== p.authorUserId || identity.functionalRole !== p.authorRole) fail('REVIEW_AUTHOR_REQUIRED', 403)
     if (p.state === 'OBSERVADA') fail('REVIEW_NEW_REVISION_REQUIRED')
     if (p.state !== 'BORRADOR') fail('REVIEW_INVALID_STATE')
-    return resolveReviewer(provider, context, p, p.authorRole === 'especialista' ? 'jefatura' : 'direccion')
+    const sender = context.original.envelope.dispatches.find(d => d.recipients.some(a => a.id === p.assignmentId))
+    const links = sender?.recipients.find(a => a.id === p.assignmentId)?.responses?.filter(r => r.contentSha256 && !r.supersededBy) || []
+    if (links.length && !links.some(r => r.contentSha256 === p.snapshot.contentSha256)) fail('REVIEW_OFFICIAL_CONTENT_MISMATCH')
+    const reviewer = await resolveReviewer(provider, context, p, sender?.senderRole === 'jefe-unidad' ? 'jefatura' : 'direccion')
+    if (sender && sender.senderUserId !== reviewer.userId) fail('REVIEW_REVIEWER_CHANGED')
+    return reviewer
   }
   const head = ['OBSERVE', 'ELEVATE'].includes(input.action)
   if (p.state !== (head ? 'EN_REVISION_JEFATURA' : 'EN_REVISION_DIRECCION')) fail('REVIEW_INVALID_STATE')
@@ -54,7 +59,14 @@ async function authorityFor(input, p, context, provider) {
   const current = await resolveReviewer(provider, context, p, head ? 'jefatura' : 'direccion')
   if (current.userId !== routed.userId || current.functionalRole !== routed.functionalRole || current.dependency !== routed.dependency) fail('REVIEW_REVIEWER_CHANGED')
   if (current.userId !== actorId) fail('REVIEW_REVIEWER_NOT_VERIFIED', 403)
-  if (input.action === 'ELEVATE') return resolveReviewer(provider, context, p, 'direccion')
+  if (input.action === 'ELEVATE') {
+    const director = await resolveReviewer(provider, context, p, 'direccion')
+    const dispatches = context.original.envelope.dispatches
+    const source = dispatches.find(d => d.recipients.some(a => a.id === p.assignmentId))
+    const parent = dispatches.find(d => d.recipients.some(a => a.id === source?.originAssignmentId))
+    if (!parent || parent.senderUserId !== director.userId || parent.senderRole !== 'direccion') fail('REVIEW_REVIEWER_CHANGED')
+    return director
+  }
   if (input.action === 'APPROVE') return null
   let author
   try { author = await context.person(p.authorUserId) } catch { fail('REVIEW_RECIPIENT_NOT_VERIFIED', 503) }
@@ -85,9 +97,28 @@ export async function verifyCurrentApproval(p, context, provider) {
     approvalEventId: event.id, versionId: p.snapshot.versionId, contentSha256: p.snapshot.contentSha256, metadataSha256: p.snapshot.metadataSha256 }
 }
 
+// Commit attention in the same revision as the last approval for this assignment.
+// The author fulfilled the assignment. The approval event identifies the deciding director.
+function approvedAttention(envelope, process, event) {
+  if (event.action !== 'APPROVE' || !process.assignmentId) return {}
+  const record = envelope.dispatches.find(d => d.recipients.some(a => a.id === process.assignmentId))
+  const assignment = record?.recipients.find(a => a.id === process.assignmentId)
+  if (!assignment || assignment.userId !== process.authorUserId || assignment.status === 'ANULADO') fail('REVIEW_INVALID_ASSIGNMENT')
+  if (assignment.status === 'ATENDIDO' || envelope.reviewProcesses.some(p => p.id !== process.id &&
+      p.assignmentId === assignment.id && !['APROBADA', 'EMITIDA'].includes(p.state))) return {}
+  const updated = { ...assignment, status: 'ATENDIDO', attendedAt: event.at, attendedByUserId: assignment.userId }
+  return {
+    dispatches: envelope.dispatches.map(d => d !== record ? d : { ...d, recipients: d.recipients.map(a => a === assignment ? updated : a) }),
+    history: [...envelope.history, { id: event.id + '-attention', action: 'ASSIGNMENT_ATTENDED', at: event.at,
+      actorUserId: assignment.userId, dispatchId: record.id, assignmentIds: [assignment.id], requestKey: event.id,
+      approvedByUserId: event.actorUserId, reviewProcessId: process.id, mode: 'approved-response' }],
+  }
+}
+
 export function createResponseReviewDecisions({ alfrescoAdapter, institutionalProvider, clock = () => new Date() } = {}) {
   async function decide(input, session, { reconcile = false } = {}) {
     const keys = ['documentId', 'processId', 'action', 'requestKey', 'expectedRevision', 'expectedVersionId', 'reason']
+    if (input?.action === 'ELEVATE' && typeof input.hideMessage === 'boolean') keys.push('hideMessage')
     if (!input || Object.keys(input).length !== keys.length || Object.keys(input).some((k) => !keys.includes(k)) ||
         ![input.documentId, input.processId, input.requestKey].every((v) => typeof v === 'string' && /^[A-Za-z0-9-]{1,250}$/.test(v)) ||
         !actions.includes(input.action) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1 ||
@@ -114,7 +145,7 @@ export function createResponseReviewDecisions({ alfrescoAdapter, institutionalPr
         if (input.expectedVersionId !== affected.snapshot.versionId) fail('REVIEW_STALE_VERSION')
         const recipient = await authorityFor(input, affected, context, institutionalProvider)
         await context.verify(p, affected.snapshot)
-        const review = { schemaVersion: 1, processId: p.id, affectedRevision: affected.revision, snapshot: structuredClone(affected.snapshot), recipient }
+        const review = { schemaVersion: 1, processId: p.id, affectedRevision: affected.revision, snapshot: structuredClone(affected.snapshot), recipient, ...(input.hideMessage === undefined ? {} : { hideMessage: input.hideMessage }) }
         const payloadHash = reviewHash(stable([input.action, p.id, actor, context.identity.functionalRole,
           p.dependency, input.expectedRevision, input.expectedVersionId, input.reason, review]))
         if (op && op.payloadHash !== payloadHash) fail('REVIEW_IDEMPOTENCY_CONFLICT')
@@ -130,7 +161,7 @@ export function createResponseReviewDecisions({ alfrescoAdapter, institutionalPr
           op = { schemaVersion: 1, id, requestKey: input.requestKey, actorUserId: actor, dependency: p.dependency,
             action: input.action, payloadHash, expectedRevision: input.expectedRevision, processId: p.id, proposalDocumentId: p.proposalDocumentId,
             previousVersionIds: [p.snapshot.versionId], phase: 'PREPARED', at: event.at, snapshot: structuredClone(p.snapshot) }
-          const preview = { ...stored.envelope, revision: stored.envelope.revision + 2,
+          const preview = { ...stored.envelope, ...approvedAttention(stored.envelope, p, event), revision: stored.envelope.revision + 2,
             reviewProcesses: stored.envelope.reviewProcesses.map((v) => v.id === p.id ? next : v),
             reviewOperations: [...(stored.envelope.reviewOperations || []), { ...op, phase: 'COMMITTED' }] }
           // Preflight full final size through the same strict parser before any PUT.
@@ -146,7 +177,7 @@ export function createResponseReviewDecisions({ alfrescoAdapter, institutionalPr
           const recipientNow = await authorityFor(input, affected, context, institutionalProvider)
           if (JSON.stringify(recipientNow) !== JSON.stringify(recipient)) fail('REVIEW_REVIEWER_CHANGED')
           await context.verify(p, affected.snapshot)
-          stored = await context.save({ ...stored.envelope, revision: stored.envelope.revision + 1,
+          stored = await context.save({ ...stored.envelope, ...approvedAttention(stored.envelope, p, event), revision: stored.envelope.revision + 1,
             reviewProcesses: stored.envelope.reviewProcesses.map((v) => v.id === p.id ? previous ? p : next : v),
             reviewOperations: stored.envelope.reviewOperations.map((o) => o.id === id ? { ...op, phase: 'COMMITTED' } : o) }, stored.raw)
           await context.verify(stored.envelope.reviewProcesses.find((v) => v.id === p.id), affected.snapshot)

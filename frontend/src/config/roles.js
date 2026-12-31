@@ -9,7 +9,7 @@ const directorMenu = [
   item('documentos-recibidos', 'Documentos recibidos', 'Consulta documentos enviados a la carpeta de recepción de esta dependencia.', 'inbox'),
   item('para-atencion', 'Para atención', 'Documentos que seleccionaste Para mí desde Recibidos.', 'review'),
   item('mis-documentos', 'Mis documentos', 'Consulta los originales de tu dependencia creados por tu usuario.', 'archive'),
-  item('aprobar-cierres', 'Aprobar cierres', 'Evalúa las intervenciones de tu dependencia; el cierre real permanece protegido.'),
+  item('aprobar-cierres', 'Cierres', 'Revisa los encargos atendidos y consulta los documentos cerrados.', 'archive'),
   item('seguimiento', 'Seguimiento', 'Consulta estados publicados por Alfresco.', 'chart'),
   item('gestion-jerarquia', 'Ajustes', 'Administra la organización documental de tu oficina.', 'users'),
 ]

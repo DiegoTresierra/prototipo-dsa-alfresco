@@ -1,3 +1,4 @@
+import { publicNodeProperty } from './finalResponse.js'
 import { createHierarchyResponsibilityGuard } from './hierarchyResponsibilityGuard.js'
 import { assertClosureWritesEnabled } from './alfrescoClosureStore.js'
 import { acquireHierarchyPilotLease, hierarchyPilotConfigurationReady, hierarchyOperationReady, hierarchyPilotLeaseIsHeld, hierarchyPilotPendingOperation } from './hierarchyPilot.js'
@@ -73,6 +74,7 @@ import { officeContext } from './officeScope.js'
 import { createAdminGeneralWriterReservation } from './adminGeneralWriterReservation.js'
 
 const app = express()
+app.set('json replacer', publicNodeProperty)
 const trial = config.documentWriteTrial
 const leaseLifecycle = createLeaseLifecycle(error => console.error('[pilot-leases] release failed', { code: error?.code || 'LEASE_RELEASE_FAILED' }))
 process.once('exit', () => leaseLifecycle.releaseAll())
@@ -1955,6 +1957,9 @@ function requireDeliveryLock(request, response, next) {
       if (!pilotLeaseIsHeld(config) || !(linking ? responseLinkEnabled() : config.dispatchPilot.attentionWritesEnabled)) {
         return response.status(503).json({ error: linking ? 'RESPONSE_LINK_WRITES_DISABLED' : 'ATTENTION_ALFRESCO_WRITES_DISABLED' })
       }
+      if (!linking && !trial && request.session.functionalRole !== 'direccion') {
+        return response.status(403).json({ error: 'ATTENTION_REVIEW_REQUIRED' })
+      }
       const input = validateAttentionInput(request.body, linking)
       assertTrialInput(trial, 'attend', input, request.session)
       const result = linking ? await dispatchRepository.linkResponse(input, request.session)
@@ -2650,6 +2655,9 @@ app.use('/api/alfresco', requireSession, requireCsrf, async (request, response) 
       response.set('content-type', upstreamContentType === 'application/pdf' ? 'application/pdf' : 'application/octet-stream')
       response.set('content-disposition', 'attachment')
     } else if (upstreamContentType) {
+      if (upstreamContentType.includes('json') && responseBody.length) {
+        responseBody = Buffer.from(JSON.stringify(JSON.parse(responseBody.toString('utf8')), publicNodeProperty))
+      }
       response.set('content-type', upstreamContentType)
     }
     response.set('x-content-type-options', 'nosniff')
