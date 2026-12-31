@@ -1,3 +1,5 @@
+import { responseOptions, verifyFinalResponse } from './finalResponse.js'
+import { createResponseProposalReader } from './responseProposalReader.js'
 import { createClosureAuthority } from './closureAuthority.js'
 import { createClosurePreflight } from './closurePreflight.js'
 import { createAlfrescoClosureStore, assertClosureWritesEnabled } from './alfrescoClosureStore.js'
@@ -16,7 +18,12 @@ export function installClosureRoutes(app, settings, { repository, requireSession
   const store = createAlfrescoClosureStore(settings, { withDocument: repository.withDocument, fetchImpl })
   const records = independentClosureRepository(settings, fetchImpl)
   const placement = createClosurePlacement(settings, fetchImpl)
-  const engine = createAlfrescoOrdinaryClosureEngine(settings, { store, fetchImpl, institutionalProvider: provider, placement, beforePrepare: (id, envelope, dependency) => assertObligationWriteAllowed(settings, id, envelope, dependency, fetchImpl) })
+  const reader = createResponseProposalReader(settings, fetchImpl, repository.readInstitutionalReceipt)
+  const messageFor = (envelope, id, session) => reader.approvedMessage(envelope.reviewProcesses.find(p => p.id === id), session)
+  const engine = createAlfrescoOrdinaryClosureEngine(settings, { store, fetchImpl, institutionalProvider: provider, placement, beforePrepare: async (id, envelope, dependency, session, finalResponse) => {
+    await assertObligationWriteAllowed(settings, id, envelope, dependency, fetchImpl)
+    await verifyFinalResponse(finalResponse, envelope, dependency, session.alfresco.id, key => messageFor(envelope, key, session))
+  } })
   const error = (response, e) => response.status(e.status || 503).json({ error: /^[A-Z_]+$/.test(e.message) ? e.message : 'CLOSURE_UNAVAILABLE', uncertain: e.message === 'CLOSURE_RESULT_UNCERTAIN' })
   async function evaluate(documentId, session, includeTimeline = false) {
       const scope = { type: 'dependency', dependency: String(session.dependency).toLowerCase() }
@@ -66,9 +73,14 @@ export function installClosureRoutes(app, settings, { repository, requireSession
           dependency: closed.dependency, actorUserId: closed.authority.userId, at: closed.at, operationId: closed.events[0].operationId } : null,
         canClose: eligible && !placementBlockReason, closureAuditEvents,
         resolutionReason: independent?.state === 'ABORTED' ? independent.outcome.evidence : null,
-        pendingOperation: own ? { requestKey: own.requestKey, reason: own.reason, expectedEnvelopeRevision: own.expectedEnvelopeRevision } : null }
+        pendingOperation: own ? { requestKey: own.requestKey, reason: own.reason, ...(own.finalResponse ? { finalResponse: own.finalResponse } : {}), expectedEnvelopeRevision: own.expectedEnvelopeRevision } : null }
       if (!includeTimeline) return result
       const { envelope } = current
+      if (result.canClose) {
+        const options = responseOptions(envelope, scope.dependency, session.alfresco.id)
+        for (const m of options.messages) m.text ??= await messageFor(envelope, m.id, session)
+        result.responseOptions = { ...options, messages: options.messages.filter(m => m.text.trim()) }
+      }
       const assignments = envelope.dispatches.flatMap(dispatch => dispatch.recipients)
       const destination = String(current.node.properties?.['gd:dependenciaDestino'] || '').toLowerCase()
       return { ...result, documentTimeline: documentTimeline(envelope, result), assignments: interventionAssignments(envelope, scope.dependency),
@@ -88,7 +100,7 @@ export function installClosureRoutes(app, settings, { repository, requireSession
     response.set('Cache-Control', 'no-store')
     try {
       if (request.session.functionalRole !== 'direccion' || repository.kind !== 'alfresco') throw Object.assign(new Error('CLOSURE_DIRECTION_REQUIRED'), { status: 403 })
-      if (!Object.keys(request.query).length) return response.json(await listClosureInbox(settings, request.session, evaluate, fetchImpl))
+      if (!Object.keys(request.query).length) return response.json(await listClosureInbox(settings, request.session, evaluate, fetchImpl, repository.readInstitutionalReceipt))
       if (Object.keys(request.query).join(',') !== 'documentId') throw Object.assign(new Error('CLOSURE_INVALID_REQUEST'), { status: 400 })
       return response.json(await evaluate(request.query.documentId, request.session, true))
     } catch (e) { return error(response, e) }
@@ -99,7 +111,7 @@ export function installClosureRoutes(app, settings, { repository, requireSession
       assertClosureWritesEnabled(settings)
       if (repository.kind !== 'alfresco' || request.session.functionalRole !== 'direccion') throw Object.assign(new Error('CLOSURE_DIRECTION_REQUIRED'), { status: 403 })
       const body = request.body
-      if (!body || Object.keys(body).sort().join(',') !== 'documentId,expectedEnvelopeRevision,reason,requestKey') throw Object.assign(new Error('CLOSURE_INVALID_REQUEST'), { status: 400 })
+      if (!body || Object.keys(body).sort().join(',') !== (body.finalResponse === undefined ? 'documentId,expectedEnvelopeRevision,reason,requestKey' : 'documentId,expectedEnvelopeRevision,finalResponse,reason,requestKey')) throw Object.assign(new Error('CLOSURE_INVALID_REQUEST'), { status: 400 })
       const input = { ...body, scope: { type: 'dependency', dependency: String(request.session.dependency).toLowerCase() } }
       return response.json(await engine[request.path.endsWith('/reconcile') ? 'reconcile' : 'decide'](input, request.session))
     } catch (e) { return error(response, e) }

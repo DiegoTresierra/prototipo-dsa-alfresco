@@ -139,3 +139,17 @@ test('explicit scopes are strict, input is immutable and other-dependency propos
   assert.equal(result.preliminaryCompliance, 'MET')
   assert.ok(!JSON.stringify(result).includes('private-other'))
 })
+
+test('a prior attention cannot bypass a pending response on the assignment', () => {
+  const result = evaluate([assignment('a', 'ATENDIDO')], {
+    envelope: { reviewProcesses: [{ id: 'p', assignmentId: 'a', state: 'EN_REVISION_DIRECCION', dependency: 'dsa' }] },
+    evidence: { proposals: { p: true } },
+  })
+  assert.equal(result.preliminaryCompliance, 'BLOCKED')
+  assert.ok(result.blockingReasons.includes('RESPONSE_APPROVAL_PENDING'))
+})
+
+test('only verified personal attention can cover an unassigned receipt', () => {
+  assert.equal(evaluate([], { evidence: { directAttention: true } }).preliminaryCompliance, 'MET')
+  assert.notEqual(evaluate([], { evidence: { directAttention: true, knowledgeOnly: true } }).preliminaryCompliance, 'MET')
+})

@@ -1,5 +1,5 @@
+import { emitOfficialDocument, linkAssignmentResponse, listDocumentTypes, listOfficialRecipientDirectory } from '../api/alfresco'
 import { useEffect, useRef, useState } from 'react'
-import { listOfficialRecipientDirectory } from '../api/alfresco'
 import { apiFetch } from '../api/client'
 import { operationKey } from '../utils/operationKey'
 import { getDocumentCycleYear } from '../utils/documentCycle'
@@ -15,11 +15,20 @@ const needsReason = action => ['OBSERVE', 'RETURN'].includes(action)
 const noWriteErrors = new Set(['PROPOSAL_INVALID_INPUT', 'REVIEW_INVALID_INPUT', 'REVIEW_OBSERVATION_REQUIRED', 'REVIEW_EMISSION_INVALID_INPUT'])
 
 /* eslint-disable react/prop-types */
-export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
+async function fetchProposals(documentId, signal) {
+  const response = await apiFetch(endpoint + '?' + new URLSearchParams({ documentId }), { credentials: 'include', signal })
+  if (!response.ok) throw new Error('read')
+  const data = await response.json()
+  if (data.persistence !== 'alfresco' || !Array.isArray(data.proposals)) throw new Error('contract')
+  return data
+}
+
+export function ResponseProposals({ documentId, assignmentId, csrfToken, assignments = [], autoLoad = false }) {
   const [result, setResult] = useState(null)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [preview, setPreview] = useState('')
+  const [types, setTypes] = useState([])
   const [editor, setEditor] = useState(null)
   const [attempt, setAttempt] = useState(null)
   const mutationInFlight = useRef(false)
@@ -29,13 +38,17 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
     try { await operation() } catch { setMessage('No se pudo verificar la consulta de propuestas. Intenta actualizar; no se ha confirmado una lista vacía.') } finally { setBusy(false) }
   }
   const query = (extra = {}) => new URLSearchParams({ documentId, ...extra })
-  const read = async () => {
-    const r = await apiFetch(`${endpoint}?${query()}`, { credentials: 'include' })
-    if (!r.ok) throw new Error('read')
-    const data = await r.json()
-    if (data.persistence !== 'alfresco' || !Array.isArray(data.proposals)) throw new Error('contract')
-    setResult(data)
-  }
+  const read = async () => setResult(await fetchProposals(documentId))
+  useEffect(() => {
+    if (!autoLoad) return
+    const controller = new AbortController()
+    setBusy(true)
+    fetchProposals(documentId, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setResult(data) })
+      .catch(() => { if (!controller.signal.aborted) setMessage('No se pudieron consultar las respuestas.') })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false) })
+    return () => controller.abort()
+  }, [autoLoad, documentId])
   const load = () => run(read)
   const [destinations, setDestinations] = useState([])
   const begin = async (action, proposal) => {
@@ -45,7 +58,10 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
         setDestinations(dependencies.filter(item => item.officeReceiptAvailable).map(item => item.id))
       } catch (error) { setMessage(error.message); return }
     }
-    setEditor({ action, proposal }); setPreview(''); setMessage('')
+    if (action === 'REVISE' && proposal.state === 'OBSERVADA') {
+      try { setTypes(await listDocumentTypes()) } catch { setTypes([]) }
+    }
+    setEditor({ action, proposal, issueKey: operationKey(), linkKey: operationKey() }); setPreview(''); setMessage('')
   }
   const send = async (current, reconcile = false) => {
     if (mutationInFlight.current || !csrfToken) return
@@ -78,6 +94,8 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
         return
       }
       saved = true
+      window.dispatchEvent(new CustomEvent('uac:review-updated', { detail: documentId }))
+      window.dispatchEvent(new Event('uac:alfresco-document-created'))
       setAttempt(null); setEditor(null); setPreview('')
       setMessage('Operación confirmada en Alfresco.')
       await read()
@@ -89,14 +107,32 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
       setBusy(false)
     }
   }
-  const submit = (event) => {
+  const submit = async (event) => {
     event.preventDefault()
     if (!editor || attempt || mutationInFlight.current) return
     const form = new FormData(event.currentTarget)
     const { action, proposal } = editor
     let requestKey
     try { requestKey = operationKey() } catch { setMessage('No se pudo generar un identificador seguro.'); return }
+    if (action === 'REVISE' && proposal.state === 'OBSERVADA' && proposal.assignmentId) {
+      if (!form.get('file')?.size) form.delete('file')
+      if (Boolean(form.has('file')) !== Boolean(form.get('documentType'))) {
+        setMessage('Para reemplazar el documento selecciona el tipo y el PDF.'); return
+      }
+    }
+    if (action === 'REVISE' && proposal.state === 'OBSERVADA' && proposal.assignmentId && form.get('documentType')) {
+      setBusy(true)
+      try {
+        const emission = await emitOfficialDocument(form.get('file'), { requestKey: editor.issueKey, title: form.get('title'),
+          priority: 'Normal', documentType: form.get('documentType'), documentPeriod: getDocumentCycleYear() }, csrfToken)
+        await linkAssignmentResponse({ documentId, assignmentId: proposal.assignmentId, requestKey: editor.linkKey,
+          responseDocumentId: emission.emittedEntry.id }, csrfToken)
+      } catch (e) { setMessage(e.message); return }
+      finally { setBusy(false) }
+    }
+    form.delete('documentType')
     const payload = { documentId, action, requestKey, expectedRevision: proposal?.revision ?? 0 }
+    if (action === 'ELEVATE') payload.hideMessage = form.has('hideMessage')
     if (proposal) payload.processId = proposal.processId
     if (action === 'FORMALIZE') {
       void send({ path: '/emission', body: JSON.stringify({
@@ -110,7 +146,7 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
     if (upload(action)) {
       if (action === 'CREATE') payload.assignmentId = assignmentId
       for (const [key, value] of Object.entries(payload)) form.set(key, String(value))
-      if (proposal) { form.set('title', proposal.title); form.set('description', proposal.description || '') }
+      if (proposal && !form.has('title')) { form.set('title', proposal.title); form.set('description', proposal.description || '') }
       void send({ path: '', body: form })
     } else {
       void send({ path: '/decisions', body: JSON.stringify({ ...payload, expectedVersionId: proposal.versionId, reason: form.get('reason') || '' }) })
@@ -125,7 +161,7 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
   }
   const labels = { INACCESSIBLE: 'Propuesta sin acceso autorizado.', INVALID_VERSION: 'Versión de propuesta inválida.', INCONSISTENT: 'Propuesta inconsistente: requiere conciliación.', UNAVAILABLE: 'No se pudo verificar la propuesta.' }
   return <section aria-label="Propuestas de respuesta">
-    <p>Propuestas y revisiones de respuesta</p>
+    <strong>Respuestas de los encargos</strong>
     {result && !result.writesEnabled && <p>Escrituras y decisiones deshabilitadas.</p>}
     {result?.reconciliationPending && <p role="status">Hay una operación de propuesta pendiente de conciliación.</p>}
     {result?.writesEnabled && !result.reconciliationPending && assignmentId && csrfToken &&
@@ -134,11 +170,19 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
     {editor && <form onSubmit={submit} aria-label={actions[editor.action]}>
       <strong>{actions[editor.action]}</strong>
       <fieldset disabled={busy || !!attempt}>
+        {editor.action === 'REVISE' && editor.proposal.state === 'OBSERVADA' && editor.proposal.assignmentId && <>
+          <label>Asunto <input name="title" required defaultValue={editor.proposal.title} maxLength={250} /></label>
+          <label>Mensaje <textarea name="description" defaultValue={editor.proposal.description} maxLength={4000} /></label>
+          <label>Emitir documento de reemplazo<select name="documentType" required={editor.proposal.hasOfficialDocument}>
+            <option value="">Sin documento nuevo</option>
+            {types.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+          </select></label>
+        </>}
         {editor.action === 'CREATE' && <>
           <label>Título <input name="title" required maxLength={250} /></label>
           <label>Descripción <textarea name="description" maxLength={4000} /></label>
         </>}
-        {upload(editor.action) && <label>Archivo PDF <input name="file" type="file" accept="application/pdf,.pdf" required /></label>}
+        {upload(editor.action) && <label>Archivo PDF <input name="file" type="file" accept="application/pdf,.pdf" required={editor.action === 'CREATE' || editor.proposal.state !== 'OBSERVADA' || editor.proposal.hasOfficialDocument} /></label>}
         {!upload(editor.action) && <p>Versión {editor.proposal.versionId}</p>}
         {editor.action === 'FORMALIZE' && <>
           <label>
@@ -163,16 +207,25 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
             <option value="por-atender">Por atender</option><option value="por-conocimiento">Por conocimiento</option>
           </select></label>
         </>}
+        {editor.action === 'APPROVE' && <label><input type="checkbox" required /> He revisado la respuesta y sus documentos. Confirmo la atención de este encargo.</label>}
+        {editor.action === 'ELEVATE' && <>
+          <label>Mensaje de Jefatura <textarea name="reason" maxLength={4000} /></label>
+          <label><input type="checkbox" name="hideMessage" /> Mantener interno el mensaje del especialista</label>
+        </>}
         {needsReason(editor.action) && <label>Motivo <textarea name="reason" required maxLength={4000} /></label>}
         <button type="submit" className="button-primary">Confirmar {actions[editor.action].toLowerCase()}</button>
         <button type="button" className="button-secondary" onClick={() => setEditor(null)}>Cancelar</button>
       </fieldset>
     </form>}
-    <button type="button" className="button-secondary" disabled={busy} onClick={load}>Consultar propuestas</button>
+    <button type="button" className="button-secondary" disabled={busy} onClick={load}>{busy ? 'Consultando…' : result ? 'Actualizar respuestas' : 'Consultar respuestas'}</button>
     {message && <p role="alert">{message}</p>}
+    {result && result.proposals.every(p => p.status === 'AVAILABLE') && assignments.filter(row => row.active &&
+      !result.proposals.some(p => p.assignmentId === row.id)).map(row => <p key={row.id}>{row.responsible} · Sin respuesta registrada</p>)}
     {result && !result.proposals.length && <p>No hay propuestas registradas.</p>}
     {result?.proposals.map((p, i) => p.status === 'AVAILABLE' ? <div key={p.processId}>
-      <p>{p.title} · {p.state} · Revisión {p.revision}</p>
+      <p><strong>{p.authorUserId}</strong> {p.title} · {p.state} · Revisión {p.revision}</p>
+      {p.headComment && <p>Jefatura · {p.headComment}</p>}
+      {p.internalMessage && <p>Mensaje de uso interno. No se incluirá en la respuesta externa.</p>}
       {p.description && <p className="proposal-description">{p.description}</p>}
       {p.versions.map((v) => <button type="button" className="button-secondary" disabled={busy} key={v} onClick={() => open(p, v)}>Ver versión {v}</button>)}
       {p.observation && <p>Observación vigente · {p.observation}</p>}
@@ -181,8 +234,8 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
         <button type="button" className="button-secondary" disabled={busy || !!attempt} onClick={() => send({
           path: '/emission', body: JSON.stringify({ documentId, ...p.pendingEmission }),
         }, true)}>Conciliar formalización pendiente</button>}
-      {p.state === 'APROBADA' && !result.officialEmissionEnabled && <p>Formalización pendiente: emisión no habilitada para esta serie.</p>}
-      {p.state === 'APROBADA' && result.officialEmissionEnabled && !result.reconciliationPending && csrfToken &&
+      {!p.assignmentId && p.state === 'APROBADA' && !result.officialEmissionEnabled && <p>Formalización pendiente: emisión no habilitada para esta serie.</p>}
+      {!p.assignmentId && p.state === 'APROBADA' && result.officialEmissionEnabled && !result.reconciliationPending && csrfToken &&
         <button type="button" className="button-secondary" disabled={busy || !!attempt} onClick={() => begin('FORMALIZE', p)}>{actions.FORMALIZE}</button>}
       {result.writesEnabled && !result.reconciliationPending && csrfToken &&
         p.actions?.filter(action => actions[action]).map(action =>

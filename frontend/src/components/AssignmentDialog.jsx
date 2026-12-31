@@ -7,14 +7,16 @@ import { formatOfficialDocumentName } from '../utils/officialNumberPreview'
 import { identityForDisplay } from '../utils/documentIdentity'
 import './AssignmentDialog.css'
 
-const tabs = [['respond', 'Responder', 'review'], ['derive', 'Reasignar', 'users']]
+const assignmentTabs = [['respond', 'Responder', 'review'], ['derive', 'Reasignar', 'users']]
 const statusLabels = { ASIGNADO: 'Asignado', DESPACHADO: 'Despachado', ATENDIDO: 'Atendido' }
 
 /* eslint-disable react/prop-types */
-export function AssignmentDialog({ document, dispatch, assignment, now, onClose, respond, derive }) {
+export function AssignmentDialog({ document, dispatch = {}, assignment = {}, now, onClose, respond, derive, panels, summary, initialTab }) {
   const dialog = useRef(null)
   const id = useId()
-  const [tab, setTab] = useState('respond')
+  const tabs = panels ? panels.map(({ key, label, icon }) => [key, label, icon]) : assignmentTabs
+  const [selected, setTab] = useState(initialTab || tabs[0][0])
+  const tab = tabs.some(([key]) => key === selected) ? selected : tabs[0][0]
   const identity = identityForDisplay(document, dispatch)
   const number = document.documentNumber || (identity?.emissionStatus === 'recorded'
     ? formatOfficialDocumentName({ documentType: document.documentType, number: document.originalConsecutive,
@@ -29,7 +31,8 @@ export function AssignmentDialog({ document, dispatch, assignment, now, onClose,
   function navigate(event) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
-    const index = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : Number(tab === 'respond')
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+      (tabs.findIndex(([key]) => key === tab) + (event.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length
     setTab(tabs[index][0])
     event.currentTarget.querySelectorAll('[role=tab]')[index].focus()
   }
@@ -46,7 +49,7 @@ export function AssignmentDialog({ document, dispatch, assignment, now, onClose,
           <PdfPreview fitWidth declaredMimeType={document.mimeType} fileName={document.attachmentName} nodeId={document.id} />
         </section>
         <section className="assignment-dialog__work" aria-label="Gestión del encargo">
-          <section className="assignment-dialog__summary" aria-labelledby={id + '-summary'}>
+          {panels ? summary : <><section className="assignment-dialog__summary" aria-labelledby={id + '-summary'}>
             <h3 id={id + '-summary'}>Información del encargo</h3>
             <dl className="tracking-document-facts assignment-dialog__facts">
             <div><dt>Estado del encargo</dt><dd><span className="assignment-dialog__status">{statusLabels[assignment.status] || assignment.status}</span></dd></div>
@@ -58,19 +61,21 @@ export function AssignmentDialog({ document, dispatch, assignment, now, onClose,
             <div><dt>Fecha límite</dt><dd>{due ? <time dateTime={due}>{formatDeliveryDeadline(deadline)}</time> : 'No definida'}</dd></div>
             </dl>
           </section>
-          <section className="assignment-dialog__instruction"><h3>Instrucción de atención</h3><p>{dispatch.instruction || 'No registrada'}</p></section>
+          <section className="assignment-dialog__instruction"><h3>Instrucción de atención</h3><p>{dispatch.instruction || 'No registrada'}</p></section></>}
           <div className="tracking-tabs assignment-dialog__tabs" role="tablist" aria-label="Acciones del encargo" onKeyDown={navigate}>
             {tabs.map(([key, label, icon]) => <button key={key} id={id + '-' + key + '-tab'} type="button" className="button-secondary"
               role="tab" aria-selected={tab === key} aria-controls={id + '-' + key} tabIndex={tab === key ? 0 : -1}
               onClick={() => setTab(key)}><Icon name={icon} size={18} />{label}</button>)}
           </div>
+          {panels ? panels.map(({ key, content }) => <section key={key} role="tabpanel" id={id + '-' + key}
+            aria-labelledby={id + '-' + key + '-tab'} hidden={tab !== key}>{content}</section>) : <>
           <section role="tabpanel" id={id + '-respond'} aria-labelledby={id + '-respond-tab'} hidden={tab !== 'respond'}>
             {respond}
           </section>
           <section role="tabpanel" id={id + '-derive'} aria-labelledby={id + '-derive-tab'} hidden={tab !== 'derive'}>
             {derive ? <><p>La derivación agrega encargos a destinatarios autorizados y conserva tu encargo original.</p>{derive}</>
               : <p>La derivación de este encargo no está disponible con sus permisos o estado actuales.</p>}
-          </section>
+          </section></>}
         </section>
       </div>
     </div>

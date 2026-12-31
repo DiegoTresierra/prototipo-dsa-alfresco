@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { once } from 'node:events'
-import { attentionFixture, originalId, responseId } from './testFixtures/attention.js'
+import { actor, attentionFixture, originalId, responseId } from './testFixtures/attention.js'
 
 test('HTTP attention, existing institutional emission, verified response relation, and historical read authorization', async (t) => {
   const f = attentionFixture()
@@ -64,9 +64,10 @@ test('HTTP attention, existing institutional emission, verified response relatio
   const input = { documentId: originalId, assignmentId: root.recipients[1].id, requestKey: 'staff-attended', responseDocumentId: null }
   assert.equal((await post('/api/documents/assignments/attend', head, input)).status, 403)
   const done = await post('/api/documents/assignments/attend', staff, input)
-  assert.equal(done.status, 200)
-  assert.equal((await done.json()).assignment.status, 'ATENDIDO')
-  assert.equal((await post('/api/documents/assignments/attend', staff, input)).status, 200)
+  assert.equal(done.status, 403)
+  assert.equal((await done.json()).error, 'ATTENTION_REVIEW_REQUIRED')
+  // Seed a historical direct attention to check that it remains readable.
+  await f.repository.attendAssignment(input, actor('staff', 'especialista'))
   const history = await fetch(base + '/api/documents/dispatches?include=documents', { headers: staff })
   assert.equal(history.status, 200)
   assert.equal((await history.json()).documents[0].id, originalId, 'own attended history retains actor-ACL-authorized PDF read')

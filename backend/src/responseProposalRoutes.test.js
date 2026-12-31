@@ -121,7 +121,7 @@ test('REST submits, observes, replaces the PDF, elevates and verifies the exact 
   assert.equal(await reader.hasReviewAccess('original', f.sessions.foreign, { readableNode: f.state.original }), false)
   assert.deepEqual((await reader.list('original', f.sessions.head, { writesEnabled: true })).proposals[0].actions, ['OBSERVE', 'ELEVATE'])
   assert.deepEqual((await reader.list('original', f.sessions['wrong-head'], { writesEnabled: true })).proposals[0].actions, [])
-  assert.deepEqual((await reader.list('original', f.sessions.foreign, { writesEnabled: true })).proposals[0].actions, [])
+  assert.deepEqual((await reader.list('original', f.sessions.foreign, { writesEnabled: true })).proposals, [])
   await decision('OBSERVE', 'head', 'OBSERVADA')
   const observed = (await reader.list('original', f.sessions.author, { writesEnabled: true })).proposals[0]
   assert.equal(observed.observation, 'Corregir la respuesta')
@@ -138,8 +138,9 @@ test('REST submits, observes, replaces the PDF, elevates and verifies the exact 
   assert.equal(approved.approval.versionId, '1.1')
   assert.deepEqual(approved.versions, ['1.0', '1.1'])
   assert.ok((await reader.content('original', f.proposal.id, '1.1', f.sessions.direction)).includes(Buffer.from('Segunda versión')))
-  assert.deepEqual(f.envelope().dispatches, f.dispatches)
-  assert.deepEqual(f.envelope().history, f.history)
+  assert.equal(f.envelope().dispatches[0].recipients[0].status, 'ATENDIDO')
+  assert.deepEqual(f.envelope().history.slice(0, -1), f.history)
+  assert.equal(f.envelope().history.at(-1).approvedByUserId, 'direction')
 })
 
 for (const [role, recipient, state, attachment] of [
@@ -156,7 +157,7 @@ for (const [role, recipient, state, attachment] of [
     const input = { documentId: 'original', assignmentId: 'author-assignment', description: 'Atención registrada: análisis y revisión.',
       ...(attachment ? { file: pdf } : {}) }
     const baseline = f.state.postCount
-    assert.equal((await post(form({ ...input, description: '   ' }), '/submit')).status, 422)
+    assert.equal((await post(form({ documentId: input.documentId, assignmentId: input.assignmentId, description: '   ' }), '/submit')).status, 422)
     assert.equal((await post(form(input), '/submit', 'foreign')).status, 403)
     assert.equal((await post(form(input), '/submit', 'author', '')).status, 403)
     assert.equal(f.state.postCount, baseline)

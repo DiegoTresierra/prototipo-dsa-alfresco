@@ -31,6 +31,7 @@ frontend/artifacts/
 /docs/private/
 /docs/Informe_*.docx
 /backend/data/*.lock
+/backend/data/*.lock.stale-*.bak
 /backend/alfresco-model/backups/
 /backend/alfresco-model/emission-reconciliation.*.candidate.json
 /backend/alfresco-model/emission-reconciliation.*.approved.json

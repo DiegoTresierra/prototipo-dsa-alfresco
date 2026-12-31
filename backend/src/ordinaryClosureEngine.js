@@ -27,7 +27,7 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, placem
   const schemaVersion = executionMode === 'SIMULATED' ? 1 : 2
   const preflight = createClosurePreflight(settings, { fetchImpl, institutionalProvider, clock })
   async function execute(input, session, reconcile) {
-    if (!input || Object.keys(input).sort().join(',') !== 'documentId,expectedEnvelopeRevision,reason,requestKey,scope' ||
+    if (!input || Object.keys(input).sort().join(',') !== (input.finalResponse === undefined ? 'documentId,expectedEnvelopeRevision,reason,requestKey,scope' : 'documentId,expectedEnvelopeRevision,finalResponse,reason,requestKey,scope') ||
         !text(input.documentId) || !/^[A-Za-z0-9-]+$/.test(input.documentId) || !text(input.requestKey) ||
         typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 2000 ||
         !Number.isSafeInteger(input.expectedEnvelopeRevision) || input.expectedEnvelopeRevision < 0) fail('CLOSURE_INVALID_DECISION', 400)
@@ -53,7 +53,7 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, placem
       const id = closureOperationId(input.documentId, authority.userId, input.requestKey)
       let op = current.envelope.closureOperations?.find(o => o.id === id)
       const intent = { documentId: input.documentId, dependency, actorUserId: authority.userId, requestKey: input.requestKey,
-        reason: input.reason, expectedEnvelopeRevision: input.expectedEnvelopeRevision }
+        reason: input.reason, ...(input.finalResponse === undefined ? {} : { finalResponse: input.finalResponse }), expectedEnvelopeRevision: input.expectedEnvelopeRevision }
       if (op && op.payloadHash !== closureIntentHash(intent)) fail('CLOSURE_IDEMPOTENCY_CONFLICT')
       // Replays still revalidate ACL and institutional scope, not just possession of an operation key.
       let evaluated = await preflight({ documentId: input.documentId, scope: input.scope }, session)
@@ -74,7 +74,7 @@ function buildEngine(settings, { store, fetchImpl, institutionalProvider, placem
       if (!op && current.envelope.revision !== input.expectedEnvelopeRevision) fail('CLOSURE_STALE_REVISION')
       if (op && (current.envelope.revision !== op.expectedEnvelopeRevision + 1 || closureSourceHash(current.envelope) !== op.sourceHash || evaluationHash(evaluated) !== op.evaluationHash)) fail('CLOSURE_RECONCILIATION_CONFLICT')
       if (!op) {
-        await beforePrepare?.(input.documentId, current.envelope, dependency)
+        await beforePrepare?.(input.documentId, current.envelope, dependency, session, input.finalResponse)
         const filing = placement && await placement.prepare(input.documentId, dependency, current.envelope, session)
         op = { schemaVersion, executionMode, id, processId: closureProcessId(input.documentId, dependency), ...intent, phase: 'PREPARED', at: clock().toISOString(),
           payloadHash: closureIntentHash(intent), sourceHash: closureSourceHash(current.envelope), evaluationHash: evaluationHash(evaluated),

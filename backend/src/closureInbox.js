@@ -1,3 +1,4 @@
+import { listInstitutionalReceipts } from './institutionalReceipt.js'
 import { revalidateInstitutionalIdentity } from './institutionalIdentity.js'
 import { parseAssignments } from './alfrescoDispatchRepository.js'
 import { evidenceHash } from './closureEvidenceContract.js'
@@ -17,7 +18,13 @@ export function documentTimeline(envelope, closure) {
   const assignments = new Map(envelope.dispatches.flatMap(dispatch => dispatch.recipients.map(assignment => [assignment.id, { ...assignment, dispatch }])))
   const dispatches = new Map(envelope.dispatches.map(dispatch => [dispatch.id, dispatch]))
   const responses = new Map((envelope.responses || []).map(response => [response.documentId, response]))
-  const events = envelope.history.map(event => {
+  const scope = closure.evaluation?.scope?.dependency
+  const events = envelope.history.filter(event => {
+    if (!event.responseDocumentId || !scope) return true
+    const dependency = dispatches.get(event.dispatchId)?.senderDependency || responses.get(event.responseDocumentId)?.emitterDependency
+    return scope === dependency || envelope.closureOperations?.some(op => op.phase === 'COMMITTED' &&
+      op.dependency === dependency && op.finalResponse?.documentIds.includes(event.responseDocumentId))
+  }).map(event => {
     const dispatch = dispatches.get(event.dispatchId)
     const response = responses.get(event.responseDocumentId)
     const recipients = (event.assignmentIds || []).map(id => assignments.get(id)).filter(Boolean).map(assignment => ({
@@ -55,9 +62,23 @@ export function interventionAssignments(envelope, dependency) {
       assignedAt: dispatch.createdAt, instruction: dispatch.instruction,
     })))
 }
+// Listing work for a director is independent of permission to commit a closure.
+export function closureWork(envelope, dependency, category) {
+  const assignments = (envelope?.dispatches || []).flatMap(d => d.recipients)
+    .filter(a => a.dependency === dependency && a.status !== 'ANULADO')
+  const submitted = new Set((envelope?.reviewProcesses || []).filter(p =>
+    p.dependency === dependency && p.state === 'EN_REVISION_DIRECCION').map(p => p.assignmentId))
+  const attended = assignments.filter(a => a.status === 'ATENDIDO').length
+  const reviewing = assignments.filter(a => a.status !== 'ATENDIDO' && submitted.has(a.id)).length
+  const total = assignments.length
+  const stage = category === 'CERRADAS' ? 'closed'
+    : total && attended + reviewing === total ? 'review' : 'waiting'
+  return { stage, total, attended, reviewing, pending: total - attended - reviewing }
+}
+
 // Direct actor-ACL-filtered enumeration, never an indexed search or an Emitidos alias.
 // evaluate is the SAME protected service used by the existing single-document GET.
-export async function listClosureInbox(settings, session, evaluate, fetchImpl = globalThis.fetch) {
+export async function listClosureInbox(settings, session, evaluate, fetchImpl = globalThis.fetch, readReceipt, listReceipts = listInstitutionalReceipts) {
   const identity = await revalidateInstitutionalIdentity(settings, session, fetchImpl)
   if (identity.functionalRole !== 'direccion' || !session.capabilities?.includes('documents:read')) fail('CLOSURE_DIRECTION_REQUIRED', 403)
   const dependency = identity.dependency.toLowerCase()
@@ -72,50 +93,111 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
     try { return await r.json() } catch { fail('CLOSURE_INBOX_INVALID_RESPONSE') }
   }
   const memberships = new Map()
-  for (const folder of new Set(Object.values(folders).filter(v => typeof v === 'string' && v))) {
+  const documents = [], documentErrors = []
+  let readableFolders = 0
+  foldersLoop: for (const folder of new Set([folders.porAtender, folders.porConocimiento, folders.emitidos, folders.cerrados].filter(v => typeof v === 'string' && v))) {
     // Alfresco's collection is not a snapshot. A concurrent filing can change
     // totalItems between offset pages and make a valid inbox look malformed.
     // Retry the full enumeration in that case; never return a partial page set.
     let folderIds
     for (let attempt = 0; attempt < 3 && !folderIds; attempt++) {
       let skip = 0, total, restart = false
-      const ids = []
+      const ids = new Set()
+      let overlap = false
       while (!restart) {
-        const list = (await get(`/nodes/${encodeURIComponent(folder)}/children?where=%28assocType%3D%27cm%3Acontains%27%29&include=association&maxItems=100&skipCount=${skip}`)).list
+        let list
+        try { list = (await get(`/nodes/${encodeURIComponent(folder)}/children?include=association,content&maxItems=100&skipCount=${skip}`)).list }
+        catch (error) {
+          if (skip || error.status !== 403) throw error
+          documentErrors.push({ error: 'CLOSURE_INBOX_READ_DENIED' })
+          continue foldersLoop
+        }
         const p = list?.pagination
-        if (!Array.isArray(list?.entries) || list.entries.length > 100 || p?.skipCount !== skip || p.count !== list.entries.length ||
-            !Number.isSafeInteger(p.totalItems) || p.totalItems < 0 || typeof p.hasMoreItems !== 'boolean') fail('CLOSURE_INBOX_INVALID_PAGINATION')
-        if (total !== undefined && total !== p.totalItems) { restart = true; break }
-        total = p.totalItems
+        // Filtered Alfresco collections may omit totals or count inaccessible items.
+        // Follow hasMoreItems and advance by the number actually returned.
+        if (!Array.isArray(list?.entries) || list.entries.length > 100 || typeof p?.hasMoreItems !== 'boolean' ||
+            (p.skipCount != null && p.skipCount !== skip)) {
+          documentErrors.push({ error: 'CLOSURE_INBOX_INVALID_PAGINATION' })
+          continue foldersLoop
+        }
+        if (p.count != null && p.count !== list.entries.length) documentErrors.push({ error: 'CLOSURE_INBOX_INEXACT_COUNT' })
+        const reported = Number.isSafeInteger(p.totalItems) && p.totalItems >= 0 ? p.totalItems : undefined
+        if (total !== undefined && reported !== undefined && total !== reported && attempt < 2) { restart = true; break }
+        if (reported !== undefined) total = reported
+        const previousSize = ids.size
         for (const { entry } of list.entries) {
-          if (!entry?.id || typeof entry.id !== 'string' || entry.association?.assocType !== 'cm:contains') fail('CLOSURE_INBOX_INVALID_RESPONSE')
-          ids.push(entry.id)
+          if (!entry?.id || typeof entry.id !== 'string' || !entry.association?.assocType) fail('CLOSURE_INBOX_INVALID_RESPONSE')
+          if (entry.association.assocType !== 'cm:contains') continue
+          if (ids.has(entry.id)) overlap = true
+          ids.add(entry.id)
+        }
+        if (overlap) {
+          if (attempt === 2) fail('CLOSURE_INBOX_INVALID_PAGINATION', 503)
+          restart = true
+          break
         }
         skip += list.entries.length
-        if (skip > total || p.hasMoreItems !== (skip < total) || !list.entries.length && p.hasMoreItems) {
+        if (p.hasMoreItems && (ids.size === previousSize || skip >= 10000)) {
           restart = true
           break
         }
         if (!p.hasMoreItems) {
-          if (skip !== total || new Set(ids).size !== skip) restart = true
-          else folderIds = ids
+          if (total !== undefined && total !== skip || ids.size !== skip) {
+            if (attempt < 2) { restart = true; break }
+            documentErrors.push({ error: 'CLOSURE_INBOX_INEXACT_TOTAL' })
+          }
+          folderIds = ids
           break
         }
       }
     }
-    if (!folderIds) fail('CLOSURE_INBOX_INVALID_PAGINATION', 503)
+    if (!folderIds) {
+      documentErrors.push({ error: 'CLOSURE_INBOX_INVALID_PAGINATION' })
+      continue
+    }
+    readableFolders++
     for (const id of new Set(folderIds)) {
       if (!memberships.has(id)) memberships.set(id, new Set())
       memberships.get(id).add(folder)
     }
   }
-  const documents = [], documentErrors = []
-  for (const [id, memberOf] of memberships) {
+  // A secondary filing can be absent from the director's children listing.
+  // Discover it through the same scoped receipt reader used by Recibidos.
+  const receiptIds = new Set()
+  if (readReceipt) {
+    try {
+      for (const { id, folderId } of await listReceipts(settings, session, fetchImpl)) {
+        if (!folderId || ![folders.porAtender, folders.cerrados].includes(folderId)) continue
+        if (!memberships.has(id)) memberships.set(id, new Set())
+        memberships.get(id).add(folderId)
+        receiptIds.add(id)
+      }
+    } catch { documentErrors.push({ error: 'CLOSURE_RECEIPT_DISCOVERY_INCOMPLETE' }) }
+  }
+  if (!readableFolders && !memberships.size) {
+    if (documentErrors.every(e => e.error === 'CLOSURE_INBOX_READ_DENIED')) fail('CLOSURE_INBOX_READ_DENIED', 403)
+    fail('CLOSURE_INBOX_INVALID_PAGINATION', 503)
+  }
+  async function inspect([id, memberOf]) {
     let node
     try { node = (await get(`/nodes/${encodeURIComponent(id)}?include=properties,aspectNames`)).entry }
-    catch (e) { documentErrors.push({ documentId: id, error: e.message }); continue }
+    catch (e) {
+      if (e.status === 403 && readReceipt && (memberOf.has(folders.porAtender) || memberOf.has(folders.cerrados))) {
+        try {
+          const receipt = await readReceipt(id, session, { includeClosed: true })
+          if (receipt && memberOf.has(receipt.folderId)) node = receipt.node
+        } catch { /* Report partial coverage without disclosing denied metadata. */ }
+      }
+      if (!node) { documentErrors.push({ documentId: id, error: e.message }); return }
+    }
+    if (receiptIds.has(id) && !node?.properties?.['gd:asignaciones']) {
+      try {
+        const receipt = await readReceipt(id, session, { includeClosed: true })
+        if (receipt?.node?.id === id && memberOf.has(receipt.folderId)) node = receipt.node
+      } catch { documentErrors.push({ documentId: id, error: 'CLOSURE_RECEIPT_UNAVAILABLE' }) }
+    }
     if (node?.id !== id) fail('CLOSURE_INBOX_INVALID_RESPONSE')
-    if (node.isFile !== true || node.nodeType !== 'cm:content' || node.content?.mimeType !== 'application/pdf') continue
+    if (node.isFile !== true || node.nodeType !== 'cm:content' || node.content?.mimeType !== 'application/pdf') return
     let result, envelope
     try {
       envelope = parseAssignments(node.properties?.['gd:asignaciones'], id)
@@ -124,7 +206,7 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
         envelope.closureEvidence?.classifications?.some(c => c.dependency === dependency)
       // Unclassified received documents remain visible as indeterminate. Bare emitted
       // originals without an intervention are not candidates just because of their folder.
-      if (!own && !memberOf.has(folders.porAtender) && !memberOf.has(folders.porConocimiento) && !memberOf.has(folders.cerrados)) continue
+      if (!own && !memberOf.has(folders.porAtender) && !memberOf.has(folders.porConocimiento) && !memberOf.has(folders.cerrados)) return
       result = await evaluate(id, session)
       // The list metadata and the protected evaluation must describe the same
       // snapshot. A successful evaluation cannot certify older responsibilities.
@@ -140,13 +222,21 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
     // Expose the evaluated summary without the raw envelope or other actors' intent payloads.
     const properties = { ...node.properties }
     delete properties['gd:asignaciones']
-    documents.push({ ...node, properties, closure: { ...result, category: closureCategory(result), key: `${id}:${dependency}`, dependency,
+    const category = closureCategory(result)
+    const work = closureWork(envelope, dependency, category)
+    documents.push({ ...node, properties, closure: { ...result, category, work, key: `${id}:${dependency}`, dependency,
       documentTimeline: trace,
       assignments,
-      responsibleUserIds: [...new Set(assignments.map(a => a.userId))],
+      responsibleUserIds: [...new Set(assignments.filter(a => a.status !== 'ANULADO').map(a => a.userId))],
       // This metadata snapshot is for display only; actions must obtain a fresh evaluation.
       compliance: value.preliminaryCompliance } })
   }
+  const entries = [...memberships]
+  for (let index = 0; index < entries.length; index += 4) {
+    await Promise.all(entries.slice(index, index + 4).map(inspect))
+  }
+  const order = new Map(entries.map(([id], i) => [id, i]))
+  documents.sort((a, b) => order.get(a.id) - order.get(b.id))
   const complete = !documentErrors.length && documents.every(d => !d.closure.evaluationFailed)
   return { source: 'alfresco', semantics: 'dependency-closure-interventions', dependency, documents, documentErrors,
     complete, coverage: { complete, scope: 'configured-institutional-trays' },

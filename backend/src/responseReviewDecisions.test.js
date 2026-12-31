@@ -29,7 +29,9 @@ test('specialist presents to verified head, observations survive revision, head 
   assert.equal(event.actorUserId, 'direction'); assert.equal(event.actorRole, 'direccion')
   assert.equal(event.at, '2026-11-19T16:00:00.000Z')
   assert.ok(r.process.events.some((e) => e.action === 'OBSERVE' && e.reason === 'Corregir la respuesta'))
-  assert.deepEqual(f.envelope().dispatches, f.dispatches); assert.deepEqual(f.envelope().history, f.history)
+  assert.equal(f.envelope().dispatches[0].recipients[0].status, 'ATENDIDO')
+  assert.equal(f.envelope().dispatches[1].recipients[0].status, 'ASIGNADO')
+  assert.equal(f.envelope().history.at(-1).approvedByUserId, 'direction')
   assert.equal(f.state.original.properties['gd:estado'], 'PENDIENTE')
 })
 
@@ -43,8 +45,7 @@ test('head and direction start directly at direction review; direction can retur
   }
   const f = await setup('direccion')
   const provider = { resolveReviewers: async () => ({ verified: true, reviewers: [{ userId: 'author', groupIds: ['GROUP_DIRECTION'] }] }) }
-  await f.service(provider).decide(f.input('SUBMIT'), f.sessions.author)
-  await assert.rejects(f.service(provider).decide(f.input('APPROVE'), f.sessions.author), /SELF_APPROVAL_POLICY_PENDING/)
+  await assert.rejects(f.service(provider).decide(f.input('SUBMIT'), f.sessions.author), /REVIEW_REVIEWER_CHANGED/)
 })
 
 test('supervisor absent, ambiguous, wrong actor, changing routing and department mismatch deny decisions', async () => {
@@ -167,4 +168,16 @@ test('strict decision history rejects changed actor, recipient and hash; limits 
   g.state.original.properties['gd:asignaciones'] = JSON.stringify(envelope)
   await assert.rejects(g.service().decide(g.input('SUBMIT'), g.sessions.author), /SIZE_LIMIT/)
   assert.equal(g.envelope().reviewOperations.length, 1, 'no decision intention was written')
+})
+
+test('direct specialist assignment returns to the assigning director and approval attends once', async () => {
+  const f = await setup('especialista', { direct: true })
+  const service = f.service()
+  const result = await service.decide(f.input('SUBMIT'), f.sessions.author)
+  assert.equal(result.process.state, 'EN_REVISION_DIRECCION')
+  assert.equal(result.process.events.at(-1).review.recipient.userId, 'direction')
+  const approve = f.input('APPROVE')
+  await service.decide(approve, f.sessions.direction)
+  await service.decide(approve, f.sessions.direction)
+  assert.equal(f.envelope().history.filter(e => e.reviewProcessId === result.process.id).length, 1)
 })

@@ -130,7 +130,7 @@ export function DispatchTracking({ title, description, documents, dispatchRecord
           {detail.loading && !closed && <p role="status">Consultando el estado de cierre…</p>}
           {detail.error && <p className="form-message" role="status">{closed
             ? 'El cierre est? acreditado. No se pudo actualizar su registro en esta consulta.'
-            : 'No se pudo actualizar la verificaci?n del cierre. Vuelve a abrir el detalle para reintentar.'}</p>}
+            : 'No se pudo actualizar la verificación del cierre. Vuelve a abrir el detalle para reintentar.'}</p>}
           {!detail.loading && detail.closure?.uncertain && !closed && <p className="form-message" role="status">El registro de cierre requiere verificación adicional.</p>}
           {!detail.loading && !displayedTimeline.length && <p role="status">No hay eventos de recorrido disponibles para este documento.</p>}
           <DocumentTimeline events={displayedTimeline} showTechnicalReferences />

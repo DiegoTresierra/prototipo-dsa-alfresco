@@ -43,8 +43,8 @@ export function fixture() {
       if (method === 'GET') return json({ entry: structuredClone(original) })
       assert.equal(method, 'PUT')
       const body = JSON.parse(options.body)
-      assert.deepEqual(Object.keys(body.properties), ['gd:asignaciones'])
-      original.properties['gd:asignaciones'] = body.properties['gd:asignaciones']
+      assert.ok(Object.keys(body.properties).every(key => ['gd:asignaciones', 'gd:responsablesActuales', 'gd:dependenciasResponsablesActuales'].includes(key)))
+      Object.assign(original.properties, body.properties)
       state.onOriginalPut?.(JSON.parse(body.properties['gd:asignaciones']))
       if (state.failure === 'final-put' && JSON.parse(body.properties['gd:asignaciones']).reviewOperations?.at(-1)?.phase === 'COMMITTED') { state.failure = ''; throw new Error('timeout-after-final-put') }
       return json({ entry: original })

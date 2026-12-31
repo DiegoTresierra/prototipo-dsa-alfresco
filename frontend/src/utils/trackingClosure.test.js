@@ -35,3 +35,9 @@ test('uses a receipt bound to the exact original and rejects a different documen
   assert.deepEqual(trackingClosure({ id: document.id }, assignments, result).finalClosure, receipt)
   assert.equal(trackingClosure({ id: 'other' }, assignments, result).closed, false)
 })
+
+test('an explicit uncertainty takes precedence over historical closure', () => {
+  const state = trackingClosure(document, assignments, { closed: false, uncertain: true })
+  assert.equal(state.closed, false)
+  assert.equal(state.finalClosure, null)
+})

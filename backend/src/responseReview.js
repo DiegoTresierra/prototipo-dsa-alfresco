@@ -64,14 +64,14 @@ export function applyReviewEvent(process, event, authority = {}) {
   }
   if (event.review !== undefined) {
     const r = event.review
-    if (!exact(r, ['schemaVersion', 'processId', 'affectedRevision', 'snapshot', 'recipient']) || r.schemaVersion !== 1 || r.processId !== process.id ||
+    if (!exact(r, ['schemaVersion', 'processId', 'affectedRevision', 'snapshot', 'recipient', ...(event.action === 'ELEVATE' && typeof r?.hideMessage === 'boolean' ? ['hideMessage'] : [])]) || r.schemaVersion !== 1 || r.processId !== process.id ||
         r.affectedRevision !== event.expectedRevision || !same(r.snapshot, process.snapshot) ||
         !['SUBMIT', 'OBSERVE', 'ELEVATE', 'RETURN', 'APPROVE'].includes(event.action)) fail('REVIEW_INVALID_DECISION', 422)
     if (authority.reviewerVerified !== true) fail('REVIEW_REVIEWER_NOT_VERIFIED', 403)
     if (event.action === 'APPROVE' ? r.recipient !== null :
       !exact(r.recipient, ['userId', 'functionalRole', 'dependency']) || !text(r.recipient.userId) || !roles.includes(r.recipient.functionalRole) || r.recipient.dependency !== process.dependency) fail('REVIEW_INVALID_RECIPIENT', 422)
     if (event.action === 'SUBMIT' && process.state === 'OBSERVADA') fail('REVIEW_NEW_REVISION_REQUIRED')
-    const expectedRole = event.action === 'SUBMIT' ? process.authorRole === 'especialista' ? 'jefe-unidad' : 'direccion' : event.action === 'ELEVATE' ? 'direccion' : process.authorRole
+    const expectedRole = event.action === 'SUBMIT' ? process.authorRole === 'especialista' && r.recipient?.functionalRole !== 'direccion' ? 'jefe-unidad' : 'direccion' : event.action === 'ELEVATE' ? 'direccion' : process.authorRole
     if (r.recipient && r.recipient.functionalRole !== expectedRole) fail('REVIEW_INVALID_RECIPIENT', 422)
     if (['OBSERVE', 'RETURN'].includes(event.action) && r.recipient.userId !== process.authorUserId) fail('REVIEW_INVALID_RECIPIENT', 422)
     if (event.action !== 'SUBMIT') {
@@ -94,7 +94,7 @@ export function applyReviewEvent(process, event, authority = {}) {
     if (event.snapshot !== null || !snapshot) fail('REVIEW_INVALID_SNAPSHOT', 422)
     if (event.action === 'SUBMIT' && author && ['BORRADOR', 'OBSERVADA'].includes(state)) {
       if (event.actorRole === 'especialista' && authority.supervisorVerified !== true) fail('ORGANIZATIONAL_HIERARCHY_PENDING', 503)
-      state = event.actorRole === 'especialista' ? 'EN_REVISION_JEFATURA' : 'EN_REVISION_DIRECCION'
+      state = event.actorRole === 'especialista' && event.review?.recipient?.functionalRole !== 'direccion' ? 'EN_REVISION_JEFATURA' : 'EN_REVISION_DIRECCION'
     } else if (event.action === 'OBSERVE' && state === 'EN_REVISION_JEFATURA' && event.actorRole === 'jefe-unidad' && authority.supervisorVerified === true && event.reason.trim()) state = 'OBSERVADA'
     else if (event.action === 'ELEVATE' && state === 'EN_REVISION_JEFATURA' && event.actorRole === 'jefe-unidad' && authority.supervisorVerified === true) state = 'EN_REVISION_DIRECCION'
     else if (event.action === 'RETURN' && state === 'EN_REVISION_DIRECCION' && event.actorRole === 'direccion' && event.reason.trim()) state = 'OBSERVADA'
@@ -126,6 +126,10 @@ export function validateReviewProcesses(processes, documentId, assignments) {
     let replay = { ...p, revision: 0, state: 'BORRADOR', snapshot: null, events: [], approval: null, emissionDocumentId: null }
     for (const event of p.events) {
       if (!replay.revision && event.action !== 'CREATE' || replay.revision && event.action === 'CREATE') fail('REVIEW_INVALID_HISTORY', 422)
+      if (event.action === 'SUBMIT' && p.authorRole === 'especialista' && event.review?.recipient?.functionalRole === 'direccion') {
+        const assignment = assignments.get(p.assignmentId)
+        if (assignment?.senderRole !== 'direccion' || assignment.senderUserId !== event.review.recipient.userId) fail('REVIEW_INVALID_RECIPIENT', 422)
+      }
       const next = applyReviewEvent(replay, event, { verified: true, supervisorVerified: true, emissionVerified: true, reviewerVerified: true })
       if (next.revision !== replay.revision + 1 || replay.events.length && Date.parse(event.at) < Date.parse(replay.events.at(-1).at)) fail('REVIEW_INVALID_HISTORY', 422)
       replay = next

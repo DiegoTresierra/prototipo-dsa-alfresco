@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { listClosureInbox, closureCategory } from './closureInbox.js'
+import { listClosureInbox, closureCategory, closureWork } from './closureInbox.js'
 import { identityResponse } from './testFixtures/institutionalIdentity.js'
 import { evaluateClosure } from './closureEvaluation.js'
 import { evidenceHash } from './closureEvidenceContract.js'
@@ -182,4 +182,69 @@ test('changed metadata or assignments between enumeration and evaluation cannot 
   assert.equal(r.documents[0].closure.category, 'PENDIENTES')
   assert.ok(r.documents[0].closure.evaluation.blockingReasons.includes('CLOSURE_STALE_EVALUATION'))
   assert.equal(r.counts, null); assert.equal(r.complete, false)
+})
+
+test('review queue follows the local assignments even when placement prevents closure', () => {
+  const f = fixture()
+  const envelope = f.add('review')
+  const [a, b] = envelope.dispatches[0].recipients
+  assert.equal(closureWork(envelope, 'dsa', 'PENDIENTES').stage, 'review')
+  assert.equal(closureWork(envelope, 'dti', 'APTAS').stage, 'waiting')
+  b.status = 'ASIGNADO'
+  assert.equal(closureWork(envelope, 'dsa', 'PENDIENTES').stage, 'waiting')
+  envelope.reviewProcesses = [{ dependency: 'dsa', assignmentId: b.id, state: 'EN_REVISION_DIRECCION' }]
+  assert.deepEqual(closureWork(envelope, 'dsa', 'PENDIENTES'), { stage: 'review', total: 2, attended: 1, reviewing: 1, pending: 0 })
+  assert.equal(closureWork(envelope, 'dsa', 'CERRADAS').stage, 'closed')
+  envelope.reviewProcesses[0].state = 'EN_REVISION_JEFATURA'
+  assert.equal(closureWork(envelope, 'dsa', 'PENDIENTES').stage, 'waiting')
+  a.status = b.status = 'ANULADO'
+  assert.equal(closureWork(envelope, 'dsa', 'APTAS').stage, 'waiting')
+})
+test('a denied node needs a verified receipt in the enumerated folder to be listed', async () => {
+  const f = fixture()
+  f.add('receipt')
+  f.state.deny = 'receipt'
+  const read = folderId => listClosureInbox(f.settings, f.session, f.evaluate, f.fetch,
+    async id => ({ folderId, node: f.nodes.get(id) }))
+  assert.equal((await read('dti-attention')).documents.length, 0)
+  assert.equal((await read('dsa-attention')).documents[0].closure.work.stage, 'review')
+})
+
+test('denied access to another tray does not hide a completed assignment', async () => {
+  const f = fixture()
+  f.add('ready')
+  f.state.deny = 'dsa-knowledge'
+  const result = await f.read()
+  assert.equal(result.complete, false)
+  assert.equal(result.counts, null)
+  assert.equal(result.documents[0].closure.work.stage, 'review')
+})
+
+for (const mode of ['omitted', 'inexact', 'stalled']) {
+  test('retains attended documents when pagination is ' + mode, async () => {
+    const f = fixture()
+    f.add('one'); f.add('two')
+    const fetch = async (url, options) => {
+      const response = await f.fetch(url, options)
+      if (!url.includes('/children')) return response
+      const { list } = await response.json()
+      if (mode === 'omitted') delete list.pagination.totalItems
+      if (mode === 'inexact') list.pagination.totalItems += 2
+      if (mode === 'stalled' && url.includes('dsa-knowledge')) list.pagination.hasMoreItems = true
+      return Response.json({ list })
+    }
+    const result = await listClosureInbox(f.settings, f.session, f.evaluate, fetch)
+    assert.deepEqual(result.documents.map(d => d.id), ['one', 'two'])
+    assert.equal(result.complete, mode === 'omitted')
+  })
+}
+
+test('a completed secondary receipt missing from the director listing appears once for review', async () => {
+  const f = fixture()
+  f.add('secondary', [])
+  f.state.deny = 'secondary'
+  const result = await listClosureInbox(f.settings, f.session, f.evaluate, f.fetch,
+    async id => ({ folderId: 'dsa-attention', node: f.nodes.get(id) }),
+    async () => [{ id: 'secondary', folderId: 'dsa-attention' }, { id: 'outside', folderId: 'dti-attention' }])
+  assert.deepEqual(result.documents.map(d => [d.id, d.closure.work.stage]), [['secondary', 'review']])
 })

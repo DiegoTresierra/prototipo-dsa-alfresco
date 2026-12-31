@@ -1,4 +1,4 @@
-import { parseAssignments, maxAssignmentBytes } from './alfrescoDispatchRepository.js'
+import { parseAssignments, projections, maxAssignmentBytes } from './alfrescoDispatchRepository.js'
 import { applyReviewEvent, reviewHash, proposalMetadataHash, verifyProposalPdf } from './responseReview.js'
 import { isServiceIdentity, revalidateInstitutionalIdentity, readInstitutionalGroups, resolveInstitutionalDocumentIdentity } from './institutionalIdentity.js'
 import { createResponseProposalReader } from './responseProposalReader.js'
@@ -87,12 +87,17 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
     const current = await readOriginal(id, session)
     if (current.raw !== raw) fail('PROPOSAL_EXTERNAL_MODIFICATION')
     assertEnvelopeExtensionsPreserved(current.envelope, envelope)
+    const projected = projections(envelope)
+    const changed = JSON.stringify(projected) !== JSON.stringify(projections(current.envelope))
     await beginInstitutionalWriteIntent(settings, id, envelope)
     await request(`/nodes/${e(id)}`, current.receipt || session, { method: 'PUT', body: {
-      aspectNames: [...new Set([...(current.node.aspectNames || []), 'gd:tramite'])], properties: { 'gd:asignaciones': serialized },
+      aspectNames: [...new Set([...(current.node.aspectNames || []), 'gd:tramite'])], properties: { 'gd:asignaciones': serialized, ...(changed ? projected : {}) },
     } })
     const after = await readOriginal(id, session)
-    if (after.raw !== serialized) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+    if (after.raw !== serialized || changed && Object.entries(projected).some(([key, expected]) => {
+      const actual = after.node.properties?.[key] ?? []
+      return !Array.isArray(actual) || JSON.stringify([...actual].sort()) !== JSON.stringify(expected)
+    })) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
     return after
   }
   async function versions(id, session) { return entries(`/nodes/${e(id)}/versions`, session) }

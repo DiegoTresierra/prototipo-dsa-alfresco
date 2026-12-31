@@ -59,6 +59,11 @@ test('actual HTTP mapping and React workspace render institutional historical or
     assert.match(official, /status-label[^>]*>Por atender/)
     const detail = renderMine(inbox, { openDocumentId: own.id })
     assert.match(detail, /<dialog[^>]*my-document-dialog/)
+    assert.equal(detail.match(/<dialog\b/g).length, 1)
+    const unaddressed = { ...own, recipientDependencyId: '', recipientName: '' }
+    const linkProps = { openDocumentId: own.id, showClosure: true, canLinkExisting: true }
+    assert.match(renderMine({ documents: [unaddressed] }, linkProps), /Elegir antecedente/)
+    assert.doesNotMatch(renderMine({ documents: [{ ...own, recipientName: 'Unidad' }] }, linkProps), /Elegir antecedente/)
     assert.match(detail, /Detalle del documento/)
     assert.match(detail, /Cerrar detalle/)
     assert.match(detail, /Ver PDF/)

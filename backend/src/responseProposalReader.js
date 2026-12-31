@@ -56,6 +56,8 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
     const operations = envelope.reviewOperations || []
     return { pending: operations.some(o => o.dependency === session.dependency?.toLowerCase() && o.phase !== 'COMMITTED'),
       items: (envelope.reviewProcesses || []).map((p) => ({ ...p,
+        hasOfficialDocument: envelope.dispatches.some(d => d.recipients.some(a => a.id === p.assignmentId &&
+          a.responses?.some(r => !r.supersededBy && r.contentSha256 === p.snapshot.contentSha256))),
         pendingOperation: operations.find((o) => o.processId === p.id && o.phase !== 'COMMITTED') || null })) }
   }
   async function participant(p, session) {
@@ -113,6 +115,9 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
       }
       return false
     },
+    async approvedMessage(process, session) {
+      return (await inspect(process, process.originalDocumentId, session, process.snapshot.versionId)).metadata.description
+    },
     async verifyVersion(process, versionId, session) {
       return (await inspect(process, process.originalDocumentId, session, versionId)).bytes
     },
@@ -121,6 +126,7 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
       const { pending, items } = await processes(documentId, session)
       for (const p of items) {
         try {
+          if (session.dependency && p.dependency !== session.dependency.toLowerCase()) continue
           if (routedOnly && !await participant(p, session)) continue
           const pendingEmission = p.pendingOperation?.action === 'EMIT' && p.state === 'APROBADA' &&
             p.pendingOperation.actorUserId === session.alfresco?.id && session.authorizationStatus === 'active' &&
@@ -132,7 +138,8 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
           }
           const verified = await inspect(p, documentId, session)
           const offeredActions = writesEnabled ? proposalActions(p, session) : []
-          result.push({ ...verified.metadata,
+          const elevated = p.events.findLast(e => e.action === 'ELEVATE' && e.review?.snapshot.versionId === p.snapshot.versionId)
+          result.push({ ...verified.metadata, ...(elevated ? { headComment: elevated.reason, internalMessage: elevated.review.hideMessage === true } : {}), assignmentId: p.assignmentId, hasOfficialDocument: p.hasOfficialDocument, authorUserId: p.authorUserId,
             actions: offeredActions.length && await participant(p, session) ? offeredActions : [],
             observation: p.state === 'OBSERVADA' ? p.events.at(-1)?.reason || '' : '',
             ...(p.state === 'APROBADA' ? { approval: p.approval } : {}),
@@ -154,7 +161,7 @@ export function createResponseProposalReader(settings, fetchImpl = (...args) => 
     },
     async content(documentId, processId, versionId, session) {
       const p = (await processes(documentId, session)).items.find((p) => p.id === processId)
-      if (!p) fail('PROPOSAL_INACCESSIBLE', 403)
+      if (!p || session.dependency && p.dependency !== session.dependency.toLowerCase()) fail('PROPOSAL_INACCESSIBLE', 403)
       if (p.pendingOperation) fail('PROPOSAL_RECONCILIATION_REQUIRED', 409)
       return (await inspect(p, documentId, session, versionId)).bytes
     },

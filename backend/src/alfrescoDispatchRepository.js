@@ -1,3 +1,4 @@
+import { publishedResponses } from './finalResponse.js'
 import { dependencyForDocumentCode } from './documentIdentity.js'
 import { officeKey } from './officeScope.js'
 import { randomUUID, createHash } from 'node:crypto'
@@ -293,6 +294,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     }
     await readScopedDocument(input.documentId, session, verifyPilotDocumentScope, 'dispatch', input.originAssignmentId)
     const { node, envelope, raw } = await read(input.documentId)
+    await assertCurrentDocument(node, session)
     await assertObligationWriteAllowed(settings, input.documentId, envelope, input.senderDependency, fetchImpl, raw)
     if (!node.allowableOperations?.includes('update')) fail('DISPATCH_NODE_UPDATE_DENIED', 403)
     const existing = envelope.dispatches.find((record) => record.senderUserId === input.senderUserId && record.requestKey === input.requestKey)
@@ -453,16 +455,30 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
   async function referenceExists(responseId, originalId, authorization) {
     return (await referenceTargets(responseId, authorization)).includes(originalId)
   }
+  async function assertCurrentDocument(node, session) {
+    if (!node.aspectNames?.includes('cm:referencing')) return
+    for (const originalId of await referenceTargets(node.id, session.authorization)) {
+      const original = await readWorkflowDocument(originalId, session)
+      if (original.envelope.dispatches.some(d => d.recipients.some(a =>
+        a.responses?.some(r => r.documentId === node.id && r.supersededBy)))) fail('RESPONSE_NOT_AVAILABLE', 409)
+    }
+  }
   async function validateResponse(input, session) {
     if (!canLinkResponse(session) || input.responseDocumentId === input.documentId || !input.responseDocumentId) fail('RESPONSE_EMISSION_NOT_ALLOWED', 403)
     const response = await read(input.responseDocumentId, session.authorization)
     const folder = settings.officeInboxNodeIds?.[String(session.dependency).toUpperCase()]?.emitidos
     if (response.node.nodeType !== 'cm:content' || response.node.createdByUser?.id !== (session.alfresco?.id || session.user?.id) || !folder ||
         !await belongsToFolder(response.node.id, [folder], session.authorization, request)) fail('RESPONSE_NOT_OWN_EMISSION', 403)
+    await assertCurrentDocument(response.node, session)
+    const properties = response.node.properties || {}
+    if (properties['gd:dependenciaDestino'] || properties['gd:destinatario'] ||
+        response.envelope.officialEmissions?.some(item => item.recipient || item.specificRecipient) ||
+        ['ANULADO', 'ANULADA'].includes(String(properties['gd:estado']).toUpperCase())) fail('RESPONSE_NOT_AVAILABLE', 409)
     const origin = response.node.properties?.['gd:dependenciaOrigen']
     if (origin && String(origin).toLowerCase() !== String(session.dependency).toLowerCase()) fail('RESPONSE_ORIGIN_CONFLICT', 409)
     let official
     try { official = decodeEmissionMetadata(response.node) } catch { fail('RESPONSE_OFFICIAL_DOCUMENT_REQUIRED', 409) }
+    if (official.delivery) fail('RESPONSE_NOT_AVAILABLE', 409)
     if (official.actorId !== response.node.createdByUser.id || !response.node.aspectNames?.includes('gd:identificacion') ||
         dependencyForDocumentCode(official.documentCode) !== String(session.dependency).toUpperCase() ||
         !/^\d{4}-\d{2}-\d{2}$/.test(response.node.properties?.['gd:fechaDocumento'] || '')) fail('RESPONSE_OFFICIAL_DOCUMENT_REQUIRED', 409)
@@ -477,8 +493,10 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     return { node: response.node, contentSha256: reviewHash(bytes), fingerprint: reviewHash(JSON.stringify([official, response.node.properties['gd:fechaDocumento'], reviewHash(bytes)])) }
   }
   function assertResponseApproval(envelope, verified) {
+    // Standalone official documents can be attached before review. Emissions produced
+    // by the approval engine must still match their original signed-off version.
+    if (!envelope.reviewProcesses?.some(p => p.emissionDocumentId === verified.node.id)) return
     assertReviewResponseLink(envelope, verified.node.id)
-    if (!envelope.reviewProcesses?.length) return // No universal approval for own official documents.
     const p = envelope.reviewProcesses.find(p => p.state === 'EMITIDA' && p.emissionDocumentId === verified.node.id)
     const receipt = p?.events.find(e => e.action === 'EMIT' && e.emission?.record.documentId === verified.node.id)?.emission
     if (receipt?.contentSha256 !== verified.contentSha256) fail('RESPONSE_APPROVED_CONTENT_CHANGED', 409)
@@ -514,7 +532,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       verifyTrialStage(trial, value.envelope, 2, input.assignmentId)
       if (input.responseDocumentId) {
         const links = [...(value.envelope.responses || []), ...value.envelope.dispatches.flatMap((dispatch) => dispatch.recipients).flatMap((assignment) => assignment.responses || [])]
-        if (!links.some((response) => response.documentId === input.responseDocumentId && response.linkedByUserId === value.assignment.userId)) fail('ATTENTION_RESPONSE_NOT_LINKED', 409)
+        if (!links.some((response) => !response.supersededBy && response.documentId === input.responseDocumentId && response.linkedByUserId === value.assignment.userId)) fail('ATTENTION_RESPONSE_NOT_LINKED', 409)
         await read(input.responseDocumentId, session.authorization)
         if (!await referenceExists(input.responseDocumentId, input.documentId, value.receiptAuthorization || session.authorization)) fail('ATTENTION_RESPONSE_NOT_LINKED', 409)
       }
@@ -580,7 +598,9 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
         return attentionResult(value)
       }
       if (value.assignment && !assignmentIsActive(value.assignment)) fail('ASSIGNMENT_NOT_ACTIVE', 409)
-      assertReviewResponseLink(value.envelope, input.responseDocumentId)
+      if (value.envelope.reviewOperations?.some(o => o.phase !== 'COMMITTED')) fail('REVIEW_RECONCILIATION_REQUIRED', 409)
+      const ownReviews = value.envelope.reviewProcesses?.filter(p => p.assignmentId === input.assignmentId) || []
+      if (value.assignment && ownReviews.some(p => !['OBSERVADA', 'BORRADOR'].includes(p.state))) fail('RESPONSE_REVIEW_IN_PROGRESS', 409)
       await assertObligationWriteAllowed(settings, input.documentId, value.envelope, String(session.dependency).toLowerCase(), fetchImpl, value.raw)
       const existing = [...(value.envelope.responses || []), ...value.envelope.dispatches.flatMap((dispatch) => dispatch.recipients).flatMap((assignment) => assignment.responses || [])]
       if (existing.some((response) => response.documentId === input.responseDocumentId)) fail('RESPONSE_ALREADY_LINKED', 409)
@@ -594,7 +614,12 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
       const at = new Date().toISOString()
       const owner = assignment || next
       owner.responses ||= []
-      owner.responses.push({ documentId: response.id, originalDocumentId: input.documentId, linkedAt: at,
+      if (assignment && ownReviews.some(p => p.state === 'OBSERVADA')) {
+        for (const previous of owner.responses) {
+          if (!previous.supersededBy) previous.supersededBy = response.id
+        }
+      }
+      owner.responses.push({ contentSha256: verified.contentSha256, documentId: response.id, originalDocumentId: input.documentId, linkedAt: at,
         linkedByUserId: session.alfresco?.id || session.user?.id, emitterDependency: String(session.dependency).toLowerCase(), emittedByUserId: response.createdByUser.id })
       next.revision++
       next.history.push({ id: randomUUID(), action, at, actorUserId: session.alfresco?.id || session.user?.id,
@@ -623,7 +648,7 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
     for (const node of new Map(nodes.map(n => [n.id, n])).values()) {
       try { verified.push((await validateResponse({ responseDocumentId: node.id }, session)).node) }
       catch (e) {
-        if (['RESPONSE_OFFICIAL_DOCUMENT_REQUIRED', 'RESPONSE_ORIGIN_CONFLICT', 'RESPONSE_NOT_OWN_EMISSION'].includes(e.message)) continue
+        if (['RESPONSE_NOT_AVAILABLE', 'RESPONSE_OFFICIAL_DOCUMENT_REQUIRED', 'RESPONSE_ORIGIN_CONFLICT', 'RESPONSE_NOT_OWN_EMISSION'].includes(e.message)) continue
         throw e // unavailable content/ACL/paging must not masquerade as an empty official list
       }
     }
@@ -631,18 +656,24 @@ export function createAlfrescoDispatchRepository(settings, fetchImpl = (...args)
   }
   async function relatedResponses(documentId, session) {
     const original = await readWorkflowDocument(documentId, session)
+    const dependency = String(session.dependency).toLowerCase()
+    const origin = String(documentIdentity(original.node, settings).originalDependency || '').toLowerCase()
+    const finalResponses = publishedResponses(original.envelope).filter(r => dependency === r.dependency || dependency === origin)
     const links = [...new Map([...(original.envelope.responses || []), ...original.envelope.dispatches.flatMap((dispatch) => dispatch.recipients)
       .flatMap((assignment) => assignment.responses || [])].map((response) => [response.documentId, response])).values()]
-    const responses = await mapConcurrent(links, 4, async (link) => {
+    const visible = links.filter(link => dependency === link.emitterDependency ||
+      finalResponses.some(r => r.dependency === link.emitterDependency && r.documentIds.includes(link.documentId)))
+    const responses = await mapConcurrent(visible, 4, async (link) => {
       try {
         const response = await read(link.documentId, session.authorization)
         const official = decodeEmissionMetadata(response.node)
         if (official.actorId !== link.emittedByUserId || dependencyForDocumentCode(official.documentCode)?.toLowerCase() !== link.emitterDependency) throw new Error('RESPONSE_OFFICIAL_DOCUMENT_REQUIRED')
+        if (link.supersededBy) return { ...link, available: false, historical: true }
         const verified = await referenceExists(link.documentId, documentId, original.authorization || session.authorization)
         return { ...link, available: verified, ...(verified ? { node: response.node } : { error: 'RESPONSE_RELATION_NOT_VERIFIED' }) }
       } catch { return { ...link, available: false, error: 'RESPONSE_READ_UNAVAILABLE' } }
     })
-    return { responses, summary: attentionSummary(original.envelope), documentIdentity: documentIdentity(original.node, settings) }
+    return { responses, finalResponses, summary: attentionSummary(original.envelope), documentIdentity: documentIdentity(original.node, settings) }
   }
   async function relatedOriginals(responseDocumentId, session, authorizeOriginal) {
     const source = await read(responseDocumentId, session.authorization)

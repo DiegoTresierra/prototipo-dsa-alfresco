@@ -40,6 +40,9 @@ export async function confirmDocumentClosure(input, csrfToken, reconcile = false
   const r = await apiFetch(`/api/documents/closure${reconcile ? '/reconcile' : ''}`, { method: 'POST', credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(input) })
   const body = await r.json()
+  if (!r.ok && !reconcile && ['CLOSURE_STALE_REVISION', 'CLOSURE_REQUIREMENTS_NOT_MET', 'CLOSURE_INVALID_FINAL_RESPONSE'].includes(body.error)) {
+    return { aborted: true, reason: body.error }
+  }
   if (!r.ok) throw new Error(body.error || 'Resultado no confirmado; consulta y concilia sin crear otra operación.')
   if (body.aborted === true && ['CLOSURE_STALE_REVISION', 'CLOSURE_STALE_EVALUATION', 'CLOSURE_REQUIREMENTS_NOT_MET'].includes(body.reason)) return body
   if (body.process?.documentId !== input.documentId || body.process?.executionMode !== 'ALFRESCO' || body.process?.state !== 'CERRADA') throw new Error('Resultado de cierre incompleto. Consulta y concilia antes de continuar.')

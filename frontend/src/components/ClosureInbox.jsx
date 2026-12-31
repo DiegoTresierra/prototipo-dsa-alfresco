@@ -1,14 +1,15 @@
 /* eslint-disable react/prop-types */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useState } from 'react'
 import { getClosureInbox } from '../api/alfresco'
 import { useAssignmentInbox } from '../hooks/useAssignmentInbox'
 import { closureReasonMessage, closureEventLabel } from '../utils/closureMessages'
 import { formatDocumentTimestamp } from '../utils/documentFormat'
-import { closurePage, documentName, labelFor } from '../utils/closureInboxView'
+import { closurePage, documentName, labelFor, sectionOf } from '../utils/closureInboxView'
 import { ClosurePanel } from './ClosurePanel'
-import { RelatedResponses } from './RelatedResponses'
-import { PdfPreview } from './PdfPreview'
 import './ClosureInbox.css'
+import { RelatedResponses } from './RelatedResponses'
+import { AssignmentDialog } from './AssignmentDialog'
+import { ResponseProposals } from './ResponseProposals'
 
 const categories = { APTAS: 'Aptas para cierre', PENDIENTES: 'Pendientes', CERRADAS: 'Cerradas' }
 const asDate = value => value ? formatDocumentTimestamp(value) : 'Sin fecha registrada'
@@ -56,12 +57,23 @@ export function ClosureInbox({ actorId, allowed, csrfToken, scopeKey }) {
   return <ClosureInboxView key={scopeKey} actorId={actorId} inbox={inbox} allowed={allowed} csrfToken={csrfToken} />
 }
 
-export function ClosureInboxView({ actorId, inbox, allowed, csrfToken, initialCategory = 'APTAS' }) {
+const sections = { review: 'Por revisar', closed: 'Cerrados', waiting: 'En atención' }
+
+function statusOf(c) {
+  if (c.category === 'CERRADAS') return 'Cerrado'
+  if (c.uncertain || c.evaluationFailed || c.pendingOperation) return 'Requiere verificación'
+  if (c.work?.pending) return 'Faltan respuestas'
+  if (c.work?.reviewing) return 'Revisar respuestas'
+  if (c.work?.total === 0) return 'Sin encargos activos'
+  if (c.placementBlockReason || c.evaluation.blockingReasons.length) return 'Revisar requisitos'
+  return 'Encargos atendidos'
+}
+
+export function ClosureInboxView({ actorId, inbox, allowed, csrfToken, initialCategory = 'review' }) {
   const [selectedId, setSelectedId] = useState('')
   const [category, setCategory] = useState(initialCategory)
   const [search, setSearch] = useState('')
   const [requestedPage, setPage] = useState(1)
-  const tabsId = useId()
   const documents = inbox.documents || []
   const selected = documents.find(document => document.id === selectedId)
   const busy = inbox.loading || inbox.refreshing
@@ -75,42 +87,49 @@ export function ClosureInboxView({ actorId, inbox, allowed, csrfToken, initialCa
   function moveTab(event) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
-    const ids = Object.keys(categories)
+    const ids = Object.keys(sections)
     const offset = event.key === 'ArrowLeft' ? -1 : 1
     const index = event.key === 'Home' ? 0 : event.key === 'End' ? ids.length - 1 : (ids.indexOf(category) + offset + ids.length) % ids.length
     changeCategory(ids[index])
-    event.currentTarget.querySelectorAll('[role=tab]')[index].focus()
+    event.currentTarget.querySelectorAll('button')[index].focus()
   }
 
   if (!allowed) return <p role="alert">La bandeja requiere Dirección competente con autorización documental.</p>
   return <section className="received-inbox closure-inbox" aria-label="Aprobar cierres">
-    <h1>Aprobar cierres</h1>
-    <p>Revisa y decide sobre las intervenciones de tu dependencia.</p>
+    <header className="received-inbox__header">
+      <div><p className="breadcrumb">Gestión documental</p><h1>Cierres</h1>
+        <p className="received-inbox__intro">Revisa las respuestas de tu dependencia y consulta los cierres registrados.</p>
+      </div>
+      <button type="button" className="button-secondary" disabled={inbox.loading || inbox.refreshing} onClick={inbox.refresh}>
+        {inbox.refreshing ? 'Actualizando…' : 'Actualizar bandeja'}
+      </button>
+    </header>
     <div className="director-summary closure-inbox__cards" aria-label="Resumen de intervenciones">
       {Object.entries(categories).map(([id, label]) => <div className="director-summary__item" key={id}>
-        <h2>{label}</h2><p>{complete && Number.isSafeInteger(inbox.counts?.[id]) ? inbox.counts[id] : <span aria-label="Cantidad sin verificar">—</span>}</p>
+        <h2><button type="button" aria-pressed={category === id} onClick={() => changeCategory(id)}>{label}</button></h2><p>{complete && Number.isSafeInteger(inbox.counts?.[id]) ? inbox.counts[id] : <span aria-label="Cantidad sin verificar">—</span>}</p>
       </div>)}
-    </div>
-    <div className="closure-inbox__toolbar">
-      <label className="form-field"><span>Buscar</span><input type="search" placeholder="Documento, asunto o responsable"
-        value={search} onChange={event => { setSearch(event.target.value); setPage(1) }} /></label>
-      <button type="button" className="button-secondary" disabled={busy} onClick={inbox.refresh}>{inbox.refreshing ? 'Actualizando…' : 'Actualizar'}</button>
     </div>
     {inbox.loading && <p className="empty-state" role="status">Consultando Alfresco y verificando las obligaciones…</p>}
     {inbox.error && <p className="form-message form-message--error" role="alert">No se pudo verificar la bandeja de cierres. Actualiza la consulta para reintentar.</p>}
     {!busy && !inbox.error && inbox.complete === false &&
       <p className="form-message" role="status">Información parcial. Los contadores requieren una consulta completa.</p>}
-    <div className="tracking-tabs" role="tablist" aria-label="Estado de la intervención" onKeyDown={moveTab}>
-      {Object.entries(categories).map(([id, label]) => <button type="button" className="button-secondary" role="tab" id={tabsId + id}
-        aria-controls={tabsId + '-panel'} aria-selected={category === id} tabIndex={category === id ? 0 : -1} key={id} onClick={() => changeCategory(id)}>{label}</button>)}
+    <div className="closure-toolbar">
+      <div className="closure-sections" role="group" aria-label="Estado de los documentos" onKeyDown={moveTab}>
+        {Object.entries(sections).map(([id, label]) => <button type="button" aria-pressed={category === id} key={id}
+          onClick={() => changeCategory(id)}>
+          {label}{complete && <span>{documents.filter(d => sectionOf(d) === id).length}</span>}
+        </button>)}
+      </div>
+      <input type="search" aria-label="Buscar en la sección" placeholder="Documento, asunto o responsable"
+        value={search} onChange={event => { setSearch(event.target.value); setPage(1) }} />
     </div>
-    <div role="tabpanel" id={tabsId + '-panel'} aria-labelledby={tabsId + category} aria-busy={Boolean(busy)}>
+    <div role="region" aria-label={categories[category] || sections[category]} aria-busy={Boolean(busy)}>
       {!inbox.loading && !inbox.error && !total && <p className="empty-state" role="status">
         {search.trim() ? 'No se encontraron coincidencias entre los registros consultados.' : inbox.complete === false
           ? 'No hay intervenciones verificadas en esta categoría.' : 'No hay intervenciones en esta categoría.'}
       </p>}
       {rows.length > 0 && <div className="table-scroll"><table className="document-table closure-inbox__table"><thead><tr>
-        <th scope="col">Documento y asunto</th><th scope="col">{category === 'CERRADAS' ? 'Responsables anteriores' : 'Responsables'}</th>
+        <th scope="col">Documento y asunto</th><th scope="col">{['CERRADAS', 'closed'].includes(category) ? 'Responsables anteriores' : 'Responsables'}</th>
         <th scope="col">Cumplimiento</th><th scope="col">Estado</th><th scope="col">Registro</th><th scope="col">Acción</th>
       </tr></thead><tbody>{rows.map(document => {
         const closure = document.closure
@@ -118,14 +137,17 @@ export function ClosureInboxView({ actorId, inbox, allowed, csrfToken, initialCa
         return <tr key={closure.key}>
           <td><strong>{name}</strong>{document.subject && document.subject !== name && <small>{document.subject}</small>}</td>
           <td>{responsibleNames(closure)}</td>
-          <td><Compliance closure={closure} />{category === 'PENDIENTES' && closure.evaluation.blockingReasons[0] &&
+          <td><Compliance closure={closure} />
+            {closure.work?.total > 0 && <small>{closure.work.attended} de {closure.work.total} atendidos</small>}
+            {closure.work?.reviewing > 0 && <small>{closure.work.reviewing} por aprobar</small>}{closure.category === 'PENDIENTES' && closure.evaluation.blockingReasons[0] &&
             <small>{closureReasonMessage(closure.evaluation.blockingReasons[0])}</small>}</td>
           <td><span className="closure-inbox__state" data-category={closure.category}>{stateLabel(closure)}</span>
-            {category === 'APTAS' && !closure.writesEnabled && <small>Escritura no habilitada</small>}
-            {category === 'CERRADAS' && <small>{closure.closedBy} · {asDate(closure.closedAt)}</small>}</td>
+            {!closure.closed && <small>{statusOf(closure)}</small>}
+            {closure.category === 'APTAS' && !closure.writesEnabled && <small>Escritura no habilitada</small>}
+            {closure.category === 'CERRADAS' && <small>{closure.closedBy} · {asDate(closure.closedAt)}</small>}</td>
           <td>{asDate(document.createdAt)}</td>
-          <td><button className="button-secondary" type="button" onClick={() => setSelectedId(document.id)}>
-            {category === 'APTAS' ? 'Revisar' : 'Ver detalle'}
+          <td><button className="button-secondary" type="button" disabled={Boolean(inbox.error)} onClick={() => setSelectedId(document.id)}>
+            {closure.closed ? 'Ver cierre' : sectionOf(document) === 'review' || closure.category === 'APTAS' ? 'Revisar' : 'Ver detalle'}
           </button></td>
         </tr>
       })}</tbody></table></div>}
@@ -135,16 +157,13 @@ export function ClosureInboxView({ actorId, inbox, allowed, csrfToken, initialCa
         <button type="button" className="button-secondary" disabled={page === pages} onClick={() => setPage(page + 1)}>Siguiente</button>
       </nav>}
     </div>
-    {selected && <ClosureReview key={selected.closure.key} selected={selected} actorId={actorId} csrfToken={csrfToken}
-      readOnly={busy || Boolean(inbox.error)} onClose={() => setSelectedId('')} />}
+    {selected && !inbox.error && <ClosureReview key={selected.closure.key} selected={selected} actorId={actorId} csrfToken={csrfToken}
+      readOnly={busy} onClose={() => setSelectedId('')} />}
   </section>
 }
 
 function ClosureReview({ selected, actorId, csrfToken, readOnly, onClose }) {
-  const dialog = useRef(null)
-  const titleId = useId()
   const [evaluation, setEvaluation] = useState(null)
-  const [showPdf, setShowPdf] = useState(false)
   const closure = evaluation || selected.closure
   const closed = closure.closed === true && !closure.uncertain && Boolean(closure.closureReceipt)
   const dependency = selected.closure.dependency.toUpperCase()
@@ -155,13 +174,7 @@ function ClosureReview({ selected, actorId, csrfToken, readOnly, onClose }) {
     dependency: selected.documentIdentity?.originalDependency, at: selected.emissionDate })
   const hasRequest = events.some(event => event.action === 'CLOSURE_REQUESTED')
 
-  useEffect(() => { if (!dialog.current.open) dialog.current.showModal() }, [])
-  return <dialog ref={dialog} className="closure-review" aria-labelledby={titleId} onClose={onClose}>
-    <header className="tracking-modal__header">
-      <div><h2 id={titleId}>{documentName(selected)}</h2><p>{selected.subject}</p></div>
-      <button className="button-secondary" type="button" onClick={() => dialog.current.close()}>Cerrar</button>
-    </header>
-    <div className="tracking-modal__body closure-review__body">
+  const facts = <div className="closure-review closure-review__body">
       <dl className="tracking-document-facts">
         <div><dt>Dependencia de la intervención</dt><dd>{dependency}</dd></div>
         <div><dt>{closed ? 'Responsables anteriores' : 'Responsables'}</dt><dd>{responsibleNames(selected.closure)}</dd></div>
@@ -190,11 +203,9 @@ function ClosureReview({ selected, actorId, csrfToken, readOnly, onClose }) {
           </li>)}
         </ul>}
       </section>
-      <details onToggle={event => { if (event.currentTarget.open) setShowPdf(true) }}>
-        <summary>Ver PDF original</summary>
-        {showPdf && <PdfPreview nodeId={selected.id} fileName={selected.attachmentName} declaredMimeType={selected.mimeType} />}
-      </details>
-      <RelatedResponses documentId={selected.id} csrfToken={csrfToken} />
+  </div>
+  const history = <>
+      <RelatedResponses showProposals={false} documentId={selected.id} csrfToken={csrfToken} />
       <section aria-label="Historial documental"><h3>Recorrido documental</h3>
         {events.length ? <ol className="tracking-timeline">{events.map(event => <li key={event.id}>
           <strong>{closureEventLabel(event.action)}</strong>
@@ -204,9 +215,20 @@ function ClosureReview({ selected, actorId, csrfToken, readOnly, onClose }) {
           {event.observation && <p>{event.observation}</p>}
         </li>)}</ol> : <p>No hay eventos verificables en el registro consultado.</p>}
       </section>
-      <ClosurePanel actorId={actorId} documentId={selected.id} csrfToken={csrfToken} onEvaluated={setEvaluation}
-        autoEvaluate review readOnly={readOnly || closed} approvalAllowed={!closed && selected.closure.category === 'APTAS'} />
-      {!closed && <p>El flujo institucional no admite registrar una observación de cierre. Los encargos pendientes continúan por su flujo de atención.</p>}
-    </div>
-  </dialog>
+  </>
+  return <AssignmentDialog document={selected} onClose={onClose}
+    initialTab={selected.closure.work?.reviewing ? 'review' : 'close'}
+    summary={<div className="assignment-dialog__summary"><strong>{statusOf(selected.closure)}</strong>
+      <p>{responsibleNames(selected.closure)}</p></div>}
+    panels={[
+      { key: 'close', label: 'Cierre', icon: 'review', content: <>
+        {facts}
+        <ClosurePanel actorId={actorId} documentId={selected.id} csrfToken={csrfToken} onEvaluated={setEvaluation}
+          autoEvaluate review readOnly={readOnly || closed} approvalAllowed={!closed && (evaluation ? evaluation.canClose : selected.closure.category === 'APTAS')} />
+        {!closed && <p>El flujo institucional no admite registrar una observación de cierre. Los encargos pendientes continúan por su flujo de atención.</p>}
+      </> },
+      !closed && { key: 'review', label: 'Revisar respuestas', icon: 'users',
+        content: <ResponseProposals autoLoad documentId={selected.id} csrfToken={csrfToken} /> },
+      { key: 'history', label: 'Historial', icon: 'archive', content: history },
+    ].filter(Boolean)} />
 }

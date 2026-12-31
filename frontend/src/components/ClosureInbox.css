@@ -1,23 +1,53 @@
 ﻿.closure-inbox__cards.director-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.closure-inbox__toolbar { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; margin: 18px 0; }
-.closure-inbox__toolbar .form-field { width: min(100%, 420px); }
 .closure-inbox__table td { padding-block: 10px; vertical-align: middle; }
-.closure-inbox__table small, .closure-review__assignments small { display: block; margin-top: 4px; color: var(--color-text-accessible-secondary); }
+.closure-review__assignments small { display: block; margin-top: 4px; color: var(--color-text-accessible-secondary); }
 .closure-inbox__table progress, .closure-review progress { display: block; width: min(120px, 100%); height: 8px; margin-top: 6px; accent-color: #075985; }
 .closure-inbox__state { display: inline-block; border-radius: 6px; padding: 4px 8px; background: #eef2f6; color: #334155; }
 .closure-inbox__state[data-category="APTAS"] { background: #e8f2ff; color: #075985; }
 .closure-inbox__state[data-category="CERRADAS"] { background: #e6f4ec; color: #166534; }
 .closure-inbox__pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 8px; margin-top: 14px; }
 .closure-inbox__pagination > span { margin-right: auto; }
-dialog.closure-review { width: min(780px, calc(100vw - 30px)); max-height: 88dvh; padding: 0; border: 1px solid var(--color-border); border-radius: 12px; color: var(--color-text-primary); box-shadow: 0 24px 72px rgb(15 23 42 / 24%); }
-.closure-review::backdrop { background: rgb(15 23 42 / 48%); }
-.closure-review .tracking-modal__header { position: sticky; top: 0; z-index: 1; background: white; }
-.closure-review .tracking-modal__body { max-height: none; }
 .closure-review__body > section, .closure-review__body > details { margin-top: 16px; }
-.closure-review__body summary { cursor: pointer; color: #075985; font-weight: 650; }
 .closure-review__assignments { padding-left: 20px; }
 .closure-review__assignments li + li { margin-top: 8px; }
-.closure-review textarea { display: block; width: 100%; margin: 6px 0 10px; }
 @media (max-width: 520px) {
   .closure-inbox__cards.director-summary { grid-template-columns: 1fr; }
 }
+.closure-inbox__cards button { color: inherit; font: inherit; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.closure-inbox__cards button:hover, .closure-inbox__cards button[aria-pressed=true] { color: #075985; text-decoration: underline; }
+.closure-toolbar, .closure-sections, .closure-sections button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.closure-toolbar { justify-content: space-between; margin: 20px 0 16px; gap: 16px; }
+.closure-toolbar input, .closure-sections button {
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  padding: 10px 14px;
+  background: var(--color-background, white);
+  color: inherit;
+  font: inherit;
+}
+.closure-toolbar input { width: min(100%, 300px); }
+.closure-sections button { cursor: pointer; font-weight: 600; }
+.closure-sections button:hover { border-color: #346599; }
+.closure-sections button[aria-pressed=true] { background: #243f63; color: white; border-color: #243f63; }
+.closure-sections span { border-radius: 16px; background: #e6eef8; color: #243f63; padding: 1px 8px; font-size: .86em; }
+.closure-inbox td small { display: block; margin-top: 5px; color: #58697b; }
+.closure-inbox td:first-child { min-width: 210px; max-width: 420px; overflow-wrap: anywhere; }
+.assignment-dialog__work .dispatch-summary, .assignment-dialog__work section[aria-label="Propuestas de respuesta"] {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-background, white);
+}
+.assignment-dialog__work .dispatch-summary p { margin: 6px 0; line-height: 1.45; }
+.assignment-dialog__work .dispatch-summary button { white-space: normal; }
+.assignment-dialog__work button:not([disabled]) { cursor: pointer; }
+.assignment-dialog__work .form-field select { width: 100%; min-width: 0; }
+.assignment-dialog__work .dispatch-summary > div { min-width: 0; }
+.assignment-dialog__work .dispatch-summary label { margin-block: 6px; }

@@ -13,12 +13,12 @@ export function responseStatus(body, reviewerRole) {
     receipt: body.outcome === 'SUBMITTED' ? body : null }
 }
 
-export function responseControls({ status, busy, validating, receipt, attempt, csrfToken, text }) {
+export function responseControls({ status, busy, validating, receipt, attempt, csrfToken, text, file }) {
   const editable = !busy && !receipt && !['INACTIVE', 'IN_PROPOSALS'].includes(status.outcome)
   const writable = !busy && !validating && !receipt && status.writesEnabled && Boolean(csrfToken)
   return {
     editable,
-    canSend: writable && editable && status.outcome === 'AVAILABLE' && !attempt && Boolean(text.trim()),
+    canSend: writable && editable && status.outcome === 'AVAILABLE' && !attempt && Boolean(text.trim() || file),
     canResume: writable && (status.outcome === 'RECOVERABLE' || status.outcome === 'PENDING' && Boolean(attempt)),
   }
 }
