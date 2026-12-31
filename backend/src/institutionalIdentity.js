@@ -43,8 +43,23 @@ async function get(target, path, authorization, fetchImpl) {
     response = await fetchImpl(target + path, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
       headers: { Accept: 'application/json', Authorization: authorization } })
   } catch { throw fail('INSTITUTIONAL_IDENTITY_UNAVAILABLE', 503) }
-  if (!response.ok) throw fail([401, 403].includes(response.status) ? 'INSTITUTIONAL_IDENTITY_REJECTED' : 'INSTITUTIONAL_IDENTITY_UNAVAILABLE', [401, 403].includes(response.status) ? 403 : 503)
+  if (!response.ok) {
+    const denied = [401, 403].includes(response.status)
+    throw Object.assign(fail(denied ? 'INSTITUTIONAL_IDENTITY_REJECTED' : 'INSTITUTIONAL_IDENTITY_UNAVAILABLE', denied ? 403 : 503), {
+      upstream: { method: 'GET', resource: path.split('?')[0], status: response.status },
+    })
+  }
   try { return await response.json() } catch { throw fail('INSTITUTIONAL_IDENTITY_UNAVAILABLE', 503) }
+}
+
+export async function resolveInstitutionalDocumentIdentity(settings, person, groups, fetchImpl) {
+  const id = person?.id
+  const mappedIdentity = resolveRole(groups, settings.groupMappings, id)
+  const authority = await resolvePersistedOfficeDirector(settings, person, groups, mappedIdentity, fetchImpl)
+  const personnel = await settings.resolveManagedPersonnel?.(person, groups, mappedIdentity)
+  return personnel || (authority.overrides ? authority.identity || {
+    userId: id, dependency: null, functionalRole: null, authorizationStatus: 'incomplete', status: 'incomplete', roleId: null, groups,
+  } : mappedIdentity)
 }
 
 export async function revalidateInstitutionalIdentity(settings, session, fetchImpl = (...args) => globalThis.fetch(...args)) {
@@ -53,12 +68,7 @@ export async function revalidateInstitutionalIdentity(settings, session, fetchIm
   const me = (await get(settings.alfrescoTarget, `${core}/people/-me-`, session.authorization, fetchImpl))?.entry
   if (me?.id !== id || me.enabled !== true) throw fail('INSTITUTIONAL_IDENTITY_REJECTED', 403)
   const groups = await readInstitutionalGroups(settings.alfrescoTarget, id, session.authorization, fetchImpl, settings.institutionalGroupReader)
-  const mappedIdentity = resolveRole(groups, settings.groupMappings, id)
-  const authority = await resolvePersistedOfficeDirector(settings, me, groups, mappedIdentity, fetchImpl)
-  const personnel = await settings.resolveManagedPersonnel?.(me, groups, mappedIdentity)
-  const identity = personnel || (authority.overrides ? authority.identity || {
-    userId: id, dependency: null, functionalRole: null, authorizationStatus: 'incomplete', status: 'incomplete', roleId: null, groups,
-  } : mappedIdentity)
+  const identity = await resolveInstitutionalDocumentIdentity(settings, me, groups, fetchImpl)
   if (identity.authorizationStatus !== 'active' || identity.functionalRole !== session.functionalRole ||
       identity.dependency !== String(session.dependency || '').toUpperCase()) throw fail('INSTITUTIONAL_IDENTITY_REJECTED', 403)
   return { ...identity, person: me }

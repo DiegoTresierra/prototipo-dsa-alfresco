@@ -21,6 +21,7 @@ export function createResponseProposalOperations({ withDocument, simulationAdapt
     return alfrescoAdapter.execute({ ...input, action }, session)
   }
   return { execute, create: (input, session) => invoke('CREATE', input, session), revise: (input, session) => invoke('REVISE', input, session),
+    assignmentSubmission: (input, session) => alfrescoAdapter.assignmentSubmission(input, session),
     decide: (input, session) => {
       if (!decisionService) throw Object.assign(new Error('PROPOSAL_WRITES_DISABLED'), { status: 503 })
       return decisionService.decide(input, session)
@@ -37,8 +38,8 @@ export function createResponseProposalOperations({ withDocument, simulationAdapt
       if (!emissionService) throw Object.assign(new Error('PROPOSAL_WRITES_DISABLED'), { status: 503 })
       return emissionService.reconcile(input, session)
     },
-    reconcile: (input, session) => {
+    reconcile: (input, session, options) => {
       if (!alfrescoAdapter) throw Object.assign(new Error('PROPOSAL_WRITES_DISABLED'), { status: 503 })
-      return alfrescoAdapter.reconcile(input, session)
+      return alfrescoAdapter.reconcile(input, session, options)
     } }
 }

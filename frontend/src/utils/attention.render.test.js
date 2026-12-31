@@ -15,12 +15,34 @@ test('actual attention controls, emission permissions, original DTI identity and
     plugins: [react()], server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true, include: [] } })
   try {
     const { AttentionActions } = await server.ssrLoadModule('/src/components/AttentionActions.jsx')
+    const { AssignmentDialog } = await server.ssrLoadModule('/src/components/AssignmentDialog.jsx')
     const { DocumentIdentitySummary } = await server.ssrLoadModule('/src/components/DocumentIdentitySummary.jsx')
     const { DeliveryDeadlineCells } = await server.ssrLoadModule('/src/components/DeliveryDeadlineCells.jsx')
     const { AssignmentsPage } = await server.ssrLoadModule('/src/pages/AssignmentsPage.jsx')
     const { DirectorPage } = await server.ssrLoadModule('/src/pages/DirectorPage.jsx')
     const render = (component, props) => renderToStaticMarkup(createElement(component, props))
     const active = { id: 'own', userId: 'head', functionalRole: 'jefe-unidad', status: 'ASIGNADO' }
+    const modal = render(AssignmentDialog, {
+      document: { id: 'original', documentNumber: 'OFICIO N° 0001-2026-DTI', attachmentName: 'original.pdf', subject: 'Asunto' },
+      dispatch: { senderUserId: 'director', senderDependency: 'dsa', instruction: 'Revisar', priority: 'Alta' },
+      assignment: active,
+      now: Date.now(),
+      respond: createElement(AttentionActions, { documentId: 'original', assignment: active, canAttend: true }),
+    })
+    assert.match(modal, /<dialog[^>]*assignment-dialog/)
+    assert.match(modal, /OFICIO N° 0001-2026-DTI/)
+    assert.match(modal, /aria-label="PDF original"/)
+    assert.match(modal, /role="tab" aria-selected="true"[^>]*>[\s\S]*?<\/svg>Responder/)
+    assert.match(modal, /aria-label="Cerrar vista"/)
+    assert.match(modal, /role="tabpanel"[^>]+hidden="">.*derivación de este encargo no está disponible/)
+    assert.match(modal, /Marcar como atendido/)
+    const compact = render(AttentionActions, { documentId: 'original', assignment: active, canAttend: true, csrfToken: 'fixture', compact: true })
+    assert.doesNotMatch(compact, /Marcar como atendido/)
+    assert.match(compact, /Respuesta del documento/)
+    assert.match(compact, /<textarea[^>]*required/)
+    assert.doesNotMatch(compact, /<textarea[^>]*readonly/i)
+    assert.match(compact, /<button[^>]*disabled[^>]*>Enviar a Dirección para revisión/)
+    assert.match(compact, /Historial de respuestas/)
     const head = render(AttentionActions, { documentId: 'original', assignment: active, canAttend: true, canIssue: false })
     assert.ok(head.includes('Marcar como atendido'))
     const blocked = render(AttentionActions, { documentId: 'original', assignment: active,

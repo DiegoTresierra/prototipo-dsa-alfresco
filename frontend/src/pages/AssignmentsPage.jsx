@@ -12,6 +12,7 @@ import { identityForDisplay } from '../utils/documentIdentity'
 import { useDeadlineClock } from '../hooks/useDeadlineClock'
 import { DeliveryDeadlineCells } from '../components/DeliveryDeadlineCells'
 import { DocumentIdentityFields, DocumentIdentitySummary } from '../components/DocumentIdentitySummary'
+import { AssignmentDialog } from '../components/AssignmentDialog'
 
 /* eslint-disable react/prop-types */
 export function AssignmentsPage({ title, description, allowAlfresco, inbox, userId, mode = 'received', recipientRoles = [], recipients = [], recipientsLoading, recipientsError, onDispatch, csrfToken, canAttend = false, canReviewOwnAttention = canAttend, canIssueResponse = false, canLinkResponse = false, writeTrialDocumentId, onAttentionChanged, onEmitResponse, canReviewProposals = false }) {
@@ -53,11 +54,18 @@ export function AssignmentsPage({ title, description, allowAlfresco, inbox, user
         })}
       </tbody></table>
     </div>
-    {selected && document && <section className={selected.assignment.status === 'ATENDIDO' ? 'document-preview assignment-preview--attended' : 'document-preview'} aria-labelledby="assignment-preview-title"><div className="document-preview__header"><h2 id="assignment-preview-title" ref={assignmentHeading} tabIndex={-1}>{document.subject || document.attachmentName}</h2><button className="button-secondary" onClick={() => setSelectedId('')} type="button">Cerrar vista previa</button></div>
+    {selected && document && !sent && <AssignmentDialog key={selected.assignment.id} document={document}
+      dispatch={selected.dispatch} assignment={selected.assignment} now={now} onClose={() => setSelectedId('')}
+      respond={selected.assignment.userId === userId && <AttentionActions compact documentId={document.id} assignment={selected.assignment} csrfToken={csrfToken}
+        proposalAllowed={!writeTrialDocumentId || document.id === writeTrialDocumentId}
+        canAttend={canAttend && (!writeTrialDocumentId || document.id === writeTrialDocumentId)} canReviewOwnAttention={canReviewOwnAttention}
+        canIssue={canIssueResponse} canLink={canLinkResponse} onChanged={onAttentionChanged} onEmit={onEmitResponse} />}
+      derive={canDerive && <DispatchPanel compact actorId={userId} document={document} recipients={recipients} allowedRecipientRoles={recipientRoles}
+        loading={recipientsLoading} error={recipientsError} onDispatch={onDispatch} originAssignmentId={selected.assignment.id}
+        assignedUserIds={documentResponsibilities([...(inbox.dispatchRecords || []), ...(inbox.sentDispatches || [])], document.id, true).map((recipient) => recipient.userId)} />} />}
+    {selected && document && sent && <section className={selected.assignment.status === 'ATENDIDO' ? 'document-preview assignment-preview--attended' : 'document-preview'} aria-labelledby="assignment-preview-title"><div className="document-preview__header"><h2 id="assignment-preview-title" ref={assignmentHeading} tabIndex={-1}>{document.subject || document.attachmentName}</h2><button className="button-secondary" onClick={() => setSelectedId('')} type="button">Cerrar vista previa</button></div>
       <div className="dispatch-summary"><strong>Encargo de {selected.dispatch.senderUserId}</strong><p>{selected.dispatch.instruction}</p><p>{selected.assignment.status} · {dateLabel(selected.dispatch.createdAt)}</p></div>
       <DocumentIdentitySummary identity={identityForDisplay(document, selected.dispatch)} dispatch={selected.dispatch} />
-      {!sent && selected.assignment.userId === userId && <AttentionActions key={selected.assignment.id} documentId={document.id} assignment={selected.assignment} csrfToken={csrfToken} canAttend={canAttend && (!writeTrialDocumentId || document.id === writeTrialDocumentId)} canReviewOwnAttention={canReviewOwnAttention} canIssue={canIssueResponse} canLink={canLinkResponse} onChanged={onAttentionChanged} onEmit={onEmitResponse} />}
-      {canDerive && <DispatchPanel actorId={userId} key={selected.assignment.id} document={document} recipients={recipients} allowedRecipientRoles={recipientRoles} loading={recipientsLoading} error={recipientsError} onDispatch={onDispatch} originAssignmentId={selected.assignment.id} assignedUserIds={documentResponsibilities([...(inbox.dispatchRecords || []), ...(inbox.sentDispatches || [])], document.id, true).map((recipient) => recipient.userId)} />}
       <PdfPreview declaredMimeType={document.mimeType} fileName={document.attachmentName} nodeId={document.id} />
     </section>}
     {readOnlyDocuments.length > 0 && <section aria-label="Lectura institucional sin encargo"><h2>Documentos propios y Por conocimiento</h2><p>La lectura no implica responsabilidad ni permite derivar.</p><ul>{readOnlyDocuments.map((item) => <li key={item.id}><span>{item.subject || item.attachmentName}{item.officialDelivery && <small className="table-secondary">Emisión formal para {item.officialDelivery.specificRecipient?.displayName || item.officialDelivery.recipient?.displayName || 'destinatario registrado'} · {item.officialDelivery.recipient?.dependency || ''}</small>}</span><button type="button" className="button-secondary" onClick={() => setReadOnlyId(item.id)}>Consultar PDF</button></li>)}</ul></section>}

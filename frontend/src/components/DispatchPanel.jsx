@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { eligibleDispatchRecipients } from '../utils/dispatchRecipients'
 
 /* eslint-disable react/prop-types */
-export function DispatchPanel({ actorId, document, recipients = [], allowedRecipientRoles = [], initialRecipientIds = [], assignedUserIds = [], loading, error, onDispatch, originAssignmentId = null, directory = {} }) {
+export function DispatchPanel({ actorId, document, recipients = [], allowedRecipientRoles = [], initialRecipientIds = [], assignedUserIds = [], loading, error, onDispatch, originAssignmentId = null, directory = {}, compact = false }) {
   const { requiresUnit = false, units = [], hierarchyRevision, blockedUnitCount = 0 } = directory
   const [selectedUnit, setSelectedUnit] = useState(null)
   const staleUnit = requiresUnit && selectedUnit && selectedUnit.revision !== hierarchyRevision
@@ -118,7 +118,7 @@ export function DispatchPanel({ actorId, document, recipients = [], allowedRecip
   const unresolved = Boolean(payload && ['UNCERTAIN', 'PENDING', 'RETRYABLE', 'VERIFYING', 'SENDING'].includes(phase))
   return <form className="dispatch-panel" onSubmit={submit}>
     <h3>Derivar documento</h3>
-    <p>Documento: <strong>{document.subject || document.attachmentName}</strong></p>
+    {!compact && <p>Documento: <strong>{document.subject || document.attachmentName}</strong></p>}
     {loading && <p className="form-message" role="status">Consultando destinatarios autorizados...</p>}
     {error && <p className="form-message form-message--error" role="alert">{error}</p>}
     {!loading && !error && requiresUnit && blockedUnitCount > 0 && <p className="form-message" role="status">

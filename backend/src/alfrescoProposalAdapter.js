@@ -1,7 +1,6 @@
 import { parseAssignments, maxAssignmentBytes } from './alfrescoDispatchRepository.js'
 import { applyReviewEvent, reviewHash, proposalMetadataHash, verifyProposalPdf } from './responseReview.js'
-import { revalidateInstitutionalIdentity, readInstitutionalGroups } from './institutionalIdentity.js'
-import { resolveRole } from './roleResolver.js'
+import { isServiceIdentity, revalidateInstitutionalIdentity, readInstitutionalGroups, resolveInstitutionalDocumentIdentity } from './institutionalIdentity.js'
 import { createResponseProposalReader } from './responseProposalReader.js'
 import { decodeEmissionMetadata } from './officialEmissionContract.js'
 import { officialEmissionName } from './officialEmissionService.js'
@@ -11,11 +10,17 @@ import { assertEnvelopeExtensionsPreserved } from './envelopeExtensions.js'
 import { canWriteResponseProposals } from './proposalWritePolicy.js'
 import { beginInstitutionalWriteIntent } from './institutionalDocumentWrite.js'
 import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
+import { proposalOriginalFolders, resolveProposalFolder } from './proposalFolder.js'
+import { assignmentResponseKeys } from './responseProposalJournal.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const fail = (code, status = 409) => { throw Object.assign(new Error(code), { status }) }
 const e = encodeURIComponent
 const operationMarker = (id) => `proposal-operation:${id}`
+const operationId = (documentId, actor, key) => reviewHash(JSON.stringify([documentId, actor, key]))
+const draftName = id => `proposal-${id}.pdf`
+const draftPayloadHash = (input, actor, role, dependency) => reviewHash(JSON.stringify([input.action, input.processId || null,
+  input.assignmentId || null, input.expectedRevision, actor, role, dependency, input.title, input.description, reviewHash(input.file)]))
 
 // The fixture transport and the institutional writer have separate activation rules.
 export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis.fetch, withDocument, readInstitutionalReceipt, simulationOnly = false, clock = () => new Date() } = {}) {
@@ -30,7 +35,16 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
     const r = await fetchImpl(settings.alfrescoTarget + core + path, { method, redirect: 'error', signal: AbortSignal.timeout(15000), headers,
       ...(body ? { body: body instanceof FormData || Buffer.isBuffer(body) ? body : JSON.stringify(body) } : {}) })
     if (missing && r.status === 404) return null
-    if (!r.ok) fail(r.status === 403 || r.status === 401 ? 'PROPOSAL_ACL_DENIED' : 'PROPOSAL_UPSTREAM_REJECTED', r.status === 403 || r.status === 401 ? 403 : 502)
+    if (!r.ok) {
+      const rejected = r.status === 403 || r.status === 401
+      const payload = await r.json().catch(() => null)
+      const errorKey = payload?.error?.errorKey
+      throw Object.assign(new Error(rejected ? 'PROPOSAL_ACL_DENIED' : 'PROPOSAL_UPSTREAM_REJECTED'), {
+        status: rejected ? 403 : 502,
+        upstream: { method, resource: path.split('?')[0], status: r.status,
+          ...(/^[A-Za-z0-9_.-]{1,140}$/.test(errorKey || '') ? { errorKey } : {}) },
+      })
+    }
     if (!binary) return r.json()
     const chunks = []; let length = 0
     for await (const chunk of r.body) {
@@ -51,19 +65,19 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
       if (!list.pagination.hasMoreItems) return all
     }
   }
-  async function readOriginal(id, session) {
+  async function readOriginal(id, session, { forWrite = true } = {}) {
     let n, receipt
     try { n = await node(id, session) } catch (error) {
       if (error.message !== 'PROPOSAL_ACL_DENIED') throw error
     }
-    if (!n?.allowableOperations?.includes('update')) {
-      receipt = await readInstitutionalReceipt?.(id, session)
+    if (!n || (forWrite && !n.allowableOperations?.includes('update'))) {
+      receipt = await readInstitutionalReceipt?.(id, session, { includeClosed: !forWrite })
       if (receipt) n = receipt.node
     }
-    if (!n) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
-    if (n.id !== id || n.nodeType !== 'cm:content' || !n.isFile || n.content?.mimeType !== 'application/pdf' || !n.allowableOperations?.includes('update')) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
+    if (!n || n.id !== id || n.nodeType !== 'cm:content' || !n.isFile || n.content?.mimeType !== 'application/pdf' ||
+        (forWrite && !n.allowableOperations?.includes('update'))) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
     const envelope = parseAssignments(n.properties?.['gd:asignaciones'], id)
-    await assertObligationWriteAllowed(settings, id, envelope, String(session.dependency).toLowerCase(), fetchImpl)
+    if (forWrite) await assertObligationWriteAllowed(settings, id, envelope, String(session.dependency).toLowerCase(), fetchImpl)
     return { node: n, raw: n.properties?.['gd:asignaciones'], envelope, receipt }
   }
   async function save(id, envelope, raw, session) {
@@ -82,13 +96,13 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
     return after
   }
   async function versions(id, session) { return entries(`/nodes/${e(id)}/versions`, session) }
-  async function verifyPdf(n, session, expected, metadataHash) {
+  async function verifyPdf(n, session, expected, metadataHash, currentContent) {
     if (!n?.id || !n.isFile || n.nodeType !== 'cm:content' || n.content?.mimeType !== 'application/pdf' || !n.aspectNames?.includes('cm:versionable') ||
         !/^[0-9]+\.[0-9]+$/.test(n.properties?.['cm:versionLabel']) || proposalMetadataHash(n) !== metadataHash) fail('PROPOSAL_EXTERNAL_MODIFICATION')
     const id = n.properties['cm:versionLabel']
     const { entry: historical } = await request(`/nodes/${e(n.id)}/versions/${e(id)}?include=properties`, session)
     if (historical?.id !== id || !historical.properties || proposalMetadataHash(historical) !== metadataHash) fail('PROPOSAL_VERSION_METADATA_REQUIRED')
-    verifyProposalPdf(await request(`/nodes/${e(n.id)}/content`, session, { binary: true }), expected)
+    verifyProposalPdf(currentContent ?? await request(`/nodes/${e(n.id)}/content`, session, { binary: true }), expected)
     verifyProposalPdf(await request(`/nodes/${e(n.id)}/versions/${e(id)}/content`, session, { binary: true }), expected)
     return { versionId: id, contentSha256: expected, metadataSha256: metadataHash }
   }
@@ -113,7 +127,63 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
     return belongsToFolder(id, folders, session.authorization, (path, options = {}) => request(path.replace('/api/-default-/public/alfresco/versions/1', '') + (options.query || ''), session))
   }
 
-  async function execute(input, session, { reconcile = false } = {}) {
+  async function findDraft(folder, id, session) {
+    return (await request(`/nodes/${e(folder)}?relativePath=${e(draftName(id))}&include=properties,aspectNames,allowableOperations`,
+      session, { missing: true }))?.entry
+  }
+
+  async function assignmentSubmission({ documentId, assignmentId }, session) {
+    return withDocument(documentId, async () => {
+      const identity = await revalidateInstitutionalIdentity(settings, session, fetchImpl)
+      const actor = identity.person.id
+      const dependency = identity.dependency.toLowerCase()
+      const original = await readOriginal(documentId, session, { forWrite: false })
+      const assignment = original.envelope.dispatches.flatMap(d => d.recipients).find(a => a.id === assignmentId)
+      if (!['jefe-unidad', 'especialista'].includes(identity.functionalRole) || !assignment || !ownsAssignment(assignment, session)) {
+        fail('PROPOSAL_ASSIGNMENT_FORBIDDEN', 403)
+      }
+      const keys = assignmentResponseKeys(documentId, assignmentId)
+      const id = operationId(documentId, actor, keys.draft)
+      const operations = original.envelope.reviewOperations || []
+      const op = operations.find(o => o.id === id)
+      const submitted = operations.find(o => o.id === operationId(documentId, actor, keys.submit))
+      const process = original.envelope.reviewProcesses?.find(p => p.id === op?.processId)
+      const active = assignmentIsActive(assignment)
+      const folder = resolveProposalFolder(settings, identity.dependency)
+      const creation = process?.events.find(ev => ev.action === 'CREATE' && ev.requestKey === keys.draft && ev.actorUserId === actor)
+      const receipt = process?.events.find(ev => ev.action === 'SUBMIT' && ev.requestKey === keys.submit && ev.actorUserId === actor)
+      if (op && (op.action !== 'CREATE' || op.dependency !== dependency)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+      if (process && (process.assignmentId !== assignmentId || process.authorUserId !== actor ||
+          process.authorRole !== identity.functionalRole || process.dependency !== dependency)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+      if (receipt) {
+        if (!creation || op.phase !== 'COMMITTED' || submitted?.phase !== 'COMMITTED' || submitted.action !== 'SUBMIT' ||
+            submitted.processId !== process.id || submitted.proposalDocumentId !== process.proposalDocumentId || !receipt.review?.recipient ||
+            ['versionId', 'metadataSha256', 'contentSha256'].some(field => submitted.snapshot?.[field] !== receipt.review.snapshot?.[field])) {
+          fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+        }
+        return { outcome: 'SUBMITTED', process, recipient: receipt.review.recipient }
+      }
+      if (!active) return { outcome: 'INACTIVE' }
+      if (process && process.revision !== (creation?.expectedRevision ?? -1) + 1) return { outcome: 'IN_PROPOSALS' }
+      if (!op && !submitted && !folder) return { outcome: 'AVAILABLE', blockReason: 'PROPOSAL_DRAFT_FOLDER_REQUIRED' }
+      if (!folder) fail('PROPOSAL_DRAFT_FOLDER_REQUIRED', 503)
+      const n = await findDraft(folder, id, session)
+      if (!op && !n && !submitted) return { outcome: 'AVAILABLE' }
+      if (!op || (!n && (op.proposalDocumentId || op.snapshot || process || submitted))) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+      if (!n) return { outcome: 'PENDING' }
+      if (n.parentId !== folder || n.name !== draftName(id) || n.createdByUser?.id !== actor ||
+          (op.proposalDocumentId && n.id !== op.proposalDocumentId)) fail('PROPOSAL_EXTERNAL_MODIFICATION')
+      const properties = n.properties || {}
+      const input = { documentId, assignmentId, expectedRevision: 0, title: properties['cm:title'],
+        description: properties['cm:description'], file: await request(`/nodes/${e(n.id)}/content`, session, { binary: true }) }
+      if (draftPayloadHash({ ...input, action: 'CREATE' }, actor, identity.functionalRole, dependency) !== op.payloadHash) fail('PROPOSAL_CONTENT_CHANGED', 409)
+      const observed = await verifyPdf(n, session, reviewHash(input.file), proposalMetadataHash(n), input.file)
+      if (op.snapshot && Object.keys(observed).some(field => observed[field] !== op.snapshot[field])) fail('PROPOSAL_CONTENT_CHANGED', 409)
+      return { outcome: 'RECOVERABLE', input }
+    })
+  }
+
+  async function execute(input, session, { reconcile = false, resumeNamedCreate = false } = {}) {
     if (!allowed() || !withDocument) fail('PROPOSAL_WRITES_DISABLED', 503)
     const permitted = ['action', 'documentId', 'processId', 'assignmentId', 'requestKey', 'expectedRevision', 'file', 'title', 'description']
     if (!input || Object.keys(input).some((k) => !permitted.includes(k)) || !['CREATE', 'REVISE'].includes(input.action) ||
@@ -131,22 +201,30 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
       await assertModel(session)
       let original = await readOriginal(input.documentId, session)
       const referenceSession = original.receipt || session
-      const folders = Object.values(settings.officeInboxNodeIds?.[identity.dependency] || {})
-      if (!original.receipt && (!folders.length || !await scope(input.documentId, folders, session))) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
-      const folder = settings.proposalFolderNodeIds?.[identity.dependency]
-      if (!folder || folders.includes(folder)) fail('PROPOSAL_DRAFT_FOLDER_REQUIRED', 503)
+      const folder = resolveProposalFolder(settings, identity.dependency)
+      if (!folder) fail('PROPOSAL_DRAFT_FOLDER_REQUIRED', 503)
+      const folders = proposalOriginalFolders(settings, identity.dependency)
+      const officeDraft = settings.officeInboxNodeIds?.[identity.dependency]?.borradores
+      if (original.node.parentId === folder || (officeDraft && original.node.parentId === officeDraft) ||
+          !original.receipt && (!folders.length || !await scope(input.documentId, folders, session))) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
       const draftFolder = await node(folder, session)
-      if (draftFolder.id !== folder || !draftFolder.isFolder || !draftFolder.allowableOperations?.includes('create')) fail('PROPOSAL_FOLDER_FORBIDDEN', 403)
-      const id = reviewHash(JSON.stringify([input.documentId, actor, input.requestKey]))
-      const payloadHash = reviewHash(JSON.stringify([input.action, input.processId || null, input.assignmentId || null, input.expectedRevision, actor, role, dependency, input.title, input.description, reviewHash(input.file)]))
+      if (draftFolder.id !== folder || !draftFolder.isFolder) fail('PROPOSAL_FOLDER_FORBIDDEN', 403)
+      const id = operationId(input.documentId, actor, input.requestKey)
+      const payloadHash = draftPayloadHash(input, actor, role, dependency)
       let op = original.envelope.reviewOperations?.find((o) => o.id === id)
       const newOperation = !op
       if (reconcile && !op) fail('PROPOSAL_OPERATION_NOT_FOUND', 404)
+      const canCreateDraft = draftFolder.allowableOperations?.includes('create')
+      if ((!op || input.action === 'REVISE') && !canCreateDraft) fail('PROPOSAL_FOLDER_FORBIDDEN', 403)
       if (op && op.payloadHash !== payloadHash) fail('PROPOSAL_IDEMPOTENCY_CONFLICT')
       if (op?.phase === 'UNCERTAIN' && !reconcile) fail('PROPOSAL_RECONCILIATION_REQUIRED')
-      if ((original.envelope.reviewOperations || []).some((o) => o.id !== id && o.phase !== 'COMMITTED')) fail('PROPOSAL_RECONCILIATION_REQUIRED')
       let p = original.envelope.reviewProcesses?.find((p) => p.id === (op?.processId || input.processId))
       const recorded = p?.events.find((event) => event.actorUserId === actor && event.requestKey === input.requestKey)
+      // Verifying an already committed draft is read-only. In particular, that
+      // receipt is needed to resume a pending SUBMIT on this same proposal.
+      const committedDraftRead = reconcile && input.action === 'CREATE' && op?.phase === 'COMMITTED' &&
+        recorded?.action === 'CREATE' && recorded.snapshot?.versionId
+      if (!committedDraftRead && (original.envelope.reviewOperations || []).some((o) => o.id !== id && o.phase !== 'COMMITTED')) fail('PROPOSAL_RECONCILIATION_REQUIRED')
       if (p && (p.authorUserId !== actor || p.authorRole !== role || p.dependency !== dependency)) fail('PROPOSAL_AUTHOR_FORBIDDEN', 403)
       if (p && input.assignmentId != null && input.assignmentId !== p.assignmentId) fail('PROPOSAL_ASSIGNMENT_FORBIDDEN', 403)
       const assignmentId = p?.assignmentId || input.assignmentId || null
@@ -181,6 +259,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
         original = await save(input.documentId, { ...original.envelope, revision: original.envelope.revision + 1,
           reviewOperations: original.envelope.reviewOperations.map((o) => o.id === id ? op : o) }, original.raw, session)
       }
+      let draftStep = 'read-draft'
       try {
         // Replay of an older committed operation verifies its historical receipt;
         // it must never overwrite or poison a newer legitimate revision.
@@ -193,21 +272,31 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           return p
         }
         if (input.action === 'CREATE') {
-          const name = `proposal-${id}.pdf`
-          const found = await request(`/nodes/${e(folder)}?relativePath=${e(name)}&include=properties,allowableOperations`, session, { missing: true })
-          n = found?.entry
+          const name = draftName(id)
+          n = await findDraft(folder, id, session)
           if (!n) {
-            if (!newOperation || reconcile || op.phase !== 'PREPARED') fail('PROPOSAL_RECONCILIATION_REQUIRED')
+            // Resume only this verified journal and only if no PDF was previously
+            // confirmed. Alfresco enforces uniqueness of the exact child name.
+            const recoverable = reconcile && resumeNamedCreate && !p && !recorded &&
+              ['PREPARED', 'UNCERTAIN'].includes(op.phase) && !op.proposalDocumentId && !op.snapshot
+            if (!(newOperation && !reconcile && op.phase === 'PREPARED') && !recoverable) fail('PROPOSAL_RECONCILIATION_REQUIRED')
+            if (!canCreateDraft) fail('PROPOSAL_FOLDER_FORBIDDEN', 403)
             const form = new FormData()
             form.set('filedata', new Blob([input.file], { type: 'application/pdf' }), name)
-            form.set('name', name); form.set('nodeType', 'cm:content'); form.set('autoRename', 'false')
-            form.set('aspectNames', JSON.stringify(['cm:titled', 'cm:versionable', 'cm:referencing', 'gd:identificacion']))
+            form.set('name', name); form.set('nodeType', 'cm:content')
+            form.set('autoRename', 'false'); form.set('overwrite', 'false')
+            // Alfresco's multipart upload parses this field as comma-separated QNames.
+            form.set('aspectNames', 'cm:titled,cm:versionable,cm:referencing,gd:identificacion')
             form.set('cm:autoVersion', 'true'); form.set('cm:initialVersion', 'true'); form.set('cm:autoVersionOnUpdateProps', 'false')
             for (const [k, v] of Object.entries(meta)) form.set(k, v)
+            draftStep = 'upload-pdf'
             await request(`/nodes/${e(folder)}/children`, session, { method: 'POST', body: form })
-            n = (await request(`/nodes/${e(folder)}?relativePath=${e(name)}&include=properties,allowableOperations`, session)).entry
+            draftStep = 'read-uploaded-pdf'
+            n = await findDraft(folder, id, session)
+            if (!n) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
           }
-          if (n.createdByUser?.id !== actor || n.name !== name || !await scope(n.id, [folder], session)) fail('PROPOSAL_EXTERNAL_MODIFICATION')
+          if (n.parentId !== folder || n.createdByUser?.id !== actor || n.name !== name ||
+              (op.proposalDocumentId && n.id !== op.proposalDocumentId) || !await scope(n.id, [folder], session)) fail('PROPOSAL_EXTERNAL_MODIFICATION')
         } else {
           n = await node(op.proposalDocumentId, session)
           if (!n.allowableOperations?.includes('update') || !await scope(n.id, [folder], session)) fail('PROPOSAL_UPDATE_FORBIDDEN', 403)
@@ -229,6 +318,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           if (!prior) fail('PROPOSAL_EXTERNAL_MODIFICATION')
           verifyProposalPdf(await request(`/nodes/${e(n.id)}/versions/${e(prior.versionId)}/content`, session, { binary: true }), prior.contentSha256)
         }
+        draftStep = 'verify-pdf-version'
         op = { ...op, proposalDocumentId: n.id, snapshot: await verifyPdf(n, session, reviewHash(input.file), metadataHash) }
         if (recorded) {
           if (!p || recorded.snapshot?.versionId !== op.snapshot.versionId || recorded.snapshot?.contentSha256 !== op.snapshot.contentSha256 ||
@@ -236,6 +326,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           if (op.phase !== 'COMMITTED') await checkpoint('COMMITTED')
           return p
         }
+        draftStep = 'link-original'
         await checkpoint('PDF_VERIFIED')
         if (!await linked(n.id, input.documentId, referenceSession)) {
           if (!n.aspectNames?.includes('cm:referencing') || !n.allowableOperations?.includes('update')) fail('PROPOSAL_REFERENCE_FORBIDDEN', 403)
@@ -243,6 +334,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           catch (error) { if (!await linked(n.id, input.documentId, referenceSession)) throw error }
         }
         if (!await linked(n.id, input.documentId, referenceSession)) fail('PROPOSAL_RESULT_UNCERTAIN', 502)
+        draftStep = 'confirm-draft-journal'
         await checkpoint('RELATED')
         const base = p || { schemaVersion: 1, id: op.processId, originalDocumentId: input.documentId, proposalDocumentId: n.id,
           authorUserId: actor, authorRole: role, dependency, assignmentId, revision: 0, state: 'BORRADOR', snapshot: null, events: [], approval: null, emissionDocumentId: null }
@@ -262,7 +354,10 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           original = await readOriginal(input.documentId, session)
           if (original.envelope.reviewOperations.find((o) => o.id === id)?.phase !== 'COMMITTED') await checkpoint('UNCERTAIN')
         } catch { /* never erase the original outcome */ }
-        throw Object.assign(new Error('PROPOSAL_RECONCILIATION_REQUIRED'), { status: 409, cause: error })
+        const journalPhase = original.envelope.reviewOperations?.find(o => o.id === id)?.phase
+        throw Object.assign(new Error('PROPOSAL_RECONCILIATION_REQUIRED'), {
+          status: 409, cause: error, draftDiagnostic: { step: draftStep, journalPhase, observedDraftNodeId: n?.id },
+        })
       }
     })
   }
@@ -273,8 +368,10 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
       const identity = await revalidateInstitutionalIdentity(settings, session, fetchImpl)
       if (!canAttendSession(session)) fail('REVIEW_AUTHORITY_REQUIRED', 403)
       const original = await readOriginal(documentId, session)
-      const folders = Object.values(settings.officeInboxNodeIds?.[identity.dependency] || {})
-      if (!original.receipt && (!folders.length || !await scope(documentId, folders, session))) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
+      const folders = proposalOriginalFolders(settings, identity.dependency)
+      const ownDrafts = [resolveProposalFolder(settings, identity.dependency), settings.officeInboxNodeIds?.[identity.dependency]?.borradores].filter(Boolean)
+      if (ownDrafts.includes(original.node.parentId) ||
+          !original.receipt && (!folders.length || !await scope(documentId, folders, session))) fail('PROPOSAL_ORIGINAL_FORBIDDEN', 403)
       return operation({ identity, original,
         revalidate: () => revalidateInstitutionalIdentity(settings, session, fetchImpl),
         validate(envelope) {
@@ -283,12 +380,17 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           parseAssignments(serialized, documentId)
         },
         async person(userId) {
-          const { entry } = await request(`/people/${e(userId)}`, session)
-          if (entry?.id !== userId || entry.enabled !== true) fail('REVIEW_REVIEWER_NOT_VERIFIED', 403)
-          const groups = await readInstitutionalGroups(settings.alfrescoTarget, userId, session.authorization, fetchImpl)
-          const resolved = resolveRole(groups, settings.groupMappings, userId)
-          if (resolved.authorizationStatus !== 'active') fail('REVIEW_REVIEWER_NOT_VERIFIED', 403)
-          return { userId, functionalRole: resolved.functionalRole, dependency: resolved.dependency.toLowerCase(), groups }
+          // Alfresco restricts person/group lookups made with another user's session.
+          // The institutional reader is used here for identity only; document I/O still uses the session.
+          if (isServiceIdentity(settings, userId)) fail('REVIEW_PERSON_TECHNICAL_ACCOUNT', 403)
+          const person = settings.institutionalPersonReader
+            ? await settings.institutionalPersonReader(userId)
+            : (await request(`/people/${e(userId)}`, session)).entry
+          if (person?.id !== userId || person.enabled !== true) fail('REVIEW_PERSON_NOT_ACTIVE', 403)
+          const groups = await readInstitutionalGroups(settings.alfrescoTarget, userId, session.authorization, fetchImpl, settings.institutionalGroupReader)
+          const resolved = await resolveInstitutionalDocumentIdentity(settings, person, groups, fetchImpl)
+          if (resolved.authorizationStatus !== 'active') fail('REVIEW_PERSON_AUTHORITY_NOT_ACTIVE', 403)
+          return { userId, functionalRole: resolved.functionalRole, dependency: resolved.dependency.toLowerCase(), groups: resolved.groups }
         },
         async verify(process, snapshot = process.snapshot) {
           const reader = createResponseProposalReader(settings, fetchImpl, readInstitutionalReceipt)
@@ -320,7 +422,7 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
           const record = decodeEmissionMetadata(n)
           const folder = settings.officeInboxNodeIds?.[identity.dependency]?.emitidos
           const sameProposalNode = expected.proposalDocumentId === id
-          const proposalFolder = settings.proposalFolderNodeIds?.[identity.dependency]
+          const proposalFolder = resolveProposalFolder(settings, identity.dependency)
           if (!folder) fail('OFFICIAL_EMITIDOS_CONFIGURATION_REQUIRED', 503)
           if (sameProposalNode && (!proposalFolder || n.parentId !== proposalFolder || !await scope(id, [proposalFolder], session))) {
             fail('REVIEW_PROPOSAL_SCOPE_MISMATCH')
@@ -367,5 +469,6 @@ export function createAlfrescoProposalAdapter(settings, { fetchImpl = globalThis
       })
     })
   }
-  return { execute, reviewTransaction, reconcile: (input, session) => execute(input, session, { reconcile: true }) }
+  return { execute, reviewTransaction, assignmentSubmission, reconcile: (input, session, { resumeNamedCreate = false } = {}) =>
+    execute(input, session, { reconcile: true, resumeNamedCreate }) }
 }

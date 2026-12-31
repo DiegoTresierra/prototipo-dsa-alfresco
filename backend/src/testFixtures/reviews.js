@@ -1,7 +1,7 @@
 import { fixture } from './proposals.js'
 import { createResponseReviewDecisions } from '../responseReviewDecisions.js'
 
-export async function setup(role = 'especialista') {
+export async function setup(role = 'especialista', { seedProposal = true } = {}) {
   const f = fixture()
   f.actor.functionalRole = role; f.session.functionalRole = role
   f.settings.groupMappings.dependencies.DTI = 'GROUP_DTI'
@@ -22,14 +22,14 @@ export async function setup(role = 'especialista') {
     { id: 'attended', action: 'ASSIGNMENT_ATTENDED', actorUserId: 'other', at, dispatchId: 'dispatch', assignmentIds: ['other-assignment'], requestKey: 'attended-key' }]
   f.state.original.properties['gd:asignaciones'] = JSON.stringify({ ...f.envelope(), dispatches, history })
   f.input.assignmentId = 'author-assignment'
-  const proposal = await f.adapter().execute(f.input, f.session)
+  const proposal = seedProposal ? await f.adapter().execute(f.input, f.session) : null
   f.state.now = '2026-11-19T16:00:00Z'
   const provider = { async resolveReviewers({ stage }) { return { verified: true, reviewers: [{ userId: stage === 'jefatura' ? 'head' : 'direction', groupIds: [stage === 'jefatura' ? 'GROUP_HEAD' : 'GROUP_DIRECTION'] }] } } }
   const service = (p = provider) => createResponseReviewDecisions({ alfrescoAdapter: f.adapter(), institutionalProvider: p, clock: () => new Date(f.state.now) })
   let key = 0
   const input = (action, overrides = {}) => {
     const p = f.envelope().reviewProcesses[0]
-    return { documentId: 'original', processId: proposal.id, action, requestKey: `decision-${++key}`, expectedRevision: p.revision, expectedVersionId: p.snapshot.versionId,
+    return { documentId: 'original', processId: p.id, action, requestKey: `decision-${++key}`, expectedRevision: p.revision, expectedVersionId: p.snapshot.versionId,
       reason: ['OBSERVE', 'RETURN'].includes(action) ? 'Corregir la respuesta' : '', ...overrides }
   }
   return { ...f, sessions, proposal, provider, service, input, dispatches, history }

@@ -173,6 +173,7 @@ export function ResponseProposals({ documentId, assignmentId, csrfToken }) {
     {result && !result.proposals.length && <p>No hay propuestas registradas.</p>}
     {result?.proposals.map((p, i) => p.status === 'AVAILABLE' ? <div key={p.processId}>
       <p>{p.title} · {p.state} · Revisión {p.revision}</p>
+      {p.description && <p className="proposal-description">{p.description}</p>}
       {p.versions.map((v) => <button type="button" className="button-secondary" disabled={busy} key={v} onClick={() => open(p, v)}>Ver versión {v}</button>)}
       {p.observation && <p>Observación vigente · {p.observation}</p>}
       {p.approval?.versionId && <p>Versión aprobada · {p.approval.versionId}</p>}

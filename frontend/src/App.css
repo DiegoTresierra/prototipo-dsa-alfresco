@@ -583,3 +583,4 @@
 .admin-local-password { display: flex; align-items: center; gap: 8px; }
 .admin-local-password input { flex: 1; min-width: 0; }
 .admin-local-password button { flex: 0 0 36px; }
+.proposal-description { white-space: pre-wrap; overflow-wrap: anywhere; }

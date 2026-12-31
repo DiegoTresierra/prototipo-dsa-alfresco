@@ -38,7 +38,7 @@ export async function readPendingHierarchyOperations(repository, dependency) {
 
 // Alfresco records and exact live group memberships are required together.
 // This boundary never consumes organization.json or grants document ACLs.
-export function createInstitutionalHierarchyProvider({ repository, directory, groupMappings, pendingOperations } = {}) {
+export function createInstitutionalHierarchyProvider({ repository, directory, groupMappings, pendingOperations, registeredOffice } = {}) {
   const fail = (code = 'ORGANIZATIONAL_HIERARCHY_PENDING') => {
     throw Object.assign(new Error(code), { code, status: 503 })
   }
@@ -66,12 +66,22 @@ export function createInstitutionalHierarchyProvider({ repository, directory, gr
     let people
     let managedUnit
     if (stage === 'direccion') {
-      people = await directory.listCandidates({ dependency: key, role: 'direccion' })
-      if (people.length !== 1) fail('HIERARCHY_DIRECTION_AMBIGUOUS')
+      const office = registeredOffice?.(key)
+      if (office && office.oficinaActiva !== true) fail('HIERARCHY_OFFICE_INACTIVE')
+      if (office?.directorOficina) {
+        const director = await directory.validateAssignmentCandidate(office.directorOficina, { dependency: key, role: 'direccion' })
+        if (director.id !== office.directorOficina || director.role !== 'direccion') fail('HIERARCHY_DIRECTION_NOT_VERIFIED')
+        people = [director]
+      } else {
+        people = await directory.listCandidates({ dependency: key, role: 'direccion' })
+        if (!people.length) fail('HIERARCHY_DIRECTION_NOT_VERIFIED')
+        if (people.length !== 1) fail('HIERARCHY_DIRECTION_AMBIGUOUS')
+      }
     } else {
       const unitId = own[0]?.unitId
       if (stage === 'especialistas') managedUnit = units.find(unit => unit.id === unitId)
       const heads = active.filter(a => a.unitId === unitId && a.role === 'jefe-unidad')
+      if (stage === 'jefatura' && !heads.length) fail('HIERARCHY_UNIT_HEAD_NOT_ASSIGNED')
       if (heads.length !== 1) fail('HIERARCHY_UNIT_HEAD_AMBIGUOUS')
       const selected = stage === 'jefatura' ? heads : active.filter(a => a.unitId === unitId && a.role === 'especialista')
       people = []

@@ -40,6 +40,14 @@ export const pendingClosure = (actor, documentId) => pendingDispatch(closureActo
 export const reserveClosure = (actor, payload) => reserveDispatch(closureActor(actor), payload)
 export const releaseClosure = (actor, payload) => releaseDispatch(closureActor(actor), payload)
 
+const responseActor = (actor, assignmentId) => ['assignment-response', actor, assignmentId]
+export const pendingAssignmentResponse = (actor, documentId, assignmentId) =>
+  pendingDispatch(responseActor(actor, assignmentId), documentId)
+export const reserveAssignmentResponse = (actor, payload) =>
+  reserveDispatch(responseActor(actor, payload.assignmentId), payload)
+export const releaseAssignmentResponse = (actor, payload) =>
+  releaseDispatch(responseActor(actor, payload.assignmentId), payload)
+
 export function receiptMatches(actor, p, r) {
   return Boolean(r?.id && r.senderUserId === actor && r.documentId === p.documentId &&
     r.requestKey === p.requestKey && r.instruction === p.instruction && r.priority === p.priority &&

@@ -160,5 +160,6 @@ export function createHierarchyDirectory(settings, { fetchImpl = globalThis.fetc
     return result
   }
 
-  return { isGeneralMember, isOfficeParticipant, listCandidates, listDependencyCatalog, listDependencyMembers, validateAssignmentCandidate, getConfiguredGroupsForPerson }
+  return { isGeneralMember, isOfficeParticipant, listCandidates, listDependencyCatalog, listDependencyMembers,
+    validateAssignmentCandidate, getConfiguredGroupsForPerson, getInstitutionalPerson: service.getPerson }
 }

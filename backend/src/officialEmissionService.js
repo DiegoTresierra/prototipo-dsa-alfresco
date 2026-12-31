@@ -19,6 +19,7 @@ import { assertDocumentType, readInstitutionalDocumentTypeModel } from './docume
 import { officeReceiptTarget } from './recipientDirectory.js'
 import { resolveOfficialEmissionRecipients, officialEmissionDeliveryRecord } from './officialEmissionRecipients.js'
 import { proposalMetadataHash, verifyProposalPdf } from './responseReview.js'
+import { resolveProposalFolder } from './proposalFolder.js'
 
 const core = '/alfresco/api/-default-/public/alfresco/versions/1'
 const fail = (code, status = 503) => Object.assign(new Error(code), { status })
@@ -638,7 +639,7 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
       }
       verifyDraft = () => verifyOfficialDraft(settings, session, draft, fetchImpl)
     } else if (reviewed) {
-      const proposalFolder = settings.proposalFolderNodeIds?.[dependency]
+      const proposalFolder = resolveProposalFolder(settings, dependency)
       const proposalId = reviewed.binding?.proposalDocumentId
       if (!proposalFolder || typeof proposalId !== 'string' || !/^[A-Za-z0-9-]{1,250}$/.test(proposalId)) {
         throw fail('OFFICIAL_REVIEW_PROPOSAL_FOLDER_REQUIRED', 503)

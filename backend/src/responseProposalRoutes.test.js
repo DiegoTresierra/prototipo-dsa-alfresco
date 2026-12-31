@@ -54,7 +54,9 @@ async function routes(t, f) {
       body: json ? JSON.stringify(body) : body,
     })
   }
-  return { controls, post }
+  const status = (query = { documentId: 'original', assignmentId: 'author-assignment' }, actor = 'author') =>
+    fetch(`http://127.0.0.1:${server.address().port}${root}/submission-status?${new URLSearchParams(query)}`, { headers: { 'test-actor': actor } })
+  return { controls, post, status }
 }
 
 function form(input) {
@@ -138,6 +140,219 @@ test('REST submits, observes, replaces the PDF, elevates and verifies the exact 
   assert.ok((await reader.content('original', f.proposal.id, '1.1', f.sessions.direction)).includes(Buffer.from('Segunda versión')))
   assert.deepEqual(f.envelope().dispatches, f.dispatches)
   assert.deepEqual(f.envelope().history, f.history)
+})
+
+for (const [role, recipient, state, attachment] of [
+  ['jefe-unidad', 'direction', 'EN_REVISION_DIRECCION', false],
+  ['especialista', 'head', 'EN_REVISION_JEFATURA', true],
+]) {
+  test(`guided response with ${attachment ? 'PDF' : 'text only'} persists and routes ${role} without attending the assignment`, async t => {
+    const f = await setup(role, { seedProposal: false })
+    f.settings.officeInboxNodeIds.DSA.borradores = 'drafts'
+    if (attachment) delete f.settings.proposalFolderNodeIds.DSA
+    f.settings.organizationalHierarchyProvider = f.provider
+    const { post, controls } = await routes(t, f)
+    const pdf = Buffer.from('%PDF-1.7\nFixture content')
+    const input = { documentId: 'original', assignmentId: 'author-assignment', description: 'Atención registrada: análisis y revisión.',
+      ...(attachment ? { file: pdf } : {}) }
+    const baseline = f.state.postCount
+    assert.equal((await post(form({ ...input, description: '   ' }), '/submit')).status, 422)
+    assert.equal((await post(form(input), '/submit', 'foreign')).status, 403)
+    assert.equal((await post(form(input), '/submit', 'author', '')).status, 403)
+    assert.equal(f.state.postCount, baseline)
+    if (attachment) {
+      f.state.failure = 'after-create'
+      assert.equal((await post(form(input), '/submit')).status, 409)
+    }
+    f.state.denyOtherGroupReads = true
+    const unverifiable = await post(form(input), '/submit')
+    assert.equal(unverifiable.status, 403)
+    const error = await unverifiable.json()
+    assert.equal(error.error, 'REVIEW_REVIEWER_NOT_VERIFIED')
+    assert.equal(error.phase, 'review')
+    const draft = f.envelope().reviewProcesses[0]
+    assert.equal(draft.state, 'BORRADOR')
+    assert.deepEqual(f.envelope().reviewOperations.map(op => [op.action, op.phase]), [['CREATE', 'COMMITTED']])
+    assert.equal(f.state.postCount, baseline + 1)
+
+    // The directory can verify other users even when the author's REST session cannot.
+    f.state.denyOtherPersonReads = true
+    f.settings.institutionalPersonReader = async id => {
+      assert.equal(id, recipient)
+      return { id, enabled: true }
+    }
+    f.settings.institutionalGroupReader = async () => ['GROUP_DTI', attachment ? 'GROUP_HEAD' : 'GROUP_DIRECTION']
+    const wrongOffice = await post(form(input), '/submit')
+    assert.equal(wrongOffice.status, 403)
+    assert.equal((await wrongOffice.json()).error, 'REVIEW_REVIEWER_NOT_VERIFIED')
+    assert.equal(f.state.postCount, baseline + 1)
+
+    f.settings.institutionalGroupReader = async id => {
+      assert.equal(id, recipient)
+      return attachment ? ['GROUP_DSA'] : ['GROUP_DSA', 'GROUP_DIRECTION']
+    }
+    if (attachment) {
+      // A dynamically assigned head can have a verified unit without a legacy function group.
+      f.provider.resolveReviewers = async () => ({ verified: true, reviewers: [{ userId: recipient, groupIds: ['GROUP_DSA'] }] })
+      f.settings.resolveManagedPersonnel = async (person, groups, mapped) => person.id === recipient && mapped.dependency === 'DSA'
+        ? { ...mapped, groups, functionalRole: 'jefe-unidad', authorizationStatus: 'active', unit: { id: 'active-unit' } }
+        : null
+    }
+    const response = await post(form(input), '/submit')
+    const result = await response.json()
+    assert.equal(response.status, 200, result.error)
+    assert.equal(result.recipient.userId, recipient)
+    assert.equal(result.process.state, state)
+    assert.equal(result.process.processId, draft.id)
+    assert.equal(f.envelope().reviewProcesses[0].proposalDocumentId, draft.proposalDocumentId)
+    const duplicate = await post(form(input), '/submit')
+    assert.deepEqual(await duplicate.json(), result)
+    assert.equal((await post(form({ ...input, description: 'Distinto' }), '/submit')).status, 409)
+    assert.equal(f.state.postCount, baseline + 1)
+    const reader = createResponseProposalReader(f.settings, f.fetchImpl)
+    const authorRows = await reader.list('original', f.sessions.author)
+    const saved = authorRows.proposals.find(proposal => proposal.processId === result.process.processId)
+    assert.equal(saved.description, input.description)
+    const persistedPdf = await reader.content('original', saved.processId, result.process.versionId, f.sessions.author)
+    if (attachment) assert.deepEqual(persistedPdf, pdf)
+    else {
+      const generated = persistedPdf.toString()
+      assert.match(generated, /^%PDF-1\.4/)
+      assert.match(generated, /\/ActualText <FEFF/)
+      const start = Number(/startxref\n(\d+)/.exec(generated)[1])
+      assert.equal(generated.slice(start, start + 4), 'xref')
+    }
+    assert.deepEqual(f.envelope().dispatches, f.dispatches)
+    assert.deepEqual(f.envelope().history, f.history)
+    const persisted = f.envelope().reviewProcesses.find(p => p.id === saved.processId)
+    assert.equal(persisted.assignmentId, input.assignmentId)
+    const submitted = persisted.events.filter(event => event.action === 'SUBMIT')
+    assert.equal(submitted.length, 1)
+    assert.equal(submitted[0].review.recipient.userId, recipient)
+    controls.enabled = false
+    assert.equal((await post(form(input), '/submit')).status, 503)
+  })
+}
+
+test('a missing institutional reviewer preserves a single draft and does not complete attention', async t => {
+  const f = await setup('jefe-unidad', { seedProposal: false })
+  f.settings.organizationalHierarchyProvider = f.provider
+  const resolve = f.provider.resolveReviewers
+  f.provider.resolveReviewers = async () => ({ verified: false, reviewers: [] })
+  const { post } = await routes(t, f)
+  const input = { documentId: 'original', assignmentId: 'author-assignment', description: 'Respuesta para verificar el revisor.' }
+  const unavailable = await post(form(input), '/submit')
+  assert.equal((await unavailable.json()).error, 'REVIEW_REVIEWER_NOT_VERIFIED')
+  assert.equal(f.envelope().reviewProcesses[0].state, 'BORRADOR')
+  assert.deepEqual(f.envelope().dispatches, f.dispatches)
+  f.provider.resolveReviewers = resolve
+  assert.equal((await post(form(input), '/submit')).status, 200)
+  assert.equal(f.state.postCount, 1)
+  assert.equal(f.envelope().reviewProcesses[0].state, 'EN_REVISION_DIRECCION')
+})
+
+test('status confirms no response after a failed preflight and allows submitting edited text', async t => {
+  const f = await setup('jefe-unidad', { seedProposal: false })
+  const { post, status, controls } = await routes(t, f)
+  const input = { documentId: 'original', assignmentId: 'author-assignment' }
+  assert.equal((await status(input, 'foreign')).status, 403)
+  assert.equal((await status(input, 'anonymous')).status, 401)
+  assert.equal((await status({ ...input, assignmentId: 'other-assignment' })).status, 403)
+  assert.equal((await status({ ...input, requestKey: 'custom' })).status, 422)
+  f.state.folderCreate = false
+  assert.equal((await post(form({ ...input, description: 'Primera versión.' }), '/submit')).status, 403)
+  assert.deepEqual(await (await status()).json(), { persistence: 'alfresco', outcome: 'AVAILABLE', writesEnabled: true })
+  assert.equal(f.envelope().reviewOperations?.length ?? 0, 0)
+  assert.equal(f.state.postCount, 0)
+  controls.enabled = false
+  assert.equal((await (await status()).json()).writesEnabled, false)
+  controls.enabled = true
+  f.state.folderCreate = true
+  assert.equal((await post(form({ ...input, description: 'Texto corregido.' }), '/submit')).status, 200)
+  assert.equal(f.state.versionMap.get('1.0').node.properties['cm:description'], 'Texto corregido.')
+  assert.equal(f.state.postCount, 1)
+})
+
+test('the exact persisted PDF can be recovered without browser storage and without uploading another file', async t => {
+  const f = await setup('jefe-unidad', { seedProposal: false })
+  const { post, status } = await routes(t, f)
+  const input = { documentId: 'original', assignmentId: 'author-assignment' }
+  const pdf = Buffer.from('%PDF-1.7\nFixture recovery')
+  f.state.failure = 'after-create'
+  assert.equal((await post(form({ ...input, description: 'Prueba de recuperación.', file: pdf }), '/submit')).status, 409)
+  const savedPdf = [...f.state.nodes.keys()][0]
+  const envelope = f.envelope()
+  assert.deepEqual(await (await status()).json(), { persistence: 'alfresco', outcome: 'RECOVERABLE', writesEnabled: true })
+  assert.deepEqual(f.envelope(), envelope, 'the status check must not write')
+  assert.equal((await post(input, '/resume-submission', 'author', '')).status, 403)
+  assert.equal((await post({ ...input, description: 'reemplazo' }, '/resume-submission')).status, 422)
+  // The draft already exists. Remitting that PDF requires access to it and
+  // authorization over the assignment, without creating another PDF.
+  f.state.folderCreate = false
+  const result = await post(input, '/resume-submission')
+  const receipt = await result.json()
+  assert.equal(result.status, 200, receipt.error)
+  assert.equal(receipt.recipient.userId, 'direction')
+  assert.equal(f.envelope().reviewProcesses[0].proposalDocumentId, savedPdf)
+  assert.deepEqual(await (await status()).json(), { ...receipt, outcome: 'SUBMITTED', writesEnabled: true })
+  assert.deepEqual(await (await post(input, '/resume-submission')).json(), receipt)
+  assert.equal(f.envelope().reviewProcesses[0].events.filter(event => event.action === 'SUBMIT').length, 1)
+  assert.equal(f.state.postCount, 1)
+  assert.deepEqual(f.state.versionMap.get('1.0').bytes, pdf)
+})
+
+test('guided submission resumes the same uncertain draft after a rejected upload without producing duplicates', async t => {
+  const f = await setup('jefe-unidad', { seedProposal: false })
+  f.settings.organizationalHierarchyProvider = f.provider
+  const { post, status } = await routes(t, f)
+  const input = { documentId: 'original', assignmentId: 'author-assignment', description: 'Respuesta con carga rechazada.' }
+  f.state.failure = 'upload-rejected'
+  const first = await post(form(input), '/submit')
+  assert.equal(first.status, 409)
+  assert.equal((await first.json()).error, 'PROPOSAL_RECONCILIATION_REQUIRED')
+  const prepared = f.envelope().reviewOperations[0]
+  assert.equal(prepared.phase, 'UNCERTAIN')
+  assert.equal(prepared.proposalDocumentId, null)
+  assert.equal(f.state.nodes.size, 0)
+  assert.equal((await (await status()).json()).outcome, 'PENDING')
+  assert.equal((await post(form({ ...input, description: 'Texto distinto.' }), '/submit')).status, 409)
+  assert.equal(f.state.postCount, 1)
+  const retry = await post(form(input), '/submit')
+  const receipt = await retry.json()
+  assert.equal(retry.status, 200, receipt.error)
+  assert.equal(receipt.process.state, 'EN_REVISION_DIRECCION')
+  assert.equal(f.envelope().reviewOperations[0].id, prepared.id)
+  assert.equal(f.state.nodes.size, 1)
+  assert.equal(f.state.postCount, 2)
+  assert.equal((await post(form(input), '/submit')).status, 200)
+  assert.equal(f.state.postCount, 2)
+  assert.equal(f.envelope().reviewProcesses[0].events.filter(event => event.action === 'SUBMIT').length, 1)
+  assert.deepEqual(f.envelope().dispatches, f.dispatches)
+})
+
+test('guided submission recovers a prepared review after a lost response without recreating its committed draft', async t => {
+  const f = await setup('jefe-unidad', { seedProposal: false })
+  f.settings.organizationalHierarchyProvider = f.provider
+  const { post } = await routes(t, f)
+  const input = { documentId: 'original', assignmentId: 'author-assignment', description: 'Respuesta con confirmación interrumpida.' }
+  f.state.onOriginalPut = envelope => {
+    if (envelope.reviewOperations?.some(op => op.action === 'SUBMIT' && op.phase === 'PREPARED')) {
+      f.state.onOriginalPut = null
+      throw new Error('lost response after SUBMIT journal write')
+    }
+  }
+  const first = await post(form(input), '/submit')
+  assert.equal(first.status, 502)
+  assert.equal((await first.json()).error, 'REVIEW_RESULT_UNCERTAIN')
+  assert.equal(f.envelope().reviewProcesses[0].state, 'BORRADOR')
+  assert.equal(f.state.postCount, 1)
+  const retry = await post(form(input), '/submit')
+  const receipt = await retry.json()
+  assert.equal(retry.status, 200, receipt.error)
+  assert.equal(receipt.recipient.userId, 'direction')
+  assert.equal(receipt.process.state, 'EN_REVISION_DIRECCION')
+  assert.equal(f.envelope().reviewProcesses[0].events.filter(event => event.action === 'SUBMIT').length, 1)
+  assert.equal(f.state.postCount, 1)
 })
 
 test('institutional proposal writes need their own switch, Alfresco reviewer provider and a held lease', t => {

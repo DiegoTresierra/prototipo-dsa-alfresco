@@ -19,7 +19,7 @@ async function validatePdfContent(blob, fileName, declaredMimeType) {
 }
 
 /* eslint-disable react/prop-types */
-export function PdfPreview({ blob = null, nodeId = '', fileName = 'documento.pdf', declaredMimeType = '', originalDocumentId = '', emptyMessage = 'Selecciona un PDF para ver la vista previa.' }) {
+export function PdfPreview({ blob = null, nodeId = '', fileName = 'documento.pdf', declaredMimeType = '', originalDocumentId = '', fitWidth = false, emptyMessage = 'Selecciona un PDF para ver la vista previa.' }) {
   const sourceKey = nodeId ? `node:${originalDocumentId}:${nodeId}` : blob
   const [preview, setPreview] = useState({ sourceKey: null, url: '', loading: false, error: '' })
   const currentPreview = preview.sourceKey === sourceKey ? preview : { url: '', loading: Boolean(sourceKey), error: '' }
@@ -74,7 +74,7 @@ export function PdfPreview({ blob = null, nodeId = '', fileName = 'documento.pdf
             className="pdf-preview__frame"
             loading="lazy"
             referrerPolicy="no-referrer"
-            src={currentPreview.url}
+            src={fitWidth ? currentPreview.url + '#page=1&view=FitH' : currentPreview.url}
             title={`Vista previa de ${fileName}`}
           />
           <p className="pdf-preview__message">Si el visor integrado no aparece, usa Descargar o Abrir en otra pestaña.</p>

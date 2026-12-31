@@ -218,11 +218,13 @@ const hierarchySpecialistReassignmentService = createHierarchySpecialistReassign
 const institutionalHierarchyProvider = createInstitutionalHierarchyProvider({
   repository: hierarchyRepository, directory: hierarchyDirectory, groupMappings: config.groupMappings,
   pendingOperations: dependency => readPendingHierarchyOperations(hierarchyAuditRepository, dependency),
+  registeredOffice: dependency => officeContext()?.registry?.get(dependency),
 })
 // Provisional JSON can render an organigram, but can never resolve authority.
 if (config.hierarchyReadStorage === 'alfresco' && config.hierarchyService.storage === 'alfresco') config.organizationalHierarchyProvider = institutionalHierarchyProvider
 
 if (config.hierarchyReadStorage === 'alfresco' && config.hierarchyService.storage === 'alfresco') {
+  config.institutionalPersonReader = hierarchyDirectory.getInstitutionalPerson
   if (config.adminGeneral.documentRootId && config.hierarchyService.username && config.hierarchyService.password) {
     config.isManagedGeneralUser = async userId => {
       const { username, password } = config.hierarchyService

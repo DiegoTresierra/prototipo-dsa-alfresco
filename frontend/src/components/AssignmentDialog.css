@@ -1,0 +1,72 @@
+dialog.assignment-dialog {
+  width: 95vw;
+  max-width: 95vw;
+  height: 90dvh;
+  max-height: 90dvh;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-background);
+  color: var(--color-text-primary);
+  box-shadow: 0 24px 72px rgb(15 23 42 / 24%);
+}
+
+.assignment-dialog::backdrop { background: rgb(15 23 42 / 48%); }
+.assignment-dialog__layout { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.assignment-dialog .assignment-dialog__heading { align-items: center; padding: 16px clamp(14px, 2.2vw, 28px); background: var(--color-institutional, #123F68); color: white; }
+.assignment-dialog .assignment-dialog__heading h2, .assignment-dialog .assignment-dialog__heading p { color: inherit; }
+.assignment-dialog .assignment-dialog__heading p { margin-top: 4px; }
+.assignment-dialog__heading > div { min-width: 0; overflow-wrap: anywhere; }
+.assignment-dialog__close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgb(255 255 255 / 42%);
+  border-radius: var(--radius-control);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--motion-short);
+}
+.assignment-dialog__close:hover { background: rgb(255 255 255 / 15%); }
+.assignment-dialog__close:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.assignment-dialog__columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); min-height: 0; }
+.assignment-dialog__pdf, .assignment-dialog__work { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; }
+.assignment-dialog__pdf { border-right: 1px solid var(--color-border); background: var(--color-background-secondary); }
+.assignment-dialog__pdf .pdf-preview { display: flex; flex-direction: column; height: 100%; }
+.assignment-dialog__pdf .pdf-preview__frame { flex: 1; height: auto; min-height: 140px; }
+.assignment-dialog__summary, .assignment-response, .assignment-dialog__work .dispatch-panel {
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background);
+}
+.assignment-dialog__summary h3, .assignment-dialog__instruction h3, .assignment-response h3 { margin: 0 0 8px; color: var(--color-institutional, #123F68); font-size: 16px; }
+.assignment-dialog .assignment-dialog__facts { margin: 0; gap: 9px 16px; padding: 0; background: transparent; }
+.assignment-dialog__status { display: inline-block; padding: 3px 7px; border-radius: 5px; background: var(--color-institutional-surface, #EDF4FA); color: var(--color-institutional, #123F68); }
+.assignment-dialog__instruction { margin: 12px 0; border-left: 3px solid var(--color-institutional, #123F68); border-radius: 7px; background: var(--color-institutional-surface, #EDF4FA); padding: 11px 14px; }
+.assignment-dialog__instruction p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assignment-dialog .assignment-dialog__tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 14px 0 10px; gap: 8px; }
+.assignment-dialog__tabs button { width: 100%; }
+.assignment-dialog__tabs [aria-selected="true"] { background: var(--color-institutional, #123F68); color: white; }
+.assignment-dialog__work [role="tabpanel"]:not([hidden]) { animation: assignment-panel-in 160ms ease-out; }
+@keyframes assignment-panel-in { from { opacity: .65; } to { opacity: 1; } }
+.assignment-dialog__work [role="tabpanel"] { min-width: 0; overflow-wrap: anywhere; }
+.assignment-dialog__work .dispatch-summary { margin: 10px 0; }
+.assignment-response { display: grid; gap: 12px; }
+.assignment-response h3, .assignment-response p { margin: 0; }
+.assignment-response textarea { resize: vertical; }
+.assignment-response__attachment, .assignment-response__confirmation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.assignment-response__attachment small, .assignment-response__hint { color: var(--color-text-accessible-secondary); font-size: .875rem; }
+.assignment-response__confirmation p { flex-basis: 100%; }
+.assignment-response > button { justify-self: start; max-width: 100%; }
+.assignment-attention__history { margin-top: 12px; padding: 12px; border: 1px solid var(--color-border); border-radius: var(--radius-control); }
+.assignment-attention__history summary { cursor: pointer; font-weight: 650; color: var(--color-institutional, #123F68); }
+
+@media (max-width: 760px) {
+  .assignment-dialog__columns { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+  .assignment-dialog__pdf { border-right: 0; border-bottom: 1px solid var(--color-border); }
+  .assignment-dialog__pdf, .assignment-dialog__work { padding: 12px; }
+}

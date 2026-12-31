@@ -2,6 +2,11 @@ import { officeCode, officeKey } from './officeScope.js'
 import { createHash } from 'node:crypto'
 import { validateReviewEmission } from './responseReview.js'
 
+export function assignmentResponseKeys(documentId, assignmentId) {
+  const key = createHash('sha256').update(JSON.stringify([documentId, assignmentId])).digest('hex')
+  return { draft: `response-draft-${key}`, submit: `response-submit-${key}` }
+}
+
 const fail = () => { throw Object.assign(new Error('PROPOSAL_INVALID_JOURNAL'), { status: 422 }) }
 export function validateProposalJournal(operations, documentId) {
   if (operations === undefined) return

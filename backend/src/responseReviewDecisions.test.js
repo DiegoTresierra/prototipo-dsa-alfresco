@@ -112,9 +112,11 @@ test('uncertain commit reconciles after restart without a duplicated decision; r
   const f = await setup(); const input = f.input('SUBMIT')
   f.state.failure = 'final-put'
   await assert.rejects(f.service().decide(input, f.sessions.author), /RESULT_UNCERTAIN/)
-  assert.equal(f.envelope().reviewOperations.at(-1).phase, 'UNCERTAIN')
+  assert.equal(f.envelope().reviewOperations.at(-1).phase, 'COMMITTED', 'lost HTTP confirmation cannot downgrade Alfresco evidence')
   const reader = createResponseProposalReader(f.settings, f.fetchImpl)
-  assert.deepEqual((await reader.list('original', f.sessions.author)).proposals, [{ status: 'UNAVAILABLE' }])
+  const beforeRetry = (await reader.list('original', f.sessions.author)).proposals[0]
+  assert.equal(beforeRetry.status, 'AVAILABLE')
+  assert.equal(beforeRetry.state, 'EN_REVISION_JEFATURA')
   assert.equal((await f.service().reconcile(input, f.sessions.author)).repeated, true)
   assert.equal((await reader.list('original', f.sessions.author)).proposals[0].status, 'AVAILABLE')
   assert.equal(f.envelope().reviewProcesses[0].events.length, 2)

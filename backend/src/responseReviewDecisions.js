@@ -14,7 +14,9 @@ async function resolveReviewer(provider, context, process, stage) {
   try {
     result = await provider.resolveReviewers({ processId: process.id, documentId: process.originalDocumentId,
       authorUserId: process.authorUserId, authorRole: process.authorRole, dependency: process.dependency, stage })
-  } catch { fail('REVIEW_REVIEWER_UNAVAILABLE', 503) }
+  } catch (cause) {
+    throw Object.assign(new Error('REVIEW_REVIEWER_UNAVAILABLE', { cause }), { status: 503 })
+  }
   if (result?.verified !== true || !Array.isArray(result.reviewers) || !result.reviewers.length) fail('REVIEW_REVIEWER_NOT_VERIFIED', 503)
   if (result.reviewers.length !== 1) fail('REVIEW_REVIEWER_AMBIGUOUS')
   const candidate = result.reviewers[0]
@@ -22,9 +24,14 @@ async function resolveReviewer(provider, context, process, stage) {
       candidate.groupIds.some((g) => typeof g !== 'string' || !g.startsWith('GROUP_'))) fail('REVIEW_REVIEWER_NOT_VERIFIED', 503)
   let person
   try { person = await context.person(candidate.userId) }
-  catch (error) { fail(error.status === 403 ? 'REVIEW_REVIEWER_NOT_VERIFIED' : 'REVIEW_REVIEWER_UNAVAILABLE', error.status === 403 ? 403 : 503) }
+  catch (cause) {
+    const denied = cause.status === 403 || cause.status === 404
+    throw Object.assign(new Error(denied ? 'REVIEW_REVIEWER_NOT_VERIFIED' : 'REVIEW_REVIEWER_UNAVAILABLE', { cause }), { status: denied ? 403 : 503 })
+  }
   const role = stage === 'jefatura' ? 'jefe-unidad' : 'direccion'
-  if (person.functionalRole !== role || person.dependency !== process.dependency || !candidate.groupIds.every((g) => person.groups.includes(g))) fail('REVIEW_REVIEWER_NOT_VERIFIED', 403)
+  if (person.functionalRole !== role || person.dependency !== process.dependency || !candidate.groupIds.every((g) => person.groups.includes(g))) {
+    throw Object.assign(new Error('REVIEW_REVIEWER_NOT_VERIFIED', { cause: new Error('REVIEW_REVIEWER_AUTHORITY_MISMATCH') }), { status: 403 })
+  }
   return { userId: person.userId, functionalRole: person.functionalRole, dependency: person.dependency }
 }
 
@@ -147,7 +154,7 @@ export function createResponseReviewDecisions({ alfrescoAdapter, institutionalPr
         } catch (error) {
           try {
             const fresh = await context.read()
-            if (fresh.envelope.reviewOperations?.some((o) => o.id === id)) {
+            if (fresh.envelope.reviewOperations?.some((o) => o.id === id && o.phase !== 'COMMITTED')) {
               await context.save({ ...fresh.envelope, revision: fresh.envelope.revision + 1,
                 reviewOperations: (fresh.envelope.reviewOperations || []).map((o) => o.id === id ? { ...o, phase: 'UNCERTAIN' } : o) }, fresh.raw)
             }

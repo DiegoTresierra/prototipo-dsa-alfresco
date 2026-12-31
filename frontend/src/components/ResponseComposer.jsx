@@ -3,7 +3,7 @@ import { operationKey } from '../utils/operationKey'
 import { linkAssignmentResponse, listResponseCandidates } from '../api/alfresco'
 
 /* eslint-disable react/prop-types */
-export function ResponseComposer({ documentId, assignmentId = null, csrfToken, onLinked, onEmit, canLink = false, existingResponseDocumentId = '' }) {
+export function ResponseComposer({ documentId, assignmentId = null, csrfToken, onLinked, onEmit, canLink = false, existingResponseDocumentId = '', triggerLabel = 'Responder con documento' }) {
   const [candidates, setCandidates] = useState(null)
   const [selected, setSelected] = useState('')
   const [busy, setBusy] = useState(false)
@@ -18,7 +18,7 @@ export function ResponseComposer({ documentId, assignmentId = null, csrfToken, o
   }
   return <div>
     {canLink && existingResponseDocumentId && <label className="form-field"><span>UUID del original al que responder</span><input value={originalId} onChange={e => setOriginalId(e.target.value)} autoComplete="off" /></label>}
-    {!existingResponseDocumentId && <button type="button" className="button-secondary" disabled={busy} onClick={() => run(async () => setCandidates(canLink ? (await listResponseCandidates()).documents.filter((node) => node.id !== documentId) : []))}>Responder con documento</button>}
+    {!existingResponseDocumentId && <button type="button" className="button-secondary" disabled={busy} onClick={() => run(async () => setCandidates(canLink ? (await listResponseCandidates()).documents.filter((node) => node.id !== documentId) : []))}>{triggerLabel}</button>}
     {(candidates || existingResponseDocumentId) && <div>
       <p>Emitir o vincular una respuesta no atiende obligaciones individuales.</p>
       <p>Solo se admite una emisión oficial verificada. Un registro o borrador no constituye una respuesta oficial.</p>

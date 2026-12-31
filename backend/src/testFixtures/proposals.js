@@ -22,7 +22,11 @@ export function fixture() {
     const u = new URL(url); const method = options.method || 'GET'
     const personMatch = u.pathname.match(/\/people\/([^/]+)(\/groups)?$/)
     if (personMatch) {
-      const person = [...actors.values()].find((p) => p.id === decodeURIComponent(personMatch[1]))
+      const personId = decodeURIComponent(personMatch[1])
+      const requester = actors.get(options.headers.Authorization)
+      const denied = personMatch[2] ? state.denyOtherGroupReads : state.denyOtherPersonReads
+      if (denied && personId !== requester?.id) return json({}, 403)
+      const person = [...actors.values()].find((p) => p.id === personId)
       if (!person) return json({}, 404)
       if (!personMatch[2]) return json({ entry: { id: person.id, enabled: person.enabled !== false } })
       return page((person.groups || [settings.groupMappings.dependencies[person.dependency], settings.groupMappings.functions[person.functionalRole]].flat()).map((id) => ({ id })))
@@ -57,8 +61,15 @@ export function fixture() {
       if (state.failure === 'before-create') { state.failure = ''; throw new Error('timeout-before-create') }
       const form = options.body
       assert.equal(form.get('autoRename'), 'false')
+      assert.equal(form.get('overwrite'), 'false')
+      const aspects = String(form.get('aspectnames') || form.get('aspectNames') || '').split(',').map(name => name.trim())
+      if (state.failure === 'upload-rejected' || aspects.some(name => !/^[a-z]+:[A-Za-z]+$/.test(name))) {
+        state.failure = ''
+        return json({ error: { statusCode: 400, errorKey: 'framework.exception.InvalidArgument' } }, 400)
+      }
+      if ([...state.nodes.values()].some(node => node.name === form.get('name'))) return json({}, 409)
       const n = { id: 'proposal-node', name: form.get('name'), parentId: 'drafts', isFile: true, nodeType: 'cm:content', createdByUser: { id: actor.id },
-        allowableOperations: ['update'], content: { mimeType: 'application/pdf' }, aspectNames: JSON.parse(form.get('aspectNames')),
+        allowableOperations: ['update'], content: { mimeType: 'application/pdf' }, aspectNames: aspects,
         permissions: { isInheritanceEnabled: true, inherited: ['GROUP_DSA', 'GROUP_DTI'].map(authorityId => ({ authorityId, name: 'Consumer', accessStatus: 'ALLOWED' })) },
         properties: { 'cm:versionLabel': '1.0', 'cm:autoVersion': form.get('cm:autoVersion') === 'true', 'cm:title': form.get('cm:title'), 'cm:description': form.get('cm:description'), 'gd:dependenciaOrigen': form.get('gd:dependenciaOrigen') } }
       state.nodes.set(n.id, n)

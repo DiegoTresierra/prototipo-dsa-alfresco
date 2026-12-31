@@ -4,9 +4,10 @@ import { operationKey } from '../utils/operationKey'
 import { PdfPreview } from './PdfPreview'
 import { ResponseComposer } from './ResponseComposer'
 import { ResponseProposals } from './ResponseProposals'
+import { AssignmentResponseForm } from './AssignmentResponseForm'
 
 /* eslint-disable react/prop-types */
-export function AttentionActions({ documentId, assignment, csrfToken, canAttend, canReviewOwnAttention = canAttend, canIssue, canLink = false, onChanged, onEmit }) {
+export function AttentionActions({ documentId, assignment, csrfToken, canAttend, canReviewOwnAttention = canAttend, canIssue, canLink = false, onChanged, onEmit, compact = false, proposalAllowed = true }) {
   const noticeId = useId()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -66,16 +67,17 @@ export function AttentionActions({ documentId, assignment, csrfToken, canAttend,
   })
   const shown = receipt || assignment
   const loadLinks = async () => { const result = await getLinkedResponses(documentId); setLinked(result); return result }
-  return <section className="dispatch-summary" aria-label="Atención individual">
-    <ResponseProposals key={documentId} documentId={documentId} csrfToken={csrfToken} assignmentId={active ? assignment.id : null} />
-    <strong>Mi asignación: {completed ? 'ATENDIDO' : assignment.status}</strong>
+  const proposals = <ResponseProposals key={documentId} documentId={documentId} csrfToken={csrfToken} assignmentId={active ? assignment.id : null} />
+  const history = <>
+    {!compact && <strong>Mi asignación: {completed ? 'ATENDIDO' : assignment.status}</strong>}
     {shown.attendedAt && <p>Atendida por {shown.attendedByUserId} · {new Date(shown.attendedAt).toLocaleString('es-PE')}</p>}
     {attempt && <p role="status">La atención está pendiente de verificación. <button type="button" className="button-secondary" disabled={busy} onClick={reconcile}>Verificar atención en Alfresco</button></p>}
-    {active && (canReviewOwnAttention || canAttend) && <>
+    {!compact && active && (canReviewOwnAttention || canAttend) && <>
       <button type="button" className="button-primary" disabled={busy || !canAttend || !!attempt} aria-describedby={!canAttend ? noticeId : undefined} onClick={() => attend()}>Marcar como atendido</button>
       {!canAttend && <p id={noticeId}>El registro de atención está deshabilitado en esta instancia. Puedes consultar el encargo.</p>}
     </>}
-    {(canIssue || active && canLink) && <ResponseComposer key={active ? assignment.id : documentId} documentId={documentId} assignmentId={active ? assignment.id : null} csrfToken={csrfToken} canLink={active && canLink} onEmit={canIssue ? onEmit : undefined} onLinked={(result) => { onChanged?.(result); run(loadLinks) }} />}
+    {(canIssue || active && canLink) && <ResponseComposer triggerLabel={compact ? 'Gestionar respuesta oficial' : undefined} key={active ? assignment.id : documentId} documentId={documentId} assignmentId={active ? assignment.id : null} csrfToken={csrfToken} canLink={active && canLink} onEmit={canIssue ? onEmit : undefined} onLinked={(result) => { onChanged?.(result); run(loadLinks) }} />}
+    {compact && proposals}
     <button type="button" className="button-secondary" disabled={busy} onClick={() => run(loadLinks)}>Consultar respuestas relacionadas</button>
     {linked && <div>
       <p>Obligaciones: {linked.summary.attended} atendidas · {linked.summary.pending} pendientes. {linked.summary.readyForClosureReview ? 'Listo para revisión de cierre; falta autoridad formal.' : 'Sin cierre global.'}</p>
@@ -88,5 +90,13 @@ export function AttentionActions({ documentId, assignment, csrfToken, canAttend,
     </div>}
     {preview && <div><button type="button" className="button-secondary" onClick={() => setPreview(null)}>Cerrar respuesta</button><PdfPreview nodeId={preview.id} originalDocumentId={documentId} fileName={preview.name} declaredMimeType={preview.content?.mimeType} /></div>}
     {message && <p role="status">{message}</p>}
+  </>
+  return <section className={compact ? 'assignment-attention' : 'dispatch-summary'} aria-label="Atención individual">
+    {compact ? <>
+      {active && proposalAllowed && ['jefe-unidad', 'especialista'].includes(assignment.functionalRole)
+        ? <AssignmentResponseForm key={`${documentId}:${assignment.id}:${assignment.userId}`} actorId={assignment.userId} documentId={documentId} assignment={assignment} csrfToken={csrfToken} />
+        : <p>El envío de una nueva propuesta no está disponible para este encargo.</p>}
+      <details className="assignment-attention__history"><summary>Historial de respuestas</summary>{history}</details>
+    </> : <>{proposals}{history}</>}
   </section>
 }

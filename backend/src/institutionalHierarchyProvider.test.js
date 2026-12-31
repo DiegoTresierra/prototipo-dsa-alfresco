@@ -27,6 +27,7 @@ function fixture() {
   const provider = createInstitutionalHierarchyProvider({ repository, directory,
     groupMappings: { dependencies: { DSA: 'GROUP_DSA' } },
     pendingOperations: async () => { if (++reads === 2 && state.changeDuringRead) state.changed = true; return state.pending },
+    registeredOffice: () => state.office,
   })
   return { state, provider }
 }
@@ -80,9 +81,31 @@ test('ambiguous specialist units, foreign dependency and multiple competent dire
 })
 
 test('direction-origin review skips artificial unit steps and self-approval remains a decision policy', async () => {
-  const { provider } = fixture()
+  const { state, provider } = fixture()
+  state.units = []
+  state.assignments = []
+  state.office = { oficinaActiva: true, directorOficina: 'director' }
   assert.equal((await provider.resolveReviewers({ authorUserId: 'director', authorRole: 'direccion', dependency: 'dsa', stage: 'direccion' })).reviewers[0].userId, 'director')
   await assert.rejects(provider.resolveReviewers({ authorUserId: 'director', authorRole: 'direccion', dependency: 'dsa', stage: 'jefatura' }), /ROUTE_INVALID/)
+})
+
+test('the registered director supersedes historical group candidates and still requires live authority', async () => {
+  const { state, provider } = fixture()
+  state.people.set('current-director', 'direccion')
+  state.office = { oficinaActiva: true, directorOficina: 'current-director' }
+  const request = { authorUserId: 'head', authorRole: 'jefe-unidad', dependency: 'DSA', stage: 'direccion' }
+  assert.deepEqual((await provider.resolveReviewers(request)).reviewers.map(person => person.userId), ['current-director'])
+  state.people.delete('current-director')
+  await assert.rejects(provider.resolveReviewers(request), /LIVE_MEMBERSHIP_REVOKED/)
+  state.office.oficinaActiva = false
+  await assert.rejects(provider.resolveReviewers(request), /OFFICE_INACTIVE/)
+})
+
+test('a specialist with a valid unit and no active head cannot be routed to another unit or straight to direction', async () => {
+  const { state, provider } = fixture()
+  state.assignments[0].unitId = 'unit-b'
+  const request = { authorUserId: 'staff', authorRole: 'especialista', dependency: 'DSA', stage: 'jefatura' }
+  await assert.rejects(provider.resolveReviewers(request), /UNIT_HEAD_NOT_ASSIGNED/)
 })
 
 test('all administration journals, including orphan partial operations, block resolution until reconciled', async () => {
