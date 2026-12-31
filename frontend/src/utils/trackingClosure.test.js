@@ -21,6 +21,12 @@ test('a local closure cannot certify another dependency or override an active as
   assert.equal(state.finalClosure, null)
 })
 
+test('a recorded destination prevents global closure even before its first assignment', () => {
+  const state = trackingClosure({ ...document, recipientDependencyId: 'DTI' }, assignments)
+  assert.equal(state.closed, false)
+  assert.equal(state.finalClosure, null)
+})
+
 test('uses a receipt bound to the exact original and rejects a different document', () => {
   const receipt = { ...historical, dependency: 'dsa', documentId: document.id, schemaVersion: 2,
     executionMode: 'ALFRESCO', operationId: 'operation', processId: 'process' }

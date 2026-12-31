@@ -163,7 +163,7 @@
 .table-scroll { margin-top: 20px; overflow: auto; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-background); }
 .document-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; table-layout: fixed; text-align: left; }
 .document-table th, .document-table td { padding: 13px 14px; border-bottom: 1px solid var(--color-border); vertical-align: top; }
-.document-table th { background: var(--color-background-secondary); color: var(--color-text-primary); font-size: 13px; font-weight: 650; }
+.document-table th { background: var(--color-institutional-surface); color: var(--color-institutional); font-size: 13px; font-weight: 650; }
 .document-table td { color: var(--color-text-primary); }
 .document-table tbody tr:last-child td { border-bottom: 0; }
 .document-table tbody tr:hover { background: var(--color-background-secondary); }
@@ -524,9 +524,9 @@
 }
 
 .tracking-tabs [aria-selected="true"] {
-  border-color: #075985;
-  color: #075985;
-  box-shadow: inset 0 -2px #075985;
+  border-color: var(--color-institutional);
+  color: var(--color-institutional);
+  box-shadow: inset 0 -2px var(--color-institutional);
 }
 
 .tracking-table { min-width: 920px; table-layout: auto; }
@@ -583,4 +583,15 @@
 .admin-local-password { display: flex; align-items: center; gap: 8px; }
 .admin-local-password input { flex: 1; min-width: 0; }
 .admin-local-password button { flex: 0 0 36px; }
+.main-content h1, .main-content h2, .main-content h3, .topbar h2, .login-card h1, dialog h2 {
+  color: var(--color-institutional);
+}
+.main-content .hierarchy-audit__table th,
+.admin-general-page .admin-audit__table th {
+  color: var(--color-institutional);
+  background: var(--color-institutional-surface);
+}
+.tracking-modal__header, .settings-modal__header, .admin-office-detail-modal__header {
+  border-bottom-color: var(--color-institutional-border);
+}
 .proposal-description { white-space: pre-wrap; overflow-wrap: anywhere; }

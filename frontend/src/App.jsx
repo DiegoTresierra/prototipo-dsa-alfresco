@@ -6,6 +6,7 @@ import './App.css'
 import './components/Sidebar.css'
 import './components/TopBar.css'
 import { Sidebar } from './components/Sidebar'
+import { MyDocuments } from './components/MyDocuments'
 import { TopBar } from './components/TopBar'
 import { roleDefinitions } from './config/roles'
 import { rolePages } from './pages'
@@ -388,6 +389,9 @@ function ApplicationShell({ session, onLogout }) {
           ? <NotificationsPage notifications={visibleNotifications} onViewDocument={handleViewNotification} />
           : activePanel === 'aprobar-cierres'
           ? <ClosureInbox actorId={currentOffice.userId} allowed={isDirector && canReadAlfresco} csrfToken={session.csrfToken} scopeKey={`${currentOffice.userId}:${session.dependency}`} />
+          : activeItem.id === 'mis-documentos'
+          ? <MyDocuments description={activeItem.description} allowAlfresco={canReadAlfresco} inbox={emittedInbox} userId={session.alfresco?.id}
+              csrfToken={session.csrfToken} canLinkExisting={session.canLinkOfficialResponse === true} showClosure={isDirector} />
           : activePanel === 'documentos-enviados'
           ? <DirectorPage key={activePanel} title="Emitidos" mode="sent" allowAlfresco={canReadAlfresco} inbox={emittedInbox} userId={currentOffice.userId}
               csrfToken={session.csrfToken} canLinkExisting={session.canLinkOfficialResponse === true} showClosure={isDirector}

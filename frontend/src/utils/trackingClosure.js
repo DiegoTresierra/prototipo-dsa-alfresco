@@ -13,7 +13,10 @@ export function trackingClosure(document, assignments, evaluation) {
     records.set(normalize(receipt.dependency), receipt)
   }
   const scope = evaluation?.trackingScope
-  const dependencies = scope?.dependencies ?? assignments.filter(item => item.status !== 'ANULADO').map(item => item.dependency)
+  const dependencies = scope?.dependencies ?? [
+    ...assignments.filter(item => item.status !== 'ANULADO').map(item => item.dependency),
+    ...(document?.recipientDependencyId ? [document.recipientDependencyId] : []),
+  ]
   const active = scope?.activeDependencies
     ? scope.activeDependencies.length > 0
     : assignments.some(item => ['ASIGNADO', 'DESPACHADO'].includes(item.status))

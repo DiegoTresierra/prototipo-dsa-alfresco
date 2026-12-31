@@ -14,10 +14,13 @@ test('the same three menus serve every office and reject conflicting profiles', 
       assert.equal(ids.includes('gestion-jerarquia'), profile === 'director')
       assert.equal(ids.includes('derivaciones-enviadas'), profile === 'jefe-unidad')
       assert.equal(ids.includes('mis-asignaciones'), profile === 'especialista')
+      assert.ok(ids.includes('mis-documentos'))
       assert.equal(getDashboardRoleId({ ...session, dependency: 'OTHER' }), null)
       assert.equal(getDashboardRoleId({ ...session, authorizationStatus: 'ambiguous' }), null)
     }
   }
   assert.equal(getDashboardRoleId({ authorizationStatus: 'active', roleId: 'admin-general',
     functionalRole: 'administrador-general' }), 'admin-general')
+  assert.ok(roleDefinitions['admin-general'].menu.every(item => item.id !== 'mis-documentos'))
+  assert.equal(getDashboardRoleId({ authorizationStatus: 'active', functionalRole: 'colaborador', roleId: 'colaborador-dti', dependency: 'DTI' }), null)
 })

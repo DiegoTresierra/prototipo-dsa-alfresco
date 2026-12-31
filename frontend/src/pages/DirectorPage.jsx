@@ -4,7 +4,9 @@ import { PdfPreview } from '../components/PdfPreview'
 import { Icon } from '../components/Icon'
 import { DispatchPanel } from '../components/DispatchPanel'
 import { DispatchAssignmentDetails } from '../components/DispatchTracking'
-import { documentPriority } from '../utils/documentViews'
+import { documentPriority, documentRecipientLabel, documentStatusLabel, officialDocumentTitle } from '../utils/documentViews'
+import { DocumentBadges } from '../components/DocumentBadges'
+import { MyDocumentDialog } from '../components/MyDocumentDialog'
 import { eligibleDispatchRecipients } from '../utils/dispatchRecipients'
 import { assignmentBackground, documentResponsibilities } from '../utils/dispatchPersistence'
 import { responsibilityBadges } from '../utils/responsibleColors'
@@ -34,7 +36,6 @@ function normalize(value) {
 function priorityOf(document) {
   return documentPriority(document.priority)
 }
-const documentStatusLabels = { POR_ATENDER: 'Por atender', ATENDIDO: 'Atendido', CERRADO: 'Cerrado' }
 function timestamp(value) {
   const time = value ? new Date(value).getTime() : NaN
   return Number.isFinite(time) ? time : 0
@@ -48,8 +49,9 @@ function DocumentDate({ value }) {
     <small>{date.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small>
   </time>
 }
-export function DirectorPage({ title, description, allowAlfresco = false, inbox, mode = 'received', attentionIds = [], onPersonalAttentionChange, assignmentError = '', canDispatch = false, recipients = [], recipientRoles = [], recipientsLoading = false, recipientsError = '', onDispatch, dispatchRecords = [], dispatchDirectory = {}, openDocumentId = '', onDocumentPreviewClose, userId, csrfToken, canAttend = false, canReviewOwnAttention = canAttend, canIssueResponse = false, onAttentionChanged, onEmitResponse, showClosure = true, canLinkExisting = false, canLinkResponse = false, writeTrialDocumentId }) {
-  const [selectedDocumentId, setSelectedDocumentId] = useState('')
+
+export function DirectorPage({ title, description, allowAlfresco = false, inbox, mode = 'received', presentation, attentionIds = [], onPersonalAttentionChange, assignmentError = '', canDispatch = false, recipients = [], recipientRoles = [], recipientsLoading = false, recipientsError = '', onDispatch, dispatchRecords = [], dispatchDirectory = {}, openDocumentId = '', onDocumentPreviewClose, userId, csrfToken, canAttend = false, canReviewOwnAttention = canAttend, canIssueResponse = false, onAttentionChanged, onEmitResponse, showClosure = true, canLinkExisting = false, canLinkResponse = false, writeTrialDocumentId }) {
+  const [selectedDocumentId, setSelectedDocumentId] = useState(openDocumentId)
   const [pendingRecipient, setPendingRecipient] = useState(null)
   const [query, setQuery] = useState('')
   const [priorityFilter, setPriorityFilter] = useState('all')
@@ -58,6 +60,7 @@ export function DirectorPage({ title, description, allowAlfresco = false, inbox,
     if (openDocumentId) setSelectedDocumentId(openDocumentId)
   }, [openDocumentId])
   const isSent = mode === 'sent'
+  const isPersonal = isSent && presentation === 'personal'
   const isAttention = mode === 'attention'
   const dispatchRecipients = canDispatch ? eligibleDispatchRecipients(recipients, recipientRoles) : []
   const chooseAssignee = (documentId, value) => {
@@ -83,7 +86,8 @@ export function DirectorPage({ title, description, allowAlfresco = false, inbox,
   const documents = inbox.documents || []
   const search = normalize(query)
   const visibleDocuments = documents.filter((document) => {
-    const matchesQuery = normalize([document.subject, document.description, document.attachmentName, document.sender, document.recipientName, document.recipientUnit].join(' ')).includes(search)
+    const matchesQuery = normalize([document.subject, document.description, document.attachmentName, document.sender, document.recipientName, document.recipientUnit,
+      isPersonal ? document.documentNumber : ''].join(' ')).includes(search)
     return matchesQuery && (priorityFilter === 'all' || priorityOf(document).className === priorityFilter)
   }).sort((left, right) => {
     if (sortOrder === 'subject') return String(left.subject || left.attachmentName || '').localeCompare(String(right.subject || right.attachmentName || ''), 'es')
@@ -100,19 +104,40 @@ export function DirectorPage({ title, description, allowAlfresco = false, inbox,
   const selectedDispatch = selectedRecords[0]
   const selectedAssignments = dispatchTrackingRows(selectedRecords)
   const incompleteAssignmentRead = isSent && inbox.assignmentErrors?.some(entry => entry.documentId === selectedDocument?.id)
+  function closePreview() {
+    setSelectedDocumentId('')
+    setPendingRecipient(null)
+    onDocumentPreviewClose?.()
+  }
+  function renderResponses(document, collapsible = false) {
+    const ownAssignments = dispatchRecords.filter(record => record.documentId === document.id).flatMap(record => record.recipients || [])
+      .filter(assignment => assignment.userId === userId)
+    const link = isSent && canLinkExisting && document.createdByUserId === userId &&
+      <ResponseComposer key={`reuse:${document.id}`} existingResponseDocumentId={document.id} csrfToken={csrfToken}
+        canLink={canLinkExisting} onLinked={() => window.dispatchEvent(new Event('uac:alfresco-document-created'))} />
+    return <>
+      {link && (collapsible ? <details className="my-document-dialog__section"><summary>Vincular documento oficial</summary>{link}</details> : link)}
+      {!ownAssignments.length && <RelatedResponses collapsible={collapsible} showOriginals={isSent} key={document.id} documentId={document.id}
+        canIssue={canIssueResponse} canLink={canLinkResponse} csrfToken={csrfToken} onChanged={onAttentionChanged} onEmit={onEmitResponse} />}
+      {ownAssignments.map(assignment => <AttentionActions key={assignment.id} documentId={document.id} assignment={assignment} csrfToken={csrfToken}
+        canAttend={canAttend} canReviewOwnAttention={canReviewOwnAttention} canIssue={canIssueResponse} canLink={canLinkResponse}
+        onChanged={onAttentionChanged} onEmit={onEmitResponse} />)}
+    </>
+  }
   const emptyMessage = inbox.error
     ? 'No se pudo cargar la bandeja. Vuelve a actualizarla cuando se restablezca la conexión.'
     : inbox.loading ? 'Cargando documentos...'
       : documents.length ? 'No hay documentos que coincidan con tu búsqueda o prioridad.'
         : isAttention ? 'Todavía no seleccionaste documentos Para mí. Hazlo desde Documentos recibidos.'
-          : isSent ? 'No hay documentos emitidos en esta bandeja de Alfresco.' : 'Todavía no hay documentos en esta bandeja.'
-  const intro = isSent ? 'Originales de Emitidos de tu dependencia, incluidos los históricos. Distribuir o derivar un documento recibido no cambia su origen.'
+          : isPersonal ? 'No hay documentos emitidos por tu usuario.'
+            : isSent ? 'No hay documentos emitidos en esta bandeja de Alfresco.' : 'Todavía no hay documentos en esta bandeja.'
+  const intro = isPersonal ? description : isSent ? 'Originales de Emitidos de tu dependencia, incluidos los históricos. Distribuir o derivar un documento recibido no cambia su origen.'
     : isAttention ? 'Solo los documentos que marcaste Para mí desde Documentos recibidos.'
       : 'Consulta los documentos recibidos y selecciona Para mí en los que vayas a atender.'
   return (
-    <section className="received-inbox" aria-labelledby="received-inbox-title">
+    <section className={isPersonal ? 'received-inbox my-documents' : 'received-inbox'} aria-labelledby="received-inbox-title">
       <header className="received-inbox__header">
-        <div><p className="breadcrumb">Bandeja de trabajo</p><h1 id="received-inbox-title">{title}</h1><p className="received-inbox__intro">{intro}</p></div>
+        <div><p className="breadcrumb">Bandeja de trabajo</p><h1 id="received-inbox-title">{title}</h1>{intro && <p className="received-inbox__intro">{intro}</p>}</div>
         {(!isSent || inbox.refresh) && <div className="received-inbox__refresh"><button className="button-secondary" disabled={inbox.loading || inbox.refreshing} onClick={inbox.refresh} type="button">{inbox.refreshing ? 'Actualizando...' : 'Actualizar bandeja'}</button>{inbox.lastUpdated && <span className="received-inbox__muted">Actualizada: {new Date(inbox.lastUpdated).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span>}</div>}
       </header>
       {!isSent && <ProposalReviewInbox csrfToken={csrfToken} />}
@@ -121,7 +146,7 @@ export function DirectorPage({ title, description, allowAlfresco = false, inbox,
       {inbox.scopeNotice && <p className="form-message" role="status">{inbox.scopeNotice}</p>}
       {assignmentError && <p className="form-message form-message--error" role="alert">{assignmentError}</p>}
       {canDispatch && recipientsError && <p className="form-message form-message--error" role="alert">{recipientsError}</p>}
-      <div className="received-inbox__filters" aria-label="Organizar documentos recibidos">
+      <div className="received-inbox__filters" aria-label={isPersonal ? 'Organizar mis documentos' : 'Organizar documentos recibidos'}>
         <label className="form-field received-inbox__search"><span>Buscar documento</span><input onChange={(event) => setQuery(event.target.value)} placeholder={isSent ? 'Asunto, archivo o destinatario' : 'Asunto, archivo o remitente'} type="search" value={query} /></label>
         <label className="form-field"><span>Prioridad</span><select onChange={(event) => setPriorityFilter(event.target.value)} value={priorityFilter}><option value="all">Todas las prioridades</option><option value="normal">Normal</option><option value="high">Alta</option><option value="urgent">Urgente</option><option value="unknown">No registrada</option></select></label>
         <label className="form-field"><span>Ordenar por</span><select onChange={(event) => setSortOrder(event.target.value)} value={sortOrder}><option value="newest">Documento más reciente</option><option value="oldest">Documento más antiguo</option><option value="subject">Asunto: A–Z</option><option value="priority">Mayor prioridad primero</option></select></label>
@@ -129,34 +154,40 @@ export function DirectorPage({ title, description, allowAlfresco = false, inbox,
       <div className="received-inbox__list-heading"><p aria-live="polite">{visibleDocuments.length} {visibleDocuments.length === 1 ? 'documento' : 'documentos'}{search || priorityFilter !== 'all' ? ' de ' + documents.length : ''}</p><div className="received-inbox__legend" aria-label="Colores de prioridad">{['Normal', 'Alta', 'Urgente'].map(documentPriority).map((priority) => <span className={'inbox-priority-key inbox-priority-key--' + priority.className} key={priority.className}>{priority.label}</span>)}</div></div>
       <div className="table-scroll received-inbox__table-scroll" role="region" aria-label={title} tabIndex={0} aria-busy={inbox.loading || inbox.refreshing}>
         <table className={'document-table received-inbox__table' + (isSent ? ' received-inbox__table--sent' : '')}>
-          <thead><tr><th scope="col">Documento</th><th scope="col">{isSent ? 'Destinatario registrado' : 'Identidad documental'}</th><th scope="col">{isSent ? 'Registro en Alfresco' : 'Fecha del documento'}</th>{!isSent && <th scope="col">Recepción</th>}<th scope="col">Prioridad</th>{!isSent && <th scope="col">Asignar responsable</th>}<th scope="col">Acción</th></tr></thead>
-          <tbody>{visibleDocuments.length === 0 ? <tr><td colSpan={isSent ? 5 : 7} className="received-inbox__empty">{emptyMessage}</td></tr> : visibleDocuments.map((document) => {
-            const priority = priorityOf(document)
-            const subject = document.subject || document.attachmentName || 'Documento sin título'
+          <thead><tr><th scope="col">Documento</th><th scope="col">{isPersonal ? 'Destinatario' : isSent ? 'Destinatario registrado' : 'Identidad documental'}</th><th scope="col">{isPersonal ? 'Registro' : isSent ? 'Registro en Alfresco' : 'Fecha del documento'}</th>{!isSent && <th scope="col">Recepción</th>}<th scope="col">Prioridad</th>{isPersonal && <th scope="col">Estado</th>}{!isSent && <th scope="col">Asignar responsable</th>}<th scope="col">{isPersonal ? 'Detalle' : 'Acción'}</th></tr></thead>
+          <tbody>{visibleDocuments.length === 0 ? <tr><td colSpan={isPersonal ? 6 : isSent ? 5 : 7} className="received-inbox__empty">{emptyMessage}</td></tr> : visibleDocuments.map((document) => {
+            const subject = isPersonal ? officialDocumentTitle(document) : document.subject || document.attachmentName || 'Documento sin título'
             const records = visibleRecords.filter(record => record.documentId === document.id)
             const assignedUnits = responsibilityBadges(documentResponsibilities(records, document.id, true, { includeAttended: true }))
             const assignedUserIds = new Set(documentResponsibilities(records, document.id, true).map(recipient => recipient.userId))
             const attended = dispatchTrackingRows(records).filter(row => row.assignment.status === 'ATENDIDO')
             return <tr className={[selectedDocumentId === document.id ? 'document-table__row--selected' : '', assignedUnits.length ? 'document-table__row--assigned' : ''].filter(Boolean).join(' ')} style={assignedUnits.length ? { '--assignment-background': assignmentBackground(assignedUnits.map((unit) => unit.color)) } : undefined} key={document.id}>
-              <td><div className="received-inbox__document"><ResponsibilityIndicator badges={assignedUnits} labelPrefix="Responsables registrados: " /><span className="received-inbox__file-icon"><Icon name="file" size={21} /></span><div><button className="document-link received-inbox__subject" onClick={() => setSelectedDocumentId(document.id)} type="button">{subject}</button><span className="table-secondary">{document.attachmentName}</span>{isSent && <><span className="table-secondary">Origen: {document.emittedOrigin?.dependency || 'No registrado'}{document.emittedOrigin?.evidence === 'institutional-primary-folder' ? ' (ubicacion primaria verificada)' : ''}</span><DocumentIdentityFields compact identity={document.documentIdentity} />{document.emissionDate && <span className="table-secondary">Fecha documental: {document.emissionDate}</span>}{document.contentWarning && <span className="form-message--error">PDF registrado sin contenido</span>}</>}{document.description && <p className="received-inbox__description">{document.description}</p>}
-                {document.status && <p className="table-secondary">Estado del documento: {documentStatusLabels[document.status] || document.status}</p>}
+              <td><div className="received-inbox__document"><ResponsibilityIndicator badges={assignedUnits} labelPrefix="Responsables registrados: " /><span className="received-inbox__file-icon"><Icon name="file" size={21} /></span><div><button className="document-link received-inbox__subject" onClick={() => setSelectedDocumentId(document.id)} type="button">{subject}</button>{!isPersonal && <><span className="table-secondary">{document.attachmentName}</span>{isSent && <><span className="table-secondary">Origen: {document.emittedOrigin?.dependency || 'No registrado'}{document.emittedOrigin?.evidence === 'institutional-primary-folder' ? ' (ubicacion primaria verificada)' : ''}</span><DocumentIdentityFields compact identity={document.documentIdentity} />{document.emissionDate && <span className="table-secondary">Fecha documental: {document.emissionDate}</span>}{document.contentWarning && <span className="form-message--error">PDF registrado sin contenido</span>}</>}{document.description && <p className="received-inbox__description">{document.description}</p>}
+                {document.status && <p className="table-secondary">Estado del documento: {documentStatusLabel(document.status)}</p>}
                 {attended.length > 0 && <ul className="document-attention-history" aria-label="Atenciones individuales">
                   {attended.map(({ id, responsible, assignment }) => <li key={id}><span className="assignment-state--attended">Atendido</span> <strong>{responsible}</strong> <DocumentDate value={assignment.attendedAt} /></li>)}
                 </ul>}
-                {document.closedInterventions?.map(({ dependency, at }) => <p className="table-secondary" key={dependency}>Cierre de intervención registrado en {dependency.toUpperCase()} <DocumentDate value={at} /></p>)}
+                {document.closedInterventions?.map(({ dependency, at }) => <p className="table-secondary" key={dependency}>Cierre de intervención registrado en {dependency.toUpperCase()} <DocumentDate value={at} /></p>)} </>}
               </div></div></td>
-              <td>{isSent ? <><span className="received-inbox__sender">{document.recipientName || 'No registrado'}</span><span className="table-secondary">{document.recipientUnit || document.recipientDependencyId?.toLocaleUpperCase('es')}</span></> : <DocumentIdentityFields compact identity={identityForDisplay(document, dispatchRecords.find((record) => record.documentId === document.id))} />}</td>
+              <td>{isPersonal ? documentRecipientLabel(document) : isSent ? <><span className="received-inbox__sender">{document.recipientName || 'No registrado'}</span><span className="table-secondary">{document.recipientUnit || document.recipientDependencyId?.toLocaleUpperCase('es')}</span></> : <DocumentIdentityFields compact identity={identityForDisplay(document, dispatchRecords.find((record) => record.documentId === document.id))} />}</td>
               <td><DocumentDate value={document.createdAt} /></td>{!isSent && <td><DocumentDate value={document.receivedAt} /></td>}
-              <td><span className={'inbox-priority inbox-priority--' + priority.className} title={document.prioritySource === 'browser' ? 'Prioridad seleccionada al enviar, guardada en este navegador' : undefined}>{priority.label}</span></td>
+              <td><DocumentBadges document={document} /></td>{isPersonal && <td><DocumentBadges document={document} showStatus /></td>}
               {!isSent && <td><label className="form-field received-inbox__assignee"><select aria-label={'Asignar responsable a ' + subject} value={pendingRecipient?.documentId === document.id ? `dispatch:${pendingRecipient.recipientId}` : attentionIds.includes(document.id) ? 'self' : ''} disabled={!onPersonalAttentionChange && (!canDispatch || recipientsLoading || Boolean(recipientsError) || !(dispatchDirectory.requiresUnit ? dispatchDirectory.units?.length : dispatchRecipients.length))} onChange={(event) => chooseAssignee(document.id, event.target.value)}><option value="">{inbox.loading || inbox.refreshing ? 'Consultando asignaciones...' : assignedUserIds.size ? `${assignedUserIds.size} responsable${assignedUserIds.size === 1 ? ' asignado' : 's asignados'}` : 'Sin seleccionar'}</option><option disabled={!onPersonalAttentionChange} value="self">Para mí</option>{canDispatch && <optgroup disabled={inbox.loading || inbox.refreshing || Boolean(inbox.error) || recipientsLoading || Boolean(recipientsError)} label="Derivar a">{dispatchDirectory.requiresUnit ? <option value="dispatch-unit">Despachar por unidad</option> : dispatchRecipients.map((recipient) => <option key={recipient.id} value={`dispatch:${recipient.id}`} data-already-assigned={assignedUserIds.has(recipient.id) ? 'true' : undefined}>{recipient.displayName} · {recipient.functionalRole === 'jefe-unidad' ? 'Jefatura' : 'Especialista'}{assignedUserIds.has(recipient.id) ? ' \u2014 Ya asignado' : ''}</option>)}</optgroup>}</select><small>{canDispatch ? recipientsLoading ? 'Consultando destinatarios...' : 'Elige un destinatario y confirma en el formulario de derivación.' : onPersonalAttentionChange ? 'Selección personal' : 'No disponible'}</small></label></td>}
-              <td><button className="button-secondary received-inbox__open" aria-label={'Ver PDF: ' + subject} onClick={() => setSelectedDocumentId(document.id)} type="button">Ver PDF</button></td>
+              <td><button className="button-secondary received-inbox__open" aria-label={(isPersonal ? 'Ver detalle: ' : 'Ver PDF: ') + subject} onClick={() => setSelectedDocumentId(document.id)} type="button">{isPersonal ? <><Icon name="eye" size={16} /> Ver detalle</> : 'Ver PDF'}</button></td>
             </tr>
           })}</tbody>
         </table>
       </div>
       <p className="received-inbox__data-note">{isSent ? 'Se muestran las emisiones y los encargos verificables de Alfresco.' : 'Tu selección Para mí se conserva en este navegador. La prioridad se muestra cuando el envío está registrado aquí. La fecha de recepción sigue pendiente de registro.'}</p>
-      {selectedDocument && <PreviewBoundary key={selectedDocument.id} onClose={() => { setSelectedDocumentId(''); setPendingRecipient(null); onDocumentPreviewClose?.() }}><section aria-labelledby="document-preview-title" className="document-preview"><div className="document-preview__header"><div><p className="breadcrumb">Vista previa del documento</p><h2 id="document-preview-title">{selectedDocument.subject || selectedDocument.attachmentName}</h2></div><button className="button-secondary" onClick={() => { setSelectedDocumentId(''); setPendingRecipient(null); onDocumentPreviewClose?.() }} type="button">Cerrar vista previa</button></div><DocumentIdentitySummary identity={identityForDisplay(selectedDocument, selectedDispatch)} dispatch={selectedDispatch} />{isSent && canLinkExisting && selectedDocument.createdByUserId === userId && <ResponseComposer key={`reuse:${selectedDocument.id}`} existingResponseDocumentId={selectedDocument.id} csrfToken={csrfToken} canLink={canLinkExisting} onLinked={() => { window.dispatchEvent(new Event('uac:alfresco-document-created')) }} />}{!dispatchRecords.some((record) => record.documentId === selectedDocument.id && record.recipients?.some((assignment) => assignment.userId === userId)) && <RelatedResponses showOriginals={isSent} key={selectedDocument.id} documentId={selectedDocument.id} canIssue={canIssueResponse} canLink={canLinkResponse} csrfToken={csrfToken} onChanged={onAttentionChanged} onEmit={onEmitResponse} />}{dispatchRecords.filter((record) => record.documentId === selectedDocument.id).flatMap((record) => record.recipients || []).filter((assignment) => assignment.userId === userId).map((assignment) => <AttentionActions key={assignment.id} documentId={selectedDocument.id} assignment={assignment} csrfToken={csrfToken} canAttend={canAttend} canReviewOwnAttention={canReviewOwnAttention} canIssue={canIssueResponse} canLink={canLinkResponse} onChanged={onAttentionChanged} onEmit={onEmitResponse} />)}{selectedDispatch && <div className="dispatch-summary"><strong>Registro del despacho: {selectedDispatch.status}</strong><p><b>Instrucción:</b> {selectedDispatch.instruction}</p><p><b>Fecha:</b> {new Date(selectedDispatch.createdAt).toLocaleString('es-PE')} · <b>Prioridad:</b> {selectedDispatch.priority}</p></div>}{incompleteAssignmentRead && <p role="alert">No se pudo verificar el registro de encargos de este documento.</p>}{selectedAssignments.length > 0 && <DispatchAssignmentDetails rows={selectedAssignments} />}{isSent && !incompleteAssignmentRead && !selectedAssignments.length && <p>Sin encargos verificables en tu ámbito de consulta.</p>}{canDispatch && (!isSent || selectedDocument.documentIdentity?.emissionStatus === 'recorded' && !incompleteAssignmentRead) &&
+      {selectedDocument && !isPersonal && <PreviewBoundary key={selectedDocument.id} onClose={() => { setSelectedDocumentId(''); setPendingRecipient(null); onDocumentPreviewClose?.() }}><section aria-labelledby="document-preview-title" className="document-preview"><div className="document-preview__header"><div><p className="breadcrumb">Vista previa del documento</p><h2 id="document-preview-title">{selectedDocument.subject || selectedDocument.attachmentName}</h2></div><button className="button-secondary" onClick={() => { setSelectedDocumentId(''); setPendingRecipient(null); onDocumentPreviewClose?.() }} type="button">Cerrar vista previa</button></div><DocumentIdentitySummary identity={identityForDisplay(selectedDocument, selectedDispatch)} dispatch={selectedDispatch} />{renderResponses(selectedDocument)}{selectedDispatch && <div className="dispatch-summary"><strong>Registro del despacho: {selectedDispatch.status}</strong><p><b>Instrucción:</b> {selectedDispatch.instruction}</p><p><b>Fecha:</b> {new Date(selectedDispatch.createdAt).toLocaleString('es-PE')} · <b>Prioridad:</b> {selectedDispatch.priority}</p></div>}{incompleteAssignmentRead && <p role="alert">No se pudo verificar el registro de encargos de este documento.</p>}{selectedAssignments.length > 0 && <DispatchAssignmentDetails rows={selectedAssignments} />}{isSent && !incompleteAssignmentRead && !selectedAssignments.length && <p>Sin encargos verificables en tu ámbito de consulta.</p>}{canDispatch && (!isSent || selectedDocument.documentIdentity?.emissionStatus === 'recorded' && !incompleteAssignmentRead) &&
           (!writeTrialDocumentId || selectedDocument.id === writeTrialDocumentId) && <DispatchPanel actorId={userId} directory={dispatchDirectory} key={`${selectedDocument.id}:${pendingRecipient?.documentId === selectedDocument.id ? pendingRecipient.recipientId : ''}`} document={selectedDocument} error={recipientsError || inbox.error} loading={recipientsLoading} onDispatch={onDispatch} recipients={recipients} allowedRecipientRoles={recipientRoles} assignedUserIds={documentResponsibilities(visibleRecords, selectedDocument.id, true).map((recipient) => recipient.userId)} initialRecipientIds={pendingRecipient?.documentId === selectedDocument.id ? [pendingRecipient.recipientId] : []} />}{showClosure && <ClosurePanel actorId={userId} key={`closure:${selectedDocument.id}`} documentId={selectedDocument.id} csrfToken={csrfToken} />}<PdfPreview declaredMimeType={selectedDocument.mimeType || selectedDocument.attachmentType} fileName={selectedDocument.attachmentName} nodeId={selectedDocument.id} /></section></PreviewBoundary>}
+      {selectedDocument && isPersonal && <MyDocumentDialog key={selectedDocument.id} document={selectedDocument} records={selectedRecords}
+        onClose={closePreview} mayReadClosure={showClosure} responses={renderResponses(selectedDocument, true)}
+        journeyActions={<>
+          {incompleteAssignmentRead && <p role="status">No se pudo verificar el registro de encargos de este documento.</p>}
+          {selectedAssignments.length > 0 && <details className="my-document-dialog__section"><summary>Encargos del documento</summary><DispatchAssignmentDetails rows={selectedAssignments} /></details>}
+          {showClosure && <details className="my-document-dialog__section"><summary>Gestión de cierre</summary><ClosurePanel actorId={userId} documentId={selectedDocument.id} csrfToken={csrfToken} /></details>}
+        </>} />}
     </section>
   )
 }

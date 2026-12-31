@@ -4,7 +4,6 @@ import { PanelPage } from '../components/PanelPage'
 import { DirectorPage } from './DirectorPage'
 import { HierarchyManagementPage } from './HierarchyManagementPage'
 import { formatDocumentDate } from '../utils/documentFormat'
-import { ownSentDocuments } from '../utils/documentViews'
 
 function DirectorHome({ office, sent, received, emittedError }) {
   const recent = [...sent, ...received]
@@ -56,9 +55,9 @@ export function DirectorWorkspacePage({ title, description, activePanel, office,
     return <DirectorPage allowAlfresco={allowAlfresco} description={description} inbox={inbox} title={title} />
   }
 
-  if (activePanel === 'documentos-enviados' || activePanel === 'mis-documentos') {
+  if (activePanel === 'documentos-enviados') {
     return <DirectorPage key={activePanel} title={title} description={description} allowAlfresco={allowAlfresco} mode="sent" userId={office.userId} csrfToken={csrfToken} canLinkExisting={canLinkExisting} inbox={{ ...emittedInbox,
-      documents: activePanel === 'mis-documentos' ? ownSentDocuments(sent, office.userId) : sent,
+      documents: sent,
       error: emittedInbox?.error || emittedInbox?.warning || '',
     }} />
   }

@@ -9,7 +9,8 @@ import { formatDocumentDate, formatDocumentTimestamp } from '../utils/documentFo
 import { dispatchTrackingRows } from '../utils/dispatchTracking'
 import { responsibleColor } from '../utils/responsibleColors'
 import { getClosureEvaluation } from '../api/alfresco'
-import { trackingClosure } from '../utils/trackingClosure'
+import { buildDocumentTimeline } from '../utils/documentTimeline'
+import { DocumentTimeline } from './DocumentTimeline'
 
 function AssignmentTable({ rows, openDocument, showAssignmentMetadata = false, openDetails }) {
   const now = useDeadlineClock()
@@ -84,41 +85,19 @@ export function DispatchTracking({ title, description, documents, dispatchRecord
     return () => { active = false }
   }, [selectedDocument])
   const document = documents.find(item => item.id === selectedDocument?.documentId)
-  const documentRecords = dispatchRecords.filter(record => record.persistence === 'alfresco' && record.documentId === selectedDocument?.documentId)
-  const historyById = new Map()
-  for (const record of documentRecords) for (const event of record.history || []) {
-    const previous = historyById.get(event.id)
-    if (!previous || event.dispatchId === record.id) historyById.set(event.id, { ...event, record })
-  }
-  const timeline = [...historyById.values()]
-  if (document?.emissionDate) timeline.push({ id: `emission:${document.id}`, action: 'DOCUMENT_EMITTED', at: document.emissionDate,
-    actorUserId: document.documentIdentity?.officialIssuer?.userId || document.createdByUserId || '', record: { senderDependency: document.emittedOrigin?.dependency || '' } })
-  timeline.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0))
   const detail = detailState.documentId === selectedDocument?.documentId ? detailState : { loading: true }
-  const persistedTimeline = detail.closure?.documentTimeline || []
-  const timelineById = new Map(timeline.map(event => [event.id, event]))
-  for (const event of persistedTimeline) timelineById.set(event.id, { ...event, record: { senderDependency: event.dependency, recipients: event.recipients || [], instruction: event.observation || '' } })
-  const allAssignments = documentRecords.flatMap(record => record.recipients || [])
+  const { events: displayedTimeline, assignments: allAssignments, closure } = buildDocumentTimeline(
+    document || (selectedDocument && { id: selectedDocument.documentId }), dispatchRecords, detail.closure)
   const currentResponsibles = [...new Map(allAssignments.filter(item => ['ASIGNADO', 'DESPACHADO'].includes(item.status)).map(item => [item.userId, item])).values()]
   const currentResponsibleIds = new Set(currentResponsibles.map(item => item.userId))
   const previousResponsibles = [...new Map(allAssignments.filter(item => ['ATENDIDO', 'ANULADO'].includes(item.status) && !currentResponsibleIds.has(item.userId))
     .map(item => [item.userId, item])).values()]
   const currentDependencies = [...new Set(currentResponsibles.map(item => item.dependency).filter(Boolean))]
-  const { closed, inProcess, closures, finalClosure } = trackingClosure(document || { id: selectedDocument?.documentId }, allAssignments, detail.closure)
-  const displayedTimeline = [...timelineById.values()].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0))
-  if (finalClosure) {
-    const index = displayedTimeline.findIndex(event => event.action === 'CLOSE_INTERVENTION' &&
-      event.at === finalClosure.at && event.record.senderDependency?.toLowerCase() === finalClosure.dependency.toLowerCase())
-    const existing = index < 0 ? null : displayedTimeline.splice(index, 1)[0]
-    displayedTimeline.push({ ...existing, id: existing?.id || 'document-closed', action: 'DOCUMENT_CLOSED',
-      at: finalClosure.at, actorUserId: finalClosure.actorUserId || existing?.actorUserId,
-      record: existing?.record || { senderDependency: finalClosure.dependency } })
-  }
+  const { closed, inProcess, closures } = closure
   const documentState = closed ? 'Documento cerrado' : inProcess ? 'Documento en proceso' : 'Estado pendiente de verificación'
   const originDependency = document?.emittedOrigin?.dependency || document?.documentIdentity?.originalDependency || ''
   const recipientDependency = document?.recipientDependencyId || ''
   const currentDependencyLabel = currentDependencies.length ? currentDependencies.map(value => value.toUpperCase()).join(', ') : 'No verificada'
-  const timelineAction = event => ({ DOCUMENT_EMITTED: 'Documento emitido', DISPATCH_CREATED: 'Documento derivado o asignado', ASSIGNMENT_ATTENDED: 'Encargo atendido', RESPONSE_LINKED: 'Respuesta vinculada', DOCUMENT_RESPONSE_LINKED: 'Documento de respuesta vinculado', CLOSURE_REQUESTED: 'Cierre solicitado', CLOSURE_APPROVED: 'Cierre aprobado', CLOSURE_ABORTED: 'Solicitud de cierre no aprobada', CLOSE_INTERVENTION: 'Cierre formal registrado', DOCUMENT_CLOSED: 'Documento cerrado' }[event.action] || event.action)
   return <PanelPage title={title} description={description}>
     <div className="tracking-tabs" role="tablist" aria-label="Vistas de seguimiento" onKeyDown={navigateTabs}>
       {tabs.map(([id, label]) => <button key={id} type="button" role="tab" id={tabId + id}
@@ -154,12 +133,7 @@ export function DispatchTracking({ title, description, documents, dispatchRecord
             : 'No se pudo actualizar la verificaci?n del cierre. Vuelve a abrir el detalle para reintentar.'}</p>}
           {!detail.loading && detail.closure?.uncertain && !closed && <p className="form-message" role="status">El registro de cierre requiere verificación adicional.</p>}
           {!detail.loading && !displayedTimeline.length && <p role="status">No hay eventos de recorrido disponibles para este documento.</p>}
-          {displayedTimeline.length > 0 && <ol className="tracking-timeline">{displayedTimeline.map(event => {
-            const assignments = event.recipients?.length ? event.recipients : (event.record.recipients || []).filter(assignment => event.assignmentIds?.includes(assignment.id))
-            const target = assignments.map(assignment => `${assignment.displayName || assignment.userId}${assignment.dependency ? ` · ${assignment.dependency.toUpperCase()}` : ''}`).join('; ')
-            const closureEvent = event.action.startsWith('CLOSURE_') || ['CLOSE_INTERVENTION', 'DOCUMENT_CLOSED'].includes(event.action)
-            return <li key={event.id}><strong>{timelineAction(event)}</strong><p>Usuario: {event.actorDisplayName || event.actorUserId || 'No registrado'}</p><p>{closureEvent ? 'Dependencia' : 'Dependencia de origen'}: {event.record.senderDependency?.toUpperCase() || 'No registrada'}</p>{target && <p>Destinatario: {target}</p>}{event.relatedDocumentId && <p>Documento relacionado: {event.relatedDocumentId}</p>}<time>{formatDocumentTimestamp(event.at)}</time>{event.instruction && <p>Observación: {event.instruction}</p>}</li>
-          })}</ol>}
+          <DocumentTimeline events={displayedTimeline} showTechnicalReferences />
         </div>
         <footer><button className="button-secondary" onClick={() => setSelectedDocument(null)} type="button">Cerrar</button></footer>
       </section>

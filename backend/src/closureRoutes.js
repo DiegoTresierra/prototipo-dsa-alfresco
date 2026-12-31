@@ -6,7 +6,8 @@ import { createAlfrescoOrdinaryClosureEngine } from './ordinaryClosureEngine.js'
 import { closureFolders, createClosurePlacement } from './closurePlacement.js'
 import { assertObligationWriteAllowed } from './closedInterventionPolicy.js'
 import { independentClosureRepository } from './independentClosureRepository.js'
-import { documentTimeline, listClosureInbox } from './closureInbox.js'
+import { documentTimeline, interventionAssignments, listClosureInbox } from './closureInbox.js'
+import { officeKey } from './officeScope.js'
 import { evidenceHash } from './closureEvidenceContract.js'
 import { continuousEmissionProfile } from './documentWriteAcceptance.js'
 export function installClosureRoutes(app, settings, { repository, requireSession, requireCsrf, fetchImpl = (...args) => globalThis.fetch(...args) }) {
@@ -69,13 +70,15 @@ export function installClosureRoutes(app, settings, { repository, requireSession
       if (!includeTimeline) return result
       const { envelope } = current
       const assignments = envelope.dispatches.flatMap(dispatch => dispatch.recipients)
-      return { ...result, documentTimeline: documentTimeline(envelope, result),
+      const destination = String(current.node.properties?.['gd:dependenciaDestino'] || '').toLowerCase()
+      return { ...result, documentTimeline: documentTimeline(envelope, result), assignments: interventionAssignments(envelope, scope.dependency),
         trackingScope: {
           dependencies: [...new Set([
             ...assignments.filter(a => a.status !== 'ANULADO').map(a => a.dependency),
             ...(envelope.closureEvidence?.classifications || []).map(item => item.dependency),
             ...(envelope.reviewProcesses || []).map(item => item.dependency),
             ...(envelope.closureProcesses || []).filter(item => item.executionMode === 'ALFRESCO').map(item => item.dependency),
+            ...(officeKey(destination) ? [destination] : []),
             ...(verifiedClosure ? [scope.dependency] : []),
           ])],
           activeDependencies: [...new Set(assignments.filter(a => ['ASIGNADO', 'DESPACHADO'].includes(a.status)).map(a => a.dependency))],

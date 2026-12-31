@@ -13,14 +13,18 @@
   --color-text-primary: #1D1D1F;
   --color-text-secondary: #86868B;
   --color-text-accessible-secondary: #6E6E73;
-  --color-accent: #0066CC;
-  --color-accent-interactive: #007AFF;
+  --color-institutional: #123F68;
+  --color-institutional-hover: #1B5686;
+  --color-institutional-surface: #EDF4FA;
+  --color-institutional-border: #CADBEA;
+  --color-accent: var(--color-institutional);
+  --color-accent-interactive: var(--color-institutional-hover);
   --color-border: #E5E5EA;
   --radius-control: 9px;
   --radius-card: 14px;
   --shadow-card: 0 8px 28px rgb(29 29 31 / 5%);
   --shadow-popover: 0 12px 34px rgb(29 29 31 / 10%);
-  --focus-ring: 0 0 0 3px rgb(0 122 255 / 20%);
+  --focus-ring: 0 0 0 3px rgb(18 63 104 / 26%);
   --motion-short: 140ms ease;
 }
 
@@ -36,7 +40,7 @@ button { color: inherit; }
 
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
-::selection { background: rgb(0 102 204 / 16%); }
+::selection { background: var(--color-institutional-border); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

@@ -1,3 +1,5 @@
+import { formatOfficialDocumentName } from './officialNumberPreview.js'
+
 const priorities = {
   normal: { label: 'Normal', className: 'normal' },
   alta: { label: 'Alta', className: 'high' },
@@ -7,6 +9,21 @@ const priorities = {
 export function documentPriority(value) {
   const key = String(value || '').trim().toLocaleLowerCase('es')
   return Object.hasOwn(priorities, key) ? priorities[key] : { label: 'No registrada', className: 'unknown' }
+}
+
+export function documentStatusLabel(value) {
+  return ({ POR_ATENDER: 'Por atender', ATENDIDO: 'Atendido', CERRADO: 'Cerrado' })[value] || value || 'No registrado'
+}
+
+export function officialDocumentTitle(document) {
+  const verifiedName = document.documentIdentity?.emissionStatus === 'recorded' && formatOfficialDocumentName({
+    documentType: document.documentType, number: document.originalConsecutive, cycle: document.documentYear, code: document.issuerCode,
+  })
+  return document.documentNumber || verifiedName || document.subject || document.attachmentName || 'Documento sin título'
+}
+
+export function documentRecipientLabel(document) {
+  return document.recipientName || document.recipientUnit || document.recipientDependencyId?.toUpperCase() || 'No registrado'
 }
 
 export function ownSentDocuments(documents, userId) {

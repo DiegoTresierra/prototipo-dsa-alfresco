@@ -1,0 +1,32 @@
+.my-documents .received-inbox__header h1 { color: var(--color-institutional, #123f68); }
+.my-documents .received-inbox__table th {
+  background: var(--color-institutional-surface, #edf4fa);
+  color: var(--color-institutional, #123f68);
+}
+.my-documents .received-inbox__table td { padding-block: 12px; vertical-align: middle; }
+.my-documents .received-inbox__table .received-inbox__empty { padding-block: 32px; }
+.my-documents .received-inbox__document { align-items: center; }
+.my-documents .received-inbox__file-icon { width: 32px; height: 34px; flex-basis: 32px; }
+.my-documents__details { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.my-documents__details dt { font-size: 13px; color: var(--color-text-accessible-secondary); }
+.my-documents__details dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+
+.my-document-dialog {
+  width: min(960px, calc(100% - 24px)); max-width: none; max-height: min(90dvh, 850px);
+  padding: 0; overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-card);
+  background: var(--color-background); color: var(--color-text-primary); box-shadow: 0 20px 64px rgb(15 23 42 / 24%);
+}
+.my-document-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.my-document-dialog::backdrop { background: rgb(15 23 42 / 50%); }
+body:has(.my-document-dialog[open]) { overflow: hidden; }
+.my-document-dialog .my-document-dialog__header { background: var(--color-institutional, #123f68); color: white; align-items: flex-start; }
+.my-document-dialog .my-document-dialog__header h2, .my-document-dialog .my-document-dialog__header p { color: inherit; overflow-wrap: anywhere; }
+.my-document-dialog .tracking-modal__close { color: inherit; }
+.my-document-dialog .tracking-modal__close:hover { background: rgb(255 255 255 / 16%); }
+.my-document-dialog__body { overflow-y: auto; overscroll-behavior: contain; padding: clamp(14px, 3vw, 24px); }
+.my-document-dialog__summary { padding: 14px; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-background-secondary); }
+.my-document-dialog__summary dl { margin-top: 0; }
+.my-document-dialog .my-document-dialog__tabs { margin-block: 18px; }
+.my-document-dialog .my-document-dialog__tabs [aria-selected="true"] { background: var(--color-institutional, #123f68); color: white; }
+.my-document-dialog__section { margin-bottom: 10px; padding: 12px; border: 1px solid var(--color-border); border-radius: var(--radius-control); overflow-wrap: anywhere; }
+.my-document-dialog__section summary { cursor: pointer; font-weight: 650; color: var(--color-institutional, #123f68); }

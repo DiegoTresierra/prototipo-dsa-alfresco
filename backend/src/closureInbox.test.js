@@ -72,6 +72,7 @@ test('discovers attended and pending interventions, never bare Emitidos; dedupli
   const a = attended.closure
   assert.equal(a.compliance, 'MET'); assert.equal(a.evaluation.summary.attended, 2)
   assert.equal(a.canClose, false); assert.equal(a.responsibleUserIds.length, 2)
+  assert.deepEqual(a.assignments.map(({ userId, status }) => [userId, status]), [['staff-one', 'ATENDIDO'], ['staff-two', 'ATENDIDO']])
   assert.equal(a.category, 'APTAS'); assert.deepEqual(r.counts, { APTAS: 1, PENDIENTES: 1, CERRADAS: 0 })
   assert.equal(r.documents.find(d => d.id === 'pending').closure.compliance, 'BLOCKED')
 })
@@ -146,6 +147,11 @@ test('attended obligations, simulation, response existence and pending operation
 test('later page timeout rejects the entire discovery instead of a partial empty result', async () => {
   const f = fixture(); f.add('first'); f.add('second'); f.state.failPage = true
   await assert.rejects(f.read(), /CLOSURE_INBOX_UNAVAILABLE/)
+})
+test('overlapping pages cannot certify full coverage even when the total is unchanged', async () => {
+  const f = fixture(); f.add('first'); f.folders.get('dsa-attention').push('first')
+  await assert.rejects(f.read(), /CLOSURE_INBOX_INVALID_PAGINATION/)
+  assert.deepEqual(f.evaluated, [])
 })
 test('folder changes between offset pages restart enumeration and return every page', async () => {
   const f = fixture(); f.add('first'); f.add('second'); f.state.mutateOnce = true

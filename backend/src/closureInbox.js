@@ -34,10 +34,26 @@ export function documentTimeline(envelope, closure) {
       dependency: process.dependency, recipients: [], at: event.at, observation: process.reason || '' })
   }
   for (const event of closure.closureAuditEvents || []) events.push(event)
+  for (const process of envelope.reviewProcesses || []) {
+    if (process.dependency !== closure.evaluation?.scope?.dependency) continue
+    for (const event of process.events) {
+      if (!event.review || !['SUBMIT', 'ELEVATE', 'APPROVE', 'OBSERVE', 'RETURN'].includes(event.action)) continue
+      events.push({ id: event.id, action: 'REVIEW_' + event.action, at: event.at, dependency: event.dependency,
+        actorUserId: event.actorUserId, recipients: event.review.recipient ? [event.review.recipient] : [] })
+    }
+  }
   const receipt = closure.closureReceipt
   if (closure.closed === true && receipt && !events.some(event => event.action === 'CLOSE_INTERVENTION' && event.dependency === receipt.dependency && event.at === closure.closedAt)) events.push({ id: `closure:${receipt.operationId}`, action: 'CLOSE_INTERVENTION',
     actorUserId: closure.closedBy, dependency: receipt.dependency, recipients: [], at: closure.closedAt, observation: '' })
   return events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+}
+export function interventionAssignments(envelope, dependency) {
+  return (envelope?.dispatches || []).flatMap(dispatch => dispatch.recipients
+    .filter(assignment => assignment.dependency === dependency)
+    .map(({ id, userId, displayName, status, attendedAt, attendedByUserId, originAssignmentId }) => ({
+      id, userId, displayName, status, attendedAt, attendedByUserId, originAssignmentId,
+      assignedAt: dispatch.createdAt, instruction: dispatch.instruction,
+    })))
 }
 // Direct actor-ACL-filtered enumeration, never an indexed search or an Emitidos alias.
 // evaluate is the SAME protected service used by the existing single-document GET.
@@ -81,7 +97,7 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
           break
         }
         if (!p.hasMoreItems) {
-          if (skip !== total) restart = true
+          if (skip !== total || new Set(ids).size !== skip) restart = true
           else folderIds = ids
           break
         }
@@ -120,13 +136,14 @@ export async function listClosureInbox(settings, session, evaluate, fetchImpl = 
     }
     const value = result.evaluation
     const trace = envelope ? documentTimeline(envelope, result) : []
+    const assignments = interventionAssignments(envelope, dependency)
     // Expose the evaluated summary without the raw envelope or other actors' intent payloads.
     const properties = { ...node.properties }
     delete properties['gd:asignaciones']
     documents.push({ ...node, properties, closure: { ...result, category: closureCategory(result), key: `${id}:${dependency}`, dependency,
       documentTimeline: trace,
-      responsibleUserIds: (() => { try { return [...new Set(parseAssignments(node.properties?.['gd:asignaciones'], id).dispatches
-        .flatMap(d => d.recipients).filter(a => a.dependency === dependency).map(a => a.userId))] } catch { return [] } })(),
+      assignments,
+      responsibleUserIds: [...new Set(assignments.map(a => a.userId))],
       // This metadata snapshot is for display only; actions must obtain a fresh evaluation.
       compliance: value.preliminaryCompliance } })
   }

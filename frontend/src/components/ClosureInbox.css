@@ -1,0 +1,23 @@
+﻿.closure-inbox__cards.director-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.closure-inbox__toolbar { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; margin: 18px 0; }
+.closure-inbox__toolbar .form-field { width: min(100%, 420px); }
+.closure-inbox__table td { padding-block: 10px; vertical-align: middle; }
+.closure-inbox__table small, .closure-review__assignments small { display: block; margin-top: 4px; color: var(--color-text-accessible-secondary); }
+.closure-inbox__table progress, .closure-review progress { display: block; width: min(120px, 100%); height: 8px; margin-top: 6px; accent-color: #075985; }
+.closure-inbox__state { display: inline-block; border-radius: 6px; padding: 4px 8px; background: #eef2f6; color: #334155; }
+.closure-inbox__state[data-category="APTAS"] { background: #e8f2ff; color: #075985; }
+.closure-inbox__state[data-category="CERRADAS"] { background: #e6f4ec; color: #166534; }
+.closure-inbox__pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 8px; margin-top: 14px; }
+.closure-inbox__pagination > span { margin-right: auto; }
+dialog.closure-review { width: min(780px, calc(100vw - 30px)); max-height: 88dvh; padding: 0; border: 1px solid var(--color-border); border-radius: 12px; color: var(--color-text-primary); box-shadow: 0 24px 72px rgb(15 23 42 / 24%); }
+.closure-review::backdrop { background: rgb(15 23 42 / 48%); }
+.closure-review .tracking-modal__header { position: sticky; top: 0; z-index: 1; background: white; }
+.closure-review .tracking-modal__body { max-height: none; }
+.closure-review__body > section, .closure-review__body > details { margin-top: 16px; }
+.closure-review__body summary { cursor: pointer; color: #075985; font-weight: 650; }
+.closure-review__assignments { padding-left: 20px; }
+.closure-review__assignments li + li { margin-top: 8px; }
+.closure-review textarea { display: block; width: 100%; margin: 6px 0 10px; }
+@media (max-width: 520px) {
+  .closure-inbox__cards.director-summary { grid-template-columns: 1fr; }
+}

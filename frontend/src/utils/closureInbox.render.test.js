@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
+import { closurePage } from './closureInboxView.js'
 
 test('actual closure API mapping renders MET, blocked, indeterminate and closed interventions, not Emitidos', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('../../', import.meta.url)), configFile: false,
@@ -32,18 +33,27 @@ test('actual closure API mapping renders MET, blocked, indeterminate and closed 
     const inbox = await getClosureInbox()
     const render = extra => renderToStaticMarkup(createElement(ClosureInboxView, { allowed: true, inbox, ...extra }))
     const html = render()
-    for (const text of ['Asunto MET', 'Aptas para cierre (1)', 'Pendientes (2)', 'Cerradas (1)', 'Abrir y evaluar', 'UUID: original-0']) assert.ok(html.includes(text))
+    for (const text of ['Asunto MET', 'Aptas para cierre', 'Pendientes', 'Cerradas', 'Revisar', 'Documento, asunto o responsable']) assert.ok(html.includes(text))
+    assert.match(html, /Pendientes<\/h2><p>2<\/p>/)
     const pending = render({ initialCategory: 'PENDIENTES' })
-    for (const text of ['Asunto BLOCKED', 'Asunto INDETERMINATE', 'OBLIGATIONS_PENDING', 'Indeterminada']) assert.ok(pending.includes(text))
+    for (const text of ['Asunto BLOCKED', 'Asunto INDETERMINATE', 'Hay obligaciones pendientes', 'Evidencia insuficiente']) assert.ok(pending.includes(text))
+    assert.doesNotMatch(pending, /OBLIGATIONS_PENDING|Confirmar aprobación/)
     const closed = render({ initialCategory: 'CERRADAS' })
     assert.ok(closed.includes('Cierre real verificado')); assert.ok(closed.includes('direction-fixture'))
     const partial = render({ inbox: { ...inbox, complete: false } })
-    assert.ok(!partial.includes('Pendientes (2)')); assert.ok(partial.includes('Información parcial'))
+    assert.doesNotMatch(partial, /Pendientes<\/h2><p>2<\/p>/)
+    assert.ok(partial.includes('Información parcial'))
     assert.ok(!html.includes('Cerrar intervención'))
     assert.ok(!render({ allowed: false }).includes('Asunto MET'))
-    assert.ok(render({ inbox: { documents: [], error: 'Lectura incompleta' } }).includes('Lectura incompleta'))
+    const failed = render({ inbox: { documents: [], error: 'CLOSURE_INBOX_INVALID_PAGINATION' } })
+    assert.match(failed, /No se pudo verificar la bandeja/)
+    assert.doesNotMatch(failed, /CLOSURE_INBOX_INVALID_PAGINATION/)
     assert.ok(!render({ inbox: { documents: [], error: 'Lectura incompleta' } }).includes('No hay intervenciones'))
     status = 403; await assert.rejects(getClosureInbox())
+    const sample = Array.from({ length: 25 }, (_, i) => ({ ...inbox.documents[0], id: `id-${i}`,
+      closure: { ...inbox.documents[0].closure, assignments: [{ userId: 'staff-fixture', displayName: 'José' }] } }))
+    assert.equal(closurePage(sample, 'APTAS', 'jose', 2).rows[0].id, 'id-12')
+    assert.deepEqual(closurePage(sample, 'APTAS', 'id-24', 3).rows.map(doc => doc.id), ['id-24'])
   } finally { globalThis.fetch = previous; await server.close() }
 })
 

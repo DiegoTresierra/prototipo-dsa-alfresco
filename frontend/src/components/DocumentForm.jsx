@@ -7,19 +7,9 @@ import { directorReceiptOptions, getDocumentSubmissionError, isDirectorRole } fr
 import { getDocumentCycleYear } from '../utils/documentCycle'
 import { recipientAccountLabel, verifiedUnitRecipientOptions } from '../utils/documentRecipientOptions'
 import { formatOfficialDocumentName, summarizeOfficialSeries } from '../utils/officialNumberPreview'
+import { sizeLabel, validatePdf } from '../utils/pdfUpload'
 
-const maxFileSize = 20 * 1024 * 1024
 const createToken = () => globalThis.crypto.randomUUID()
-function extensionOf(name) { return name.split('.').pop()?.toLowerCase() || '' }
-function sizeLabel(size) { return size < 1024 * 1024 ? Math.max(1, Math.round(size / 1024)) + ' KB' : (size / (1024 * 1024)).toFixed(2) + ' MB' }
-
-async function validatePdf(file) {
-  if (extensionOf(file.name) !== 'pdf') return 'Selecciona un archivo PDF.'
-  if (file.type && file.type.toLowerCase() !== 'application/pdf') return 'El tipo MIME del archivo no es PDF.'
-  if (!file.size || file.size > maxFileSize) return 'El archivo debe tener contenido y no superar 20 MB.'
-  const signature = new Uint8Array(await file.slice(0, 5).arrayBuffer())
-  return String.fromCharCode(...signature) === '%PDF-' ? '' : 'El contenido no tiene una firma PDF válida.'
-}
 
 /* eslint-disable react/prop-types */
 export function DocumentForm({ onSubmit, user, allowAlfrescoUpload = false, directorDeliveryRetryAvailable = false, allowGenericCreation = true, panelLabel = 'Panel de Dirección' }) {
