@@ -536,12 +536,15 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     const acceptedKeys = ['requestKey', 'title', 'description', 'documentType', 'documentPeriod', 'priority', 'recipientDependency', 'receiptCategory', 'file', 'reconcileOnly',
       ...selectionKeys]
     if (Object.keys(input).some(k => !acceptedKeys.includes(k))) throw fail('OFFICIAL_INVALID_REQUEST', 400)
-    const institutionalOfficeOnly = input.deliveryMode === 'INTER_OFFICE' &&
+    const institutionalOfficeOnly = ['INTER_OFFICE', 'INTERNAL'].includes(input.deliveryMode) &&
       !selectionKeys.some(key => key !== 'deliveryMode' && Boolean(input[key]))
     const hasIndividualSelection = !institutionalOfficeOnly && selectionKeys.some(key => Boolean(input[key]))
     const sourceOffice = String(session.dependency || '').toUpperCase()
     if (institutionalOfficeOnly && (draftInput || reviewed || session.functionalRole !== 'direccion' ||
-        input.receiptCategory !== 'por-atender')) throw fail('DIRECTOR_RECIPIENT_NOT_ALLOWED', 403)
+        !input.recipientDependency || input.receiptCategory !== 'por-atender' ||
+        (String(input.recipientDependency).toUpperCase() === sourceOffice) !== (input.deliveryMode === 'INTERNAL'))) {
+      throw fail('DIRECTOR_RECIPIENT_NOT_ALLOWED', 403)
+    }
     const actorId = session.alfresco?.id
     if (!actorId || !session.authorization) throw fail('OFFICIAL_DIRECTION_REQUIRED', 403)
     if (!Buffer.isBuffer(input.file) || input.file.length < 5 || input.file.length > 20 * 1024 * 1024 || input.file.subarray(0, 5).toString() !== '%PDF-') throw fail('PDF_UPLOAD_REQUIRED', 400)
@@ -603,7 +606,8 @@ export function createOfficialEmissionService(settings, fetchImpl = (...args) =>
     const recipientFolder = settings.officeInboxNodeIds?.[recipientDependency]?.[category === 'por-atender' ? 'porAtender' : 'porConocimiento']
     const recipientGroup = settings.officeGroupIds?.[recipientDependency]
     const distributing = recipientDependency !== ''
-    if (!folder || distributing && (!officeCode(recipientDependency) || recipientDependency === dependency || !['por-atender', 'por-conocimiento'].includes(category) || !recipientFolder || !recipientGroup) || !distributing && category) throw fail('DIRECTOR_RECIPIENT_NOT_ALLOWED', 403)
+    if (!folder || distributing && (!officeCode(recipientDependency) || !['por-atender', 'por-conocimiento'].includes(category) ||
+        !recipientFolder || recipientFolder === folder || !recipientGroup) || !distributing && category) throw fail('DIRECTOR_RECIPIENT_NOT_ALLOWED', 403)
     // Non-Direction own emission does not authorize bypassing the response review circuit.
     if (identity.functionalRole !== 'direccion' && distributing) throw fail('DOCUMENT_DISTRIBUTION_AUTHORITY_PENDING', 403)
     const selection = hasIndividualSelection

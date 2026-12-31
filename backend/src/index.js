@@ -2300,10 +2300,12 @@ app.post(['/api/documents/official-drafts', '/api/documents/official-drafts/form
       return response.json(result)
     }
     if (request.path.endsWith('/version')) {
-      if (!/^application\/pdf(?:$|;)/i.test(request.get('content-type') || '')) return response.status(415).json({ error: 'PDF_UPLOAD_REQUIRED' })
+      const contentType = request.get('content-type') || ''
+      const multipart = /^multipart\/form-data;/i.test(contentType)
+      if (!multipart && !/^application\/pdf(?:$|;)/i.test(contentType)) return response.status(415).json({ error: 'PDF_UPLOAD_REQUIRED' })
       const draft = await officialDrafts.revise(request.session, { id: request.get('x-draft-id'),
         expectedVersion: request.get('x-draft-version'), requestKey: request.get('x-draft-request-key'),
-        bytes: await requestBody(request, 20 * 1024 * 1024) })
+        contentType, bytes: await requestBody(request, multipart ? 21 * 1024 * 1024 : 20 * 1024 * 1024) })
       return response.json({ draft, persistence: 'alfresco' })
     }
     const draft = await officialDrafts.create(request.session, request.get('x-draft-request-key'), await requestBody(request), request.get('content-type'))

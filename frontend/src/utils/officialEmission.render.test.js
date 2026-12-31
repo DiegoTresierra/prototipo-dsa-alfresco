@@ -20,7 +20,7 @@ test('official form restores same key and parameters after reload, including a p
     const html = renderToStaticMarkup(createElement(DocumentForm, { user: { userId: 'fixture_director_a', roleId: 'director-dsa', issuerCode: 'DSA' }, allowAlfrescoUpload: true }))
     assert.ok(html.includes('La emisión oficial está deshabilitada'))
     assert.match(html, /<button[^>]*disabled=""[^>]*type="submit"/)
-    assert.ok(html.includes('same-original-key'))
+    assert.doesNotMatch(html, /same-original-key|ID Alfresco|Anexos y antecedentes/)
     assert.ok(html.includes('Original subject'))
     assert.ok(html.includes('Original description'))
     assert.match(html, /<input[^>]*name="documentPeriod"[^>]*readonly=""[^>]*value="2025 - II"/)

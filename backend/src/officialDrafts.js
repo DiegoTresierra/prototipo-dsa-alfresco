@@ -33,7 +33,7 @@ function requestFor(settings, session, fetchImpl) {
     try {
       response = await fetchImpl(settings.alfrescoTarget + core + path, {
         method, ...(body ? { body } : {}), redirect: 'error', signal: AbortSignal.timeout(20000),
-        headers: { Authorization: session.authorization, Accept: 'application/json', ...(Buffer.isBuffer(body) ? { 'Content-Type': 'application/pdf' } : {}) },
+        headers: { Authorization: session.authorization, Accept: 'application/json', ...(Buffer.isBuffer(body) ? { 'Content-Type': 'application/pdf' } : typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}) },
       })
     } catch { fail('OFFICIAL_DRAFT_REPOSITORY_UNCERTAIN', 502) }
     if (!response.ok) fail('OFFICIAL_DRAFT_REPOSITORY_REJECTED', response.status)
@@ -128,6 +128,21 @@ export async function fileOfficialDraft(request, authorization, folder, document
 }
 
 export function createOfficialDrafts(settings, fetchImpl = (...args) => globalThis.fetch(...args), withDocument) {
+  const draftForm = (bytes, contentType) => buildGenericPdfForm(bytes, contentType, {
+    readClassification: async () => {
+      const service = settings.distributionService
+      if (!service?.username || !service?.password) fail('DISTRIBUTION_SERVICE_NOT_CONFIGURED', 503)
+      const authorization = 'Basic ' + Buffer.from(service.username + ':' + service.password).toString('base64')
+      const response = await fetchImpl(settings.alfrescoTarget + '/alfresco/api/-default-/private/alfresco/versions/1/cmm/gd_uac/aspects/clasificacion', {
+        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
+        headers: { Accept: 'application/json', Authorization: authorization },
+      })
+      if (!response.ok) fail('DOCUMENT_TYPE_CATALOG_UNAVAILABLE', 503)
+      const properties = (await response.json()).entry?.properties?.filter(property => property.name === 'tipoDocumental')
+      if (properties?.length !== 1) fail('DOCUMENT_TYPE_MODEL_REQUIRED', 503)
+      return { properties: { 'gd:tipoDocumental': properties[0] } }
+    },
+  })
   return {
     async list(session) {
       const policy = officialDraftPolicy(settings, session.dependency)
@@ -138,7 +153,7 @@ export function createOfficialDrafts(settings, fetchImpl = (...args) => globalTh
       const entries = await pages(read, policy.folderId)
       const drafts = entries.filter(node => node?.parentId === policy.folderId && node.createdByUser?.id === session.alfresco?.id &&
         draftName.test(node.name || '') && node.isFile === true).map(node => ({
-        id: node.id, title: node.properties?.['cm:title'], versionId: node.properties?.['cm:versionLabel'],
+        id: node.id, title: node.properties?.['cm:title'], description: node.properties?.['cm:description'] || '', versionId: node.properties?.['cm:versionLabel'],
         documentType: node.properties?.['gd:tipoDocumental'],
         status: officialProperties.some(key => node.properties?.[key] != null) ? 'NUMBERED' : 'DRAFT',
         canEdit: node.allowableOperations?.includes('update') === true,
@@ -147,7 +162,15 @@ export function createOfficialDrafts(settings, fetchImpl = (...args) => globalTh
       }))
       return { drafts, canCreate: folder.allowableOperations?.includes('create') === true }
     },
-    async revise(session, { id, expectedVersion, requestKey, bytes }) {
+    async revise(session, { id, expectedVersion, requestKey, bytes, contentType }) {
+      let metadata
+      if (contentType?.toLowerCase().startsWith('multipart/form-data;')) {
+        const form = await draftForm(bytes, contentType)
+        metadata = { title: form.get('cm:title')?.trim(), description: form.get('cm:description')?.trim() || '',
+          documentType: form.get('gd:tipoDocumental') }
+        if (!metadata.title || !metadata.documentType) fail('OFFICIAL_DRAFT_INVALID_METADATA', 422)
+        bytes = Buffer.from(await form.get('filedata').arrayBuffer())
+      }
       if (!withDocument || typeof requestKey !== 'string' || !/^[A-Za-z0-9-]{1,200}$/.test(requestKey) ||
           typeof expectedVersion !== 'string' || !/^\d{1,12}\.\d{1,12}$/.test(expectedVersion) || !Buffer.isBuffer(bytes) ||
           bytes.length > 20 * 1024 * 1024 || bytes.subarray(0, 5).toString() !== '%PDF-') fail('OFFICIAL_DRAFT_INVALID_METADATA', 422)
@@ -155,13 +178,13 @@ export function createOfficialDrafts(settings, fetchImpl = (...args) => globalTh
         const file = officialDraftIntent(settings, id)
         const policy = officialDraftPolicy(settings, session.dependency)
         const send = requestFor(settings, session, fetchImpl)
-        const marker = 'draft-version:' + sha256(stableJson([session.alfresco.id, id, expectedVersion, requestKey, sha256(bytes)]))
+        const marker = 'draft-version:' + sha256(stableJson([session.alfresco.id, id, expectedVersion, requestKey, sha256(bytes), ...(metadata ? [metadata] : [])]))
         const read = () => readOfficialDraft(settings, session, id, policy, fetchImpl)
         const current = await read()
         if (officialProperties.some(key => current.properties?.[key] != null)) fail('OFFICIAL_DRAFT_ALREADY_NUMBERED', 409)
         let journal = await storedIntent(settings, id)
         if (!journal && current.versionId === expectedVersion) {
-          if (current.contentSha256 === sha256(bytes)) fail('OFFICIAL_DRAFT_CONTENT_UNCHANGED', 422)
+          if (current.contentSha256 === sha256(bytes) && (!metadata || Object.entries(metadata).every(([key, value]) => current[key] === value))) fail('OFFICIAL_DRAFT_CONTENT_UNCHANGED', 422)
           journal = { marker, before: current.binding, titleHash: sha256(current.title), descriptionHash: sha256(current.description), type: current.documentType }
           try {
             await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
@@ -171,69 +194,39 @@ export function createOfficialDrafts(settings, fetchImpl = (...args) => globalTh
           catch { /* inspect only, never issue another version blindly */ }
         }
         if (journal && journal.marker !== marker) fail('OFFICIAL_DRAFT_VERSION_UNCERTAIN', 409)
-        const after = await read()
+        let after = await read()
         if (after.versionId === expectedVersion || after.contentSha256 !== sha256(bytes)) fail('OFFICIAL_DRAFT_VERSION_UNCERTAIN', 409)
         const { entry } = await (await send('/nodes/' + enc(id) + '/versions/' + enc(after.versionId))).json()
         if (entry?.id !== after.versionId || entry.versionComment !== marker && entry.description !== marker ||
             journal && (after.binding.permissionsHash !== journal.before.permissionsHash || after.parentId !== journal.before.parentId ||
-            sha256(after.title) !== journal.titleHash || sha256(after.description) !== journal.descriptionHash || after.documentType !== journal.type) ||
+            !(metadata && Object.entries(metadata).every(([key, value]) => after[key] === value) ||
+              sha256(after.title) === journal.titleHash && sha256(after.description) === journal.descriptionHash && after.documentType === journal.type)) ||
             officialProperties.some(key => after.properties?.[key] != null)) fail('OFFICIAL_DRAFT_VERSION_UNCERTAIN', 409)
+        if (metadata && !Object.entries(metadata).every(([key, value]) => after[key] === value)) {
+          if (!journal || !after.allowableOperations.includes('update')) fail('OFFICIAL_DRAFT_VERSION_UNCERTAIN', 409)
+          try {
+            await send('/nodes/' + enc(id), 'PUT', JSON.stringify({ properties: {
+              'cm:title': metadata.title, 'cm:description': metadata.description, 'gd:tipoDocumental': metadata.documentType,
+            } }))
+          } catch { /* Read back the same version before accepting any result. */ }
+          const updated = await read()
+          if (stableJson(updated.binding) !== stableJson(after.binding) ||
+              !Object.entries(metadata).every(([key, value]) => updated[key] === value) ||
+              officialProperties.some(key => updated.properties?.[key] != null)) fail('OFFICIAL_DRAFT_VERSION_UNCERTAIN', 409)
+          after = updated
+        }
         if (journal) {
           const previous = await readDraftPdf(send, '/nodes/' + enc(id) + '/versions/' + enc(expectedVersion) + '/content')
           if (sha256(previous) !== journal.before.contentSha256) fail('OFFICIAL_DRAFT_VERSION_UNCERTAIN', 409)
           try { await fs.unlink(file) } catch { fail('OFFICIAL_DRAFT_VERSION_UNCERTAIN', 409) }
         }
-        return { id, title: after.title, versionId: after.versionId, status: 'DRAFT', canFormalize: policy.directTypes.includes(after.documentType) }
+        return { id, title: after.title, description: after.description, documentType: after.documentType, versionId: after.versionId, status: 'DRAFT', canFormalize: policy.directTypes.includes(after.documentType) }
       })
     },
     async create(session, requestKey, bytes, contentType) {
       if (typeof requestKey !== 'string' || !/^[A-Za-z0-9-]{1,200}$/.test(requestKey)) fail('OFFICIAL_DRAFT_INVALID_KEY', 400)
       const policy = officialDraftPolicy(settings, session.dependency)
-      const form = await buildGenericPdfForm(bytes, contentType, {
-        readClassification: async () => {
-          const service = settings.distributionService
-          if (!service?.username || !service?.password) {
-            throw fail('DISTRIBUTION_SERVICE_NOT_CONFIGURED', 503)
-          }
-
-          const authorization = `Basic ${Buffer.from(
-            `${service.username}:${service.password}`
-          ).toString('base64')}`
-
-          const response = await fetchImpl(
-            settings.alfrescoTarget + '/alfresco/api/-default-/private/alfresco/versions/1/cmm/gd_uac/aspects/clasificacion',
-            {
-              method: 'GET',
-              redirect: 'error',
-              signal: AbortSignal.timeout(15000),
-              headers: {
-                Accept: 'application/json',
-                Authorization: authorization,
-              },
-            }
-          )
-
-          if (!response.ok) {
-            throw fail('DOCUMENT_TYPE_CATALOG_UNAVAILABLE', 503)
-          }
-
-          const aspect = (await response.json()).entry
-          const properties = aspect?.properties?.filter(
-            property => property.name === 'tipoDocumental'
-          )
-
-          if (properties?.length !== 1) {
-            throw fail('DOCUMENT_TYPE_MODEL_REQUIRED', 503)
-          }
-
-          return {
-            properties: {
-              'gd:tipoDocumental': properties[0],
-            },
-          }
-        },
-      })
-
+      const form = await draftForm(bytes, contentType)
       const title = form.get('cm:title')?.trim(), description = form.get('cm:description')?.trim() || ''
       if (!title || !form.get('gd:tipoDocumental')) fail('OFFICIAL_DRAFT_INVALID_METADATA', 422)
       const name = nameFor(session.alfresco.id, requestKey)
@@ -260,7 +253,7 @@ export function createOfficialDrafts(settings, fetchImpl = (...args) => globalTh
       if (result.name !== name || result.title !== title || result.description !== description ||
           result.documentType !== form.get('gd:tipoDocumental') ||
           result.contentSha256 !== sha256(Buffer.from(await form.get('filedata').arrayBuffer()))) fail('OFFICIAL_DRAFT_KEY_CONFLICT', 409)
-      return { id: result.id, versionId: result.versionId, title, documentType: result.documentType, canFormalize: policy.directTypes.includes(result.documentType) }
+      return { id: result.id, versionId: result.versionId, title, description, documentType: result.documentType, canFormalize: policy.directTypes.includes(result.documentType) }
     },
   }
 }

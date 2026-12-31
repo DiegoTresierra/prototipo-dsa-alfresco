@@ -23,7 +23,6 @@ import { useEmittedInbox } from './hooks/useEmittedInbox'
 import { ClosureInbox } from './components/ClosureInbox'
 import { getDashboardRoleId } from './auth/authorization'
 import { DocumentForm } from './components/DocumentForm'
-import { OfficialDrafts } from './components/OfficialDrafts'
 import { loadPersonalAttention, personalAttentionKey, personalAttentionDocuments } from './utils/documentViews'
 import { NotificationsPage } from './pages/NotificationsPage'
 import { persistedDocumentNotifications, documentNotificationStorageKey, loadDocumentNotificationState, saveDocumentNotificationState } from './utils/documentNotifications'
@@ -290,11 +289,11 @@ function ApplicationShell({ session, onLogout }) {
     if (!canUploadDocuments) return { ok: false, error: 'La función autenticada no tiene permiso para cargar documentos.' }
     if (uploadInFlight.current) return { ok: false, error: 'Ya hay un envío en curso.' }
     uploadInFlight.current = true
+    let entry
     try {
-      if (!documentData.officialEmission && !documentData.recipientUserId) return { ok: false, error: 'Completa el destinatario antes de enviar.' }
-      let entry
+      if (!documentData.officialEmission && !documentData.existingNodeId && !documentData.recipientUserId) return { ok: false, error: 'Completa el destinatario antes de enviar.' }
       let delivery
-      if (documentData.officialEmission) {
+      if (documentData.officialEmission || documentData.existingNodeId) {
         delivery = documentData.officialDistributionPending ? await retryOfficialDistribution(
           documentData.existingNodeId, documentData.submissionToken || documentData.requestKey, session.csrfToken,
         ) : documentData.existingNodeId ? await uploadPdfToDirectorInbox(documentData.mainDocumentFile, {
@@ -328,18 +327,18 @@ function ApplicationShell({ session, onLogout }) {
       }
       if (documentData.existingNodeId && !documentData.documentType && !documentData.officialDistributionPending) {
         window.dispatchEvent(new Event('uac:alfresco-document-created'))
-        return { ok: true, document: { id: entry.id, emissionDate: entry.properties?.['gd:fechaDocumento'] || '' }, warning: 'Distribución recuperada. El correlativo local no se ha reconstruido.' }
+        return { ok: true, document: { id: entry.id, emissionDate: entry.properties?.['gd:fechaDocumento'] || '' }, distributionConfirmed: true }
       }
       const { document } = recordAlfrescoConfirmedDocument({}, entry)
-      const warning = [
-        isDirector && 'Prioridad documental y periodo academico no tienen propiedades verificadas; no se registran como metadatos oficiales.',
-        entry.numberingCleanupPending && 'El documento está emitido. La intención de numeración requiere revisión.',
-      ].filter(Boolean).join(' ')
+      if (delivery?.metadataWarnings?.length || entry.numberingCleanupPending) console.info('[Emisión documental]', delivery?.metadataWarnings || [], { numberingCleanupPending: Boolean(entry.numberingCleanupPending) })
+      const warning = entry.numberingCleanupPending || delivery?.numberingCleanupPending
+        ? 'El documento está registrado. Su numeración requiere revisión administrativa.' : ''
       setAlfrescoDocuments((current) => [document, ...current.filter((item) => item.id !== document.id)])
       if (delivery?.distributionPending) {
         window.dispatchEvent(new Event('uac:alfresco-document-created'))
         return { ok: true, document, distributionPending: true, distributionError: delivery.distributionError }
       }
+      let onAcknowledged
       if (responseContext) {
         if (!session.canLinkOfficialResponse) {
           setResponseNotice('Documento emitido. La vinculación está deshabilitada y el encargo conserva su estado.')
@@ -350,14 +349,20 @@ function ApplicationShell({ session, onLogout }) {
         } catch (error) {
           setResponseNotice(`El documento ${entry.id} ya fue emitido. No vuelvas a emitirlo. ${error.message} Puedes seleccionarlo desde la asignación original para revisar o recuperar el vínculo.`)
         }
-        setSelectedDocumentId(responseContext.documentId)
-        setActivePanel('documentos-recibidos')
-        setResponseContext(null)
+        onAcknowledged = () => {
+          setSelectedDocumentId(responseContext.documentId)
+          setActivePanel('documentos-recibidos')
+          setResponseContext(null)
+        }
       }
       window.dispatchEvent(new Event('uac:alfresco-document-created'))
-      return { ok: true, document, warning, distributionConfirmed: delivery?.emissionConfirmed === true && delivery.distributed === true }
+      return { ok: true, document, warning, onAcknowledged, distributionConfirmed: delivery?.distributed === true && delivery.receivedEntry?.id === entry.id }
     } catch (error) {
-      return { ok: false, error: error?.message || 'No se pudo completar el envío a Alfresco.', uncertain: Boolean(error?.uncertain), emittedNodeId: error?.emittedNodeId || documentData.existingNodeId || '' }
+      if (error?.message) console.warn('[Nuevo documento]', error.message)
+      return { ok: false, error: entry?.id ? 'No se pudo actualizar la confirmación. Comprueba el intento registrado.'
+        : error?.phase || error?.uncertain ? error.message : 'Revisa el PDF, el destinatario y los permisos de tu sesión.',
+        uncertain: Boolean(error?.uncertain || entry?.id), phase: error?.phase,
+        emittedNodeId: error?.emittedNodeId || entry?.id || documentData.existingNodeId || '' }
     } finally {
       uploadInFlight.current = false
     }
@@ -399,7 +404,14 @@ function ApplicationShell({ session, onLogout }) {
               recipients={recipients} recipientsError={recipientsError} recipientsLoading={recipientsLoading} onDispatch={handleDispatch}
               writeTrialDocumentId={session.writeTrialDocumentId} />
           : activePanel === 'nuevo-documento'
-          ? <>{session.officialDraftsAvailable && !responseContext && <OfficialDrafts writesEnabled={session.officialDraftWritesEnabled === true} formalizationEnabled={session.officialFormalizationEnabled === true} distributionDependencies={isDirector ? currentOffice.distributionDependencies : []} csrfToken={session.csrfToken} />}{responseContext && <p className="form-message">Respuesta al documento {responseContext.documentId}. Emitir no marca la asignación como atendida.</p>}<DocumentForm allowAlfrescoUpload={canUploadDocuments} allowGenericCreation={!responseContext} directorDeliveryRetryAvailable={session.directorDeliveryRetryAvailable === true} csrfToken={session.csrfToken} onSubmit={handleDocumentSubmit} panelLabel={`Panel ${role.label} · ${currentOffice.acronym}`} user={currentOffice} /></>
+          ? <DocumentForm key={currentOffice.userId + ':' + (responseContext?.documentId || '')}
+              allowAlfrescoUpload={canUploadDocuments} allowGenericCreation={!responseContext}
+              directorDeliveryRetryAvailable={session.directorDeliveryRetryAvailable === true}
+              draftsAvailable={session.officialDraftsAvailable === true && !responseContext}
+              draftWritesEnabled={session.officialDraftWritesEnabled === true}
+              formalizationEnabled={session.officialFormalizationEnabled === true}
+              responding={Boolean(responseContext)} csrfToken={session.csrfToken} onSubmit={handleDocumentSubmit}
+              panelLabel={`Panel ${role.label} · ${currentOffice.acronym}`} user={currentOffice} />
           : isUnitHead && ['documentos-recibidos', 'derivaciones-enviadas'].includes(activePanel)
             ? <JefeUnidadPage key={activePanel} allowAlfresco={canReadAlfresco} description={activeItem.description} inbox={visibleInbox} title={activeItem.label} userId={currentOffice.userId} mode={activePanel === 'derivaciones-enviadas' ? 'sent' : 'received'} recipientRoles={recipientRoles} recipients={recipients} recipientsLoading={recipientsLoading} recipientsError={recipientsError} onDispatch={handleDispatch} {...attentionProps} />
           : isSpecialist && ['documentos-recibidos', 'mis-asignaciones'].includes(activePanel)

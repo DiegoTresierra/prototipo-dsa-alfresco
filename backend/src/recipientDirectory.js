@@ -5,14 +5,15 @@ const normalized = value => String(value || '').trim().toUpperCase()
 export function officeReceiptTarget(settings, sourceDependency, recipientDependency) {
   const from = normalized(sourceDependency)
   const dependency = normalized(recipientDependency)
-  if (!officeCode(from) || !officeCode(dependency) || from === dependency ||
+  if (!officeCode(from) || !officeCode(dependency) ||
       !settings.groupMappings?.dependencies?.[from] || !settings.groupMappings.dependencies[dependency] ||
       !settings.officeGroupIds?.[dependency]) return null
   const sourceOffice = settings.officeInboxNodeIds?.[from]
   const targetOffice = settings.officeInboxNodeIds?.[dependency]
   const source = sourceOffice?.emitidos
   const destination = targetOffice?.porAtender
-  if (!source || !destination || Object.values(sourceOffice).includes(destination) ||
+  if (!source || !destination || source === destination ||
+      (from !== dependency && Object.values(sourceOffice).includes(destination)) ||
       Object.entries(targetOffice).some(([kind, id]) => kind !== 'porAtender' && id === destination)) return null
   const scope = settings.documentWriteAcceptance
   if (scope && (!scope.folderIds.has(source) || !scope.folderIds.has(destination))) return null

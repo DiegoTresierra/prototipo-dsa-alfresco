@@ -448,7 +448,7 @@ for (const [source, destination] of [['DTI', 'DSA'], ['DSA', 'DTI']]) {
     f.conditions.noNodeRecipientRead = true
     const session = f.session(source)
     assert.equal(await f.service.officeReceiptAvailable(session, destination), true)
-    assert.equal(await f.service.officeReceiptAvailable(session, source), false)
+    assert.equal(await f.service.officeReceiptAvailable(session, source), true)
     const input = { ...f.input('office-receipt', source), deliveryMode: 'INTER_OFFICE' }
     const result = await f.service.issue(session, input)
     assert.equal(result.distributed, true)
@@ -473,9 +473,9 @@ test('office receipt rejects unknown directions, folder aliases and denied techn
   const session = f.session('DSA')
   const input = { ...f.input('denied-office'), deliveryMode: 'INTER_OFFICE' }
   for (const recipientDependency of ['OTHER', 'DSA']) {
-    assert.equal(await f.service.officeReceiptAvailable(session, recipientDependency), false)
     await assert.rejects(f.service.issue(session, { ...input, recipientDependency }), /DIRECTOR_RECIPIENT_NOT_ALLOWED/)
   }
+  assert.equal(await f.service.officeReceiptAvailable(session, 'OTHER'), false)
   const office = f.settings.officeInboxNodeIds.DTI
   const saved = office.porAtender
   office.porAtender = office.emitidos
@@ -486,6 +486,56 @@ test('office receipt rejects unknown directions, folder aliases and denied techn
   assert.equal(await f.service.officeReceiptAvailable(session, 'DTI'), false)
   await assert.rejects(f.service.issue(session, input), /DIRECTOR_MULTIFILING_PERMISSION_REQUIRED/)
   assert.equal(f.calls.filter(call => call.method === 'POST').length, 0)
+})
+
+test('internal office receipt and delivery to the verified actor share originals without duplicating filings', async t => {
+  const f = officialFixture(t)
+  f.service.release()
+  const session = f.session('DSA')
+  const service = createOfficialEmissionService(f.settings, f.fetch, () => f.clock.now, undefined, async (_, office) => {
+    assert.equal(office, 'DSA')
+    return { principals: [{ id: session.alfresco.id, displayName: 'Titular verificado', role: 'direccion',
+      dependency: office, deliveryAvailable: true, unit: null }], specialists: [] }
+  })
+  f.beforeCleanup(() => service.release())
+  const internal = { ...f.input('own-office'), recipientDependency: 'DSA', deliveryMode: 'INTERNAL' }
+  const toOffice = await service.issue(session, internal)
+  assert.equal(toOffice.receivedEntry.id, toOffice.emittedEntry.id)
+  const toSelf = { ...internal, requestKey: 'own-account', recipientUserId: session.alfresco.id, recipientRole: 'direccion' }
+  const issued = await service.issue(session, toSelf)
+  const metadata = JSON.parse(issued.emittedEntry.properties['gd:identidadEmision'])
+  assert.equal(metadata.delivery.recipient.userId, session.alfresco.id)
+  assert.equal(metadata.delivery.mode, 'INTERNAL')
+  assert.equal(issued.receivedEntry.id, issued.emittedEntry.id)
+  assert.equal((await service.retryDirectDistribution(session, { requestKey: toSelf.requestKey })).emittedEntry.id, issued.emittedEntry.id)
+  assert.deepEqual(f.children.get('DSA-attention'), [toOffice.emittedEntry.id, issued.emittedEntry.id])
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 2)
+  await assert.rejects(service.issue(session, { ...toSelf, requestKey: 'unknown-account', recipientUserId: 'unverified' }), /OFFICIAL_RECIPIENT_NOT_ALLOWED/)
+})
+
+test('internal filing to a verified head uses the personal and office trays without copying the PDF', async t => {
+  const f = officialFixture(t)
+  f.service.release()
+  const head = { id: 'verified-head', displayName: 'Jefatura', role: 'jefe-unidad', dependency: 'DSA',
+    unit: { id: 'verified-unit', name: 'Unidad' }, deliveryAvailable: true }
+  const target = 'head-inbox'
+  f.settings.userInboxNodeIds = { [head.id]: target }
+  f.settings.documentWriteAcceptance = { folderIds: new Set([...f.nodes.keys(), target]) }
+  f.nodes.set(target, { id: target, isFolder: true, allowableOperations: ['create'] })
+  f.children.set(target, [])
+  f.nodes.get('DSA-emitted').permissions.inherited.push({ authorityId: head.id, name: 'Consumer', accessStatus: 'ALLOWED' })
+  const service = createOfficialEmissionService(f.settings, f.fetch, () => f.clock.now, undefined,
+    async () => ({ principals: [head], specialists: [] }))
+  f.beforeCleanup(() => service.release())
+  const input = { ...f.input('internal-head'), recipientDependency: 'DSA',
+    recipientUserId: head.id, recipientRole: head.role, recipientUnitId: head.unit.id }
+  const issued = await service.issue(f.session('DSA'), input)
+  const id = issued.emittedEntry.id
+  assert.equal(issued.receivedEntry.id, id)
+  assert.equal((await service.issue(f.session('DSA'), input)).emittedEntry.id, id)
+  assert.deepEqual(f.children.get(target), [id])
+  assert.deepEqual(f.children.get('DSA-attention'), [id])
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/children')).length, 1)
 })
 
 

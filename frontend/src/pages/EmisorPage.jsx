@@ -1,6 +1,5 @@
 /* eslint-disable react/prop-types */
 import { PanelPage } from '../components/PanelPage'
-import { DocumentForm } from '../components/DocumentForm'
 import { DocumentList } from '../components/DocumentList'
 import { formatDocumentDate } from '../utils/documentFormat'
 
@@ -54,11 +53,7 @@ function EmisorHome({ description, documents, title }) {
   )
 }
 
-export function EmisorPage({ title, description, activePanel, documents, onDocumentSubmit }) {
-  if (activePanel === 'nuevo-documento') {
-    return <DocumentForm onSubmit={onDocumentSubmit} />
-  }
-
+export function EmisorPage({ title, description, activePanel, documents }) {
   if (activePanel === 'mis-envios') {
     return <DocumentList description="Documentos confirmados por Alfresco durante esta sesión." documents={documents} title={title} />
   }

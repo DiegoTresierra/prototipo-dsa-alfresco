@@ -15,7 +15,8 @@ test('authored draft has no number, formalizes in place, and reconciles a lost m
   let stored, createCount = 0, stampCount = 0, loseStamp = true
   const file = Buffer.from('%PDF-1.7 draft fixture')
   const updatedFile = Buffer.from('%PDF-1.7 revised fixture')
-  let versionComment, versionPuts = 0
+  const versions = new Map([['1.0', { bytes: file }]])
+  let versionPuts = 0, metadataPuts = 0, rejectMetadata = true
   const acl = { isInheritanceEnabled: true, inherited: [{ authorityId: 'GROUP_DTI', name: 'Consumer', accessStatus: 'ALLOWED' }] }
   const json = (value, status) => Response.json(value, { status })
   const fetch = async (url, options) => {
@@ -43,17 +44,27 @@ test('authored draft has no number, formalizes in place, and reconciles a lost m
     if (base === id + '/content' && options.method === 'PUT') {
       versionPuts++
       assert.deepEqual(options.body, updatedFile)
-      versionComment = parsed.searchParams.get('versionComment')
-      stored.properties['cm:versionLabel'] = '1.1'
+      const next = '1.' + versionPuts
+      versions.set(next, { bytes: options.body, versionComment: parsed.searchParams.get('versionComment') })
+      stored.properties['cm:versionLabel'] = next
       throw new Error('simulated version timeout after write')
     }
-    if (base === id + '/versions/1.1') return json({ entry: { id: '1.1', versionComment } })
-    if (base === id + '/versions/1.0/content') return new Response(file)
-    if (base === id + '/versions/1.1/content') return new Response(updatedFile)
-    if (base === id + '/content') return new Response(versionComment ? updatedFile : file)
+    if (base?.startsWith(id + '/versions/')) {
+      const [, , label, content] = base.split('/')
+      const version = versions.get(label)
+      return content ? new Response(version.bytes) : json({ entry: { id: label, versionComment: version.versionComment } })
+    }
+    if (base === id + '/content') return new Response(versions.get(stored.properties['cm:versionLabel']).bytes)
     if (base === id && options.method === 'PUT') {
-      stampCount++
       const body = JSON.parse(options.body)
+      if (!body.aspectNames) {
+        metadataPuts++
+        assert.deepEqual(Object.keys(body.properties).sort(), ['cm:description', 'cm:title', 'gd:tipoDocumental'])
+        if (rejectMetadata) { rejectMetadata = false; return json({}, 503) }
+        Object.assign(stored.properties, body.properties)
+        throw new Error('lost response after applying draft metadata')
+      }
+      stampCount++
       assert.deepEqual(Object.keys(body).sort(), ['aspectNames', 'properties'])
       Object.assign(stored.properties, body.properties)
       stored.aspectNames = body.aspectNames
@@ -87,9 +98,29 @@ test('authored draft has no number, formalizes in place, and reconciles a lost m
   assert.equal((await fsDrafts.revise(session, revision)).versionId, '1.1')
   assert.equal((await fsDrafts.revise(session, revision)).versionId, '1.1')
   assert.equal(versionPuts, 1)
+  form.set('cm:title', 'Borrador corregido')
+  form.set('cm:description', 'Descripción recuperada')
+  form.set('filedata', new Blob([updatedFile], { type: 'application/pdf' }), 'fixture.pdf')
+  const updated = new Response(form)
+  const edit = { id, expectedVersion: '1.1', requestKey: 'edit-metadata', bytes: Buffer.from(await updated.arrayBuffer()),
+    contentType: updated.headers.get('content-type') }
+  await assert.rejects(fsDrafts.revise(f.session('DSA', 'other'), edit), /OFFICIAL_DRAFT_SCOPE_DENIED/)
+  assert.equal(versionPuts, 1)
+  assert.equal(metadataPuts, 0)
+  await assert.rejects(fsDrafts.revise(session, edit), /OFFICIAL_DRAFT_VERSION_UNCERTAIN/)
+  const savedEdit = await fsDrafts.revise(session, edit)
+  assert.equal(savedEdit.versionId, '1.2')
+  assert.equal(savedEdit.title, 'Borrador corregido')
+  assert.equal(savedEdit.description, 'Descripción recuperada')
+  assert.equal((await fsDrafts.revise(session, edit)).versionId, '1.2')
+  assert.equal(versionPuts, 2)
+  assert.equal(metadataPuts, 2)
+  assert.equal(stored.properties['gd:numero'], undefined)
+  assert.ok(!f.children.get('DSA-emitted').includes(id))
+  assert.ok(!f.children.get('DTI-attention').includes(id))
   const service = createOfficialEmissionService(f.settings, fetch, () => f.clock.now, queue)
   f.beforeCleanup(() => service.release())
-  const input = { documentId: id, expectedVersionId: '1.1', requestKey: 'formalize-fixture', documentPeriod: '2026 - II', priority: 'Normal', recipientDependency: 'DTI', receiptCategory: 'por-atender' }
+  const input = { documentId: id, expectedVersionId: '1.2', requestKey: 'formalize-fixture', documentPeriod: '2026 - II', priority: 'Normal', recipientDependency: 'DTI', receiptCategory: 'por-atender' }
   await assert.rejects(service.formalizeDraft(f.session('DSA', 'other'), input), /OFFICIAL_DRAFT_SCOPE_DENIED/)
   await assert.rejects(service.formalizeDraft(session, { ...input, expectedVersionId: '2.0' }), /OFFICIAL_DRAFT_POLICY_OR_VERSION_CHANGED/)
   f.settings.officialEmission.directTypes.DSA = []
@@ -120,7 +151,7 @@ test('authored draft has no number, formalizes in place, and reconciles a lost m
   assert.equal(stampCount, 1)
   assert.equal(createCount, 1)
   assert.equal(result.emittedEntry.parentId, folderId)
-  assert.equal(result.emittedEntry.properties['cm:versionLabel'], '1.1')
+  assert.equal(result.emittedEntry.properties['cm:versionLabel'], '1.2')
   assert.deepEqual(result.emittedEntry.permissions, acl)
   await assert.rejects(service.formalizeDraft(session, { ...input, priority: 'Urgente' }), /NUMBERING_RETRY_CONFLICT/)
   assert.deepEqual(f.children.get('DSA-emitted'), [id])

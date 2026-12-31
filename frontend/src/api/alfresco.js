@@ -771,7 +771,7 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
     if (fields[key]) form.set(key, fields[key])
   }
   if (fields.reconcileOnly) form.set('reconcileOnly', 'true')
-  const canRecoverOfficeReceipt = fields.deliveryMode === 'INTER_OFFICE' || fields.recipientRole === 'direccion' && !fields.specificRecipientUserId
+  const canRecoverOfficeReceipt = ['INTER_OFFICE', 'INTERNAL'].includes(fields.deliveryMode) || fields.recipientRole === 'direccion' && !fields.specificRecipientUserId
   let response
   try { response = await apiFetch('/api/documents/official-emissions', { method: 'POST', credentials: 'include', headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken }, body: form }) }
   catch {
@@ -792,7 +792,7 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
     const messages = {
       OFFICIAL_EMISSION_WRITES_DISABLED: 'La emision oficial esta deshabilitada hasta completar las validaciones del piloto.',
       OFFICIAL_RECIPIENT_READ_CONFIGURATION_REQUIRED: 'La configuracion documental no permite compartir este PDF sin cambiar permisos. No se ha emitido.',
-      OFFICIAL_RECIPIENT_NODE_READ_REQUIRED: 'El PDF ya está registrado en Emitidos. Falta autorizar la lectura del destinatario sobre ese nodo; conserva el UUID y la misma clave para conciliar, sin volver a emitir.',
+      OFFICIAL_RECIPIENT_NODE_READ_REQUIRED: 'El PDF ya está registrado en Emitidos. Falta verificar el acceso del destinatario. Conserva este intento para conciliar la distribución.',
       OFFICIAL_NUMBER_RECONCILIATION_REQUIRED: 'Existen documentos incompatibles pendientes de conciliacion administrativa.',
       OFFICIAL_RECONCILIATION_CHANGED: 'Cambio un documento excluido; se requiere revisar la conciliacion administrativa.',
       NUMBERING_RETRY_CONFLICT: 'La misma clave ya corresponde a otro contenido o parametros. No se ha creado otro PDF.',
@@ -804,10 +804,14 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
       DOCUMENT_ISSUER_CODE_CONFLICT: 'El código documental configurado es incompatible o está duplicado. Requiere revisión institucional.',
       DOCUMENT_DISTRIBUTION_AUTHORITY_PENDING: 'La distribución de documentos de Jefatura o Especialista requiere un circuito autorizado. Puedes emitir sin destinatario.',
     }
-    const message = body.alfrescoError || messages[body.error] || body.error || 'No se pudo confirmar la emision oficial.'
+    if (body.error || body.alfrescoError) console.warn('[Emisión oficial]', body.error, body.alfrescoError)
+    const message = messages[body.error] || (response.status < 500
+      ? 'Revisa los datos del documento y los permisos del destinatario.'
+      : 'Alfresco no pudo completar el registro del documento.')
     const error = new Error(body.numberingCleanupPending ? message + ' La intención de numeración requiere revisión.' : message)
     error.uncertain = body.uncertain === true
     error.emittedNodeId = body.emittedNodeId || ''
+    error.phase = response.status >= 500 ? 'registration' : 'validation'
     throw error
   }
   const pending = body.emissionConfirmed === true && body.distributionPending === true
@@ -815,7 +819,10 @@ export async function emitOfficialDocument(file, fields, csrfToken) {
     try { return await retryOfficialDistribution(body.emittedEntry.id, fields.requestKey, csrfToken) }
     catch { /* Keep the exact confirmed UUID visible if the repository is still unavailable. */ }
   }
-  if (!body.officialEmission || !body.emittedEntry?.id || (body.distributed === false ? body.receivedEntry !== null || Boolean(fields.recipientDependency) && !pending : body.receivedEntry?.id !== body.emittedEntry.id)) {
+  if (body.officialEmission !== true || !body.emittedEntry?.id ||
+      (body.distributed === true
+        ? !fields.recipientDependency || body.receivedEntry?.id !== body.emittedEntry.id
+        : body.distributed !== false || body.receivedEntry !== null || Boolean(fields.recipientDependency) && !pending)) {
     const error = new Error('No se pudo verificar el resultado de la emision. Conserva la misma clave para conciliar.'); error.uncertain = true; throw error
   }
   return body
